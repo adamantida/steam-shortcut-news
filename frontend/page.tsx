@@ -6,22 +6,14 @@ import {
     fetchContext,
     fetchGlobalPercentages,
     fetchNews,
-    fetchOwnedGames,
     fetchPlayerStats,
     fetchSchema,
-    searchStore,
     type OwnedGame,
 } from "./api";
 import { getShortcuts, type ShortcutInfo } from "./library";
 import { NewsList, UpdatesList } from "./news";
-import {
-    normalizeName,
-    pickBestMatch,
-    type Achievement,
-    type Context,
-    type Mapping,
-    type NewsItem,
-} from "./steam";
+import { getOwnedGames, resolveShortcut } from "./resolve";
+import { type Achievement, type Context, type Mapping, type NewsItem } from "./steam";
 import { loadConfig, loadMapping, saveMapping, type Config } from "./store";
 
 type Tab = "news" | "updates" | "achievements";
@@ -99,12 +91,19 @@ export function ShortcutNewsPage(): JSX.Element {
     const [achievementsLoading, setAchievementsLoading] = useState(false);
     const [achievementsError, setAchievementsError] = useState<string | null>(null);
 
-    const ownedRef = useRef<OwnedGame[] | null | undefined>(undefined);
+    const [owned, setOwned] = useState<OwnedGame[] | null>(null);
     const requestRef = useRef(0);
 
     useEffect(() => {
         void fetchContext().then(setContext);
     }, []);
+
+    useEffect(() => {
+        if (!config.apiKey || !context) {
+            return;
+        }
+        void getOwnedGames(config, context).then(setOwned);
+    }, [config, context]);
 
     useEffect(() => {
         console.log("[shortcut-news] non-Steam shortcuts found:", shortcuts.length);
@@ -136,64 +135,16 @@ export function ShortcutNewsPage(): JSX.Element {
         });
     }, []);
 
-    const loadOwned = useCallback(async (): Promise<OwnedGame[] | null> => {
-        if (ownedRef.current !== undefined) {
-            return ownedRef.current;
-        }
-        if (!config.apiKey || !context?.steamid64) {
-            ownedRef.current = null;
-            return null;
-        }
-        const owned = await fetchOwnedGames(config.apiKey, context.steamid64);
-        ownedRef.current = owned.length > 0 ? owned : null;
-        return ownedRef.current;
-    }, [config.apiKey, context]);
-
-    /** Map a shortcut name to a Steam AppID: manual first, then owned games, then the store search. */
+    /** Map a shortcut name to a Steam AppID through the shared resolver. */
     const resolve = useCallback(
         async (shortcut: ShortcutInfo): Promise<Mapping | null> => {
-            const cached = mapping[String(shortcut.appid)];
-            if (cached) {
-                return cached;
+            const resolved = await resolveShortcut(shortcut, config, context);
+            if (resolved) {
+                persist(shortcut.appid, resolved);
             }
-            if (!config.autoResolve) {
-                return null;
-            }
-
-            const owned = await loadOwned();
-            if (owned) {
-                const wanted = normalizeName(shortcut.name);
-                const match = owned.find((game) => normalizeName(game.name) === wanted);
-                if (match) {
-                    const value: Mapping = {
-                        appid: shortcut.appid,
-                        steamAppId: match.appid,
-                        name: match.name,
-                        source: "owned",
-                        confirmed: true,
-                    };
-                    persist(shortcut.appid, value);
-                    return value;
-                }
-            }
-
-            const items = await searchStore(shortcut.name, config.language);
-            const best = pickBestMatch(shortcut.name, items);
-            if (!best) {
-                return null;
-            }
-
-            const value: Mapping = {
-                appid: shortcut.appid,
-                steamAppId: best.id,
-                name: best.name,
-                source: "store",
-                confirmed: false,
-            };
-            persist(shortcut.appid, value);
-            return value;
+            return resolved;
         },
-        [config.autoResolve, config.language, loadOwned, mapping, persist],
+        [config, context, persist],
     );
 
     const refresh = useCallback(
@@ -298,10 +249,10 @@ export function ShortcutNewsPage(): JSX.Element {
     }, [persist, refresh, selectedShortcut]);
 
     const isOwned = (steamAppId: number | undefined): boolean => {
-        if (!steamAppId || !Array.isArray(ownedRef.current)) {
+        if (!steamAppId || !owned) {
             return false;
         }
-        return ownedRef.current.some((game) => game.appid === steamAppId);
+        return owned.some((game) => game.appid === steamAppId);
     };
 
     if (shortcuts.length === 0) {

@@ -1,10 +1,16 @@
-import { definePlugin, IconsModule, routerHook, type Plugin } from "@steambrew/client";
+import { definePlugin, EUIMode, IconsModule, routerHook, type Plugin } from "@steambrew/client";
 import { useEffect } from "react";
+import { fetchContext, fetchNews } from "./api";
+import { AppPageNewsCard } from "./app-card";
 import { log_frontend } from "./backend";
+import { getShortcuts } from "./library";
 import { ShortcutNewsPage } from "./page";
+import { resolveShortcut } from "./resolve";
 import { SettingsContent } from "./settings";
+import { loadConfig } from "./store";
 
 const ROUTE = "/shortcut-news";
+const CARD = "ShortcutNewsCard";
 
 /** The runtime reads `title` to register the plugin panel, the bundled typings do not declare it yet. */
 type PanelPlugin = Plugin & { title: string };
@@ -17,8 +23,49 @@ async function log(message: string): Promise<void> {
     }
 }
 
+/**
+ * Runs the whole chain once at startup: context, name matching, news request.
+ * The result goes to the Steam console, which is the only log that survives outside the plugin.
+ */
+async function startupProbe(): Promise<void> {
+    try {
+        const shortcuts = getShortcuts();
+        console.log("[shortcut-news] probe: shortcuts =", shortcuts.length);
+        const first = shortcuts[0];
+        if (!first) {
+            return;
+        }
+
+        const config = loadConfig();
+        const context = await fetchContext();
+        console.log(
+            "[shortcut-news] probe: steamid",
+            context?.steamid64 ?? "none",
+            "api key:",
+            config.apiKey ? "set" : "missing",
+        );
+
+        const mapping = await resolveShortcut(first, config, context);
+        console.log(
+            "[shortcut-news] probe: match",
+            first.name,
+            "->",
+            mapping ? `${mapping.name} (${mapping.steamAppId})` : "no match",
+        );
+        if (!mapping) {
+            return;
+        }
+
+        const news = await fetchNews(mapping.steamAppId, config.language, 3);
+        console.log("[shortcut-news] probe: news items", news.length, news[0]?.title ?? "");
+    } catch (error) {
+        console.error("[shortcut-news] probe failed", error);
+    }
+}
+
 const SettingsPanel = () => {
     useEffect(() => {
+        console.log("[shortcut-news] settings panel mounted");
         void log("settings panel mounted");
     }, []);
 
@@ -35,6 +82,7 @@ const SettingsPanel = () => {
 
 export default definePlugin(() => {
     void log("plugin registered");
+    console.log("[shortcut-news] plugin registered");
 
     try {
         routerHook.addRoute(ROUTE, ShortcutNewsPage);
@@ -43,6 +91,17 @@ export default definePlugin(() => {
         console.error("[shortcut-news] could not register route", error);
         void log(`could not register route: ${String(error)}`);
     }
+
+    try {
+        routerHook.addGlobalComponent(CARD, AppPageNewsCard, EUIMode.Desktop);
+        console.log("[shortcut-news] app page card registered");
+    } catch (error) {
+        console.error("[shortcut-news] could not register the app page card", error);
+    }
+
+    setTimeout(() => {
+        void startupProbe();
+    }, 3000);
 
     const plugin: PanelPlugin = {
         title: "Shortcut News",
