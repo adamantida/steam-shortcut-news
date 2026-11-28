@@ -18,81 +18,44 @@ type BrowserManager = {
     };
 };
 
-function currentAppId(): number | null {
+export function currentAppId(): number | null {
     const manager = (window as unknown as { MainWindowBrowserManager?: BrowserManager }).MainWindowBrowserManager;
     const path = manager?.m_lastLocation?.pathname ?? "";
     const match = path.match(APP_ROUTE);
     return match ? Number(match[1]) : null;
 }
 
-function describeNode(element: Element, depth: number): string {
-    const className = (element.getAttribute("class") || "")
-        .split(/\s+/)
-        .filter(Boolean)
-        .slice(0, 3)
-        .join(".");
-    const text = (element.textContent || "").trim().replace(/\s+/g, " ").slice(0, 40);
-    return `${"  ".repeat(depth)}${element.tagName.toLowerCase()}${className ? `.${className}` : ""} :: ${text}`;
-}
-
-/**
- * Diagnostic: prints the shape of the app page so the news block can be placed inside it
- * instead of floating above it. Runs once per shortcut page.
- */
-function dumpAppPageDom(): void {
+function formatDate(unixSeconds: number): string {
     try {
-        const styles = findModule((module: Record<string, unknown>) => typeof module?.TopCapsule === "string");
-        const capsuleClass = styles?.TopCapsule as string | undefined;
-        if (!capsuleClass) {
-            console.log("[shortcut-news] dump: TopCapsule class not found");
-            return;
-        }
-
-        const anchor = document.querySelector(`div.${capsuleClass}`);
-        if (!anchor) {
-            console.log("[shortcut-news] dump: capsule element not found for", capsuleClass);
-            return;
-        }
-
-        let root: Element = anchor;
-        for (let level = 0; level < 2 && root.parentElement; level += 1) {
-            root = root.parentElement;
-        }
-
-        const lines: string[] = [];
-        const walk = (element: Element, depth: number): void => {
-            if (lines.length >= 30 || depth > 2) {
-                return;
-            }
-            lines.push(describeNode(element, depth));
-            for (const child of Array.from(element.children)) {
-                walk(child, depth + 1);
-            }
-        };
-        walk(root, 0);
-
-        console.log("[shortcut-news] dom dump:\n" + lines.join("\n"));
-    } catch (error) {
-        console.log("[shortcut-news] dump failed", String(error));
+        return new Date(unixSeconds * 1000).toLocaleDateString();
+    } catch {
+        return "";
     }
 }
 
-/**
- * A news card that follows the game page of a non-Steam shortcut.
- * Rendered as a global component, so it does not depend on Steam's internal DOM.
- */
-export function AppPageNewsCard(): JSX.Element {
+function openExternal(url: string): void {
+    try {
+        const client = (window as unknown as { SteamClient?: any }).SteamClient;
+        if (client?.System?.OpenInSystemBrowser) {
+            client.System.OpenInSystemBrowser(url);
+            return;
+        }
+    } catch {
+        // fall back to a browser tab
+    }
+    window.open(url, "_blank");
+}
+
+/** Renders the recent posts of a game: inline on the page, or as a floating card. */
+export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.Element {
     const [appid, setAppid] = useState<number | null>(() => currentAppId());
     const [mapping, setMapping] = useState<Mapping | null>(null);
     const [items, setItems] = useState<NewsItem[]>([]);
     const [status, setStatus] = useState<Status>("idle");
+    const [expanded, setExpanded] = useState(false);
     const [collapsed, setCollapsed] = useState(false);
     const contextRef = useRef<Context | null>(null);
-    const dumpedRef = useRef<Set<number>>(new Set());
-
-    useEffect(() => {
-        console.log("[shortcut-news] card mounted, appid:", currentAppId());
-    }, []);
+    const boxRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
         void fetchContext().then((value) => {
@@ -100,7 +63,7 @@ export function AppPageNewsCard(): JSX.Element {
         });
     }, []);
 
-    // Follow the Steam router: the card belongs to the page that is currently open.
+    // Follow the Steam router, the card belongs to the game page that is open.
     useEffect(() => {
         let listener: (() => void) | null = null;
         let timer: ReturnType<typeof setInterval> | null = null;
@@ -114,22 +77,6 @@ export function AppPageNewsCard(): JSX.Element {
             listener = () => setAppid(currentAppId());
             manager.m_browser.on("finished-request", listener);
             setAppid(currentAppId());
-            try {
-                const browser = manager.m_browser as unknown as Record<string, unknown>;
-                const popup = browser.m_popup as { document?: Document } | undefined;
-                console.log(
-                    "[shortcut-news] router listener attached, appid:",
-                    currentAppId(),
-                    "browser keys:",
-                    Object.keys(browser).join(",") || "(none)",
-                    "m_popup:",
-                    popup ? "present" : "absent",
-                    "same document:",
-                    popup?.document ? popup.document === document : "n/a",
-                );
-            } catch (error) {
-                console.log("[shortcut-news] router listener attached, key dump failed", String(error));
-            }
             if (timer) {
                 clearInterval(timer);
                 timer = null;
@@ -166,18 +113,11 @@ export function AppPageNewsCard(): JSX.Element {
 
     useEffect(() => {
         const isShortcutApp = appid !== null && isShortcut(appid);
-        console.log("[shortcut-news] card appid:", appid, "is shortcut:", isShortcutApp);
-
         if (appid === null || !isShortcutApp) {
             setMapping(null);
             setItems([]);
             setStatus("idle");
             return () => undefined;
-        }
-
-        if (!dumpedRef.current.has(appid)) {
-            dumpedRef.current.add(appid);
-            setTimeout(dumpAppPageDom, 1500);
         }
 
         let cancelled = false;
@@ -208,18 +148,114 @@ export function AppPageNewsCard(): JSX.Element {
         };
     }, [appid]);
 
+    // Measure the card once it is on screen, this is how mounting problems get caught.
+    useEffect(() => {
+        if (status !== "ready") {
+            return () => undefined;
+        }
+        const timer = setTimeout(() => {
+            const element = boxRef.current;
+            const rect = element?.getBoundingClientRect();
+            const style = element ? getComputedStyle(element) : null;
+            console.log(
+                "[shortcut-news] card diag",
+                inline ? "inline" : "floating",
+                JSON.stringify({
+                    connected: element?.isConnected ?? false,
+                    rect: rect
+                        ? { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) }
+                        : null,
+                    display: style?.display ?? "",
+                    visibility: style?.visibility ?? "",
+                    opacity: style?.opacity ?? "",
+                }),
+            );
+        }, 600);
+        return () => clearTimeout(timer);
+    }, [status, inline]);
+
     if (status !== "ready" || !mapping || items.length === 0) {
         return <></>;
     }
 
+    const visibleItems = expanded ? items : items.slice(0, inline ? 3 : 3);
+
+    const header = (
+        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
+            <div style={{ flex: 1, minWidth: 0, color: "#ffffff", fontWeight: 600 }}>
+                News: {mapping.name}
+            </div>
+            {!inline && (
+                <div style={{ cursor: "pointer", color: "#8f98a0" }} onClick={() => setCollapsed((value) => !value)}>
+                    {collapsed ? "+" : "x"}
+                </div>
+            )}
+        </div>
+    );
+
+    const list = (
+        <div style={{ display: "flex", flexDirection: "column" }}>
+            {visibleItems.map((item) => (
+                <div
+                    key={item.gid}
+                    onClick={() => openExternal(item.url)}
+                    style={{
+                        cursor: "pointer",
+                        padding: "8px 0",
+                        borderTop: "1px solid rgba(255,255,255,0.07)",
+                    }}
+                >
+                    <div style={{ color: "#ffffff", lineHeight: 1.3 }}>{item.title}</div>
+                    <div style={{ color: "#8f98a0", fontSize: "11px", marginTop: "2px" }}>
+                        {item.feedlabel} · {formatDate(item.date)}
+                    </div>
+                    <div style={{ color: "#b8b6b4", fontSize: "12px", marginTop: "3px", lineHeight: 1.4 }}>
+                        {stripHtml(item.contents).slice(0, 180)}
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+
+    const footer = (
+        <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "8px" }}>
+            {items.length > 3 && (
+                <DialogButton onClick={() => setExpanded((value) => !value)}>{expanded ? "Less" : "More"}</DialogButton>
+            )}
+            <DialogButton onClick={() => Navigation.Navigate("/shortcut-news")}>All news</DialogButton>
+        </div>
+    );
+
+    if (inline) {
+        return (
+            <div
+                ref={boxRef}
+                style={{
+                    background: "rgba(0,0,0,0.2)",
+                    border: "1px solid rgba(255,255,255,0.1)",
+                    borderRadius: "8px",
+                    padding: "12px",
+                    marginBottom: "16px",
+                    color: "#b8b6b4",
+                    fontSize: "13px",
+                }}
+            >
+                {header}
+                {list}
+                {footer}
+            </div>
+        );
+    }
+
     return (
         <div
+            ref={boxRef}
             style={{
                 position: "fixed",
                 right: "24px",
                 bottom: "24px",
                 width: "360px",
-                maxHeight: "300px",
+                maxHeight: "320px",
                 display: "flex",
                 flexDirection: "column",
                 background: "rgba(23,26,33,0.96)",
@@ -230,46 +266,40 @@ export function AppPageNewsCard(): JSX.Element {
                 fontSize: "13px",
                 zIndex: 2147483000,
                 overflow: "hidden",
+                padding: "10px",
             }}
         >
-            <div
-                style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "8px",
-                    padding: "8px 10px",
-                    borderBottom: collapsed ? "none" : "1px solid rgba(255,255,255,0.1)",
-                }}
-            >
-                <div
-                    style={{ flex: 1, minWidth: 0, color: "#ffffff", fontWeight: 600, cursor: "pointer" }}
-                    onClick={() => setCollapsed((value) => !value)}
-                    title={collapsed ? "Show news" : "Hide news"}
-                >
-                    News: {mapping.name}
-                </div>
-                <div style={{ cursor: "pointer", color: "#8f98a0" }} onClick={() => setCollapsed((value) => !value)}>
-                    {collapsed ? "+" : "x"}
-                </div>
-            </div>
-
+            {header}
             {!collapsed && (
                 <>
-                    <div style={{ overflowY: "auto", padding: "4px 10px 8px" }}>
-                        {items.slice(0, 3).map((item) => (
-                            <div key={item.gid} style={{ padding: "6px 0", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
-                                <div style={{ color: "#ffffff", lineHeight: 1.3 }}>{item.title}</div>
-                                <div style={{ color: "#8f98a0", fontSize: "11px", marginTop: "2px" }}>
-                                    {item.feedlabel} · {stripHtml(item.contents).slice(0, 90)}
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                    <div style={{ display: "flex", gap: "8px", padding: "8px 10px", justifyContent: "flex-end" }}>
-                        <DialogButton onClick={() => Navigation.Navigate("/shortcut-news")}>All news</DialogButton>
-                    </div>
+                    {list}
+                    {footer}
                 </>
             )}
         </div>
     );
+}
+
+/**
+ * Diagnostics: prints the app page shape so the inline placement can be refined.
+ * Only runs when the debug flag is on.
+ */
+export function dumpAppPageDom(doc: Document): void {
+    try {
+        const styles = findModule((module: Record<string, unknown>) => typeof module?.TopCapsule === "string");
+        const capsuleClass = styles?.TopCapsule as string | undefined;
+        const capsule = capsuleClass ? doc.querySelector(`div.${capsuleClass}`) : null;
+        console.log(
+            "[shortcut-news] dump: document",
+            doc === (window as unknown as { document?: Document }).document ? "main" : "library",
+            "title:",
+            doc.title,
+            "body children:",
+            doc.body?.childElementCount ?? -1,
+            "capsule:",
+            capsule ? `found (${capsuleClass})` : `missing (${capsuleClass ?? "no class"})`,
+        );
+    } catch (error) {
+        console.log("[shortcut-news] dump failed", String(error));
+    }
 }

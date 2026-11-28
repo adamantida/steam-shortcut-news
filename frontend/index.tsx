@@ -1,9 +1,9 @@
 import { definePlugin, IconsModule, Millennium, routerHook, type Plugin } from "@steambrew/client";
 import { useEffect } from "react";
 import { fetchContext, fetchNews } from "./api";
-import { AppPageNewsCard } from "./app-card";
+import { AppPageNewsCard, currentAppId, dumpAppPageDom } from "./app-card";
 import { log_frontend } from "./backend";
-import { getShortcuts } from "./library";
+import { getShortcuts, isShortcut } from "./library";
 import { ShortcutNewsPage } from "./page";
 import { resolveShortcut } from "./resolve";
 import { SettingsContent } from "./settings";
@@ -11,21 +11,146 @@ import { loadConfig } from "./store";
 
 const ROUTE = "/shortcut-news";
 
+type ReactRoot = { render: (element: JSX.Element) => void; unmount?: () => void };
+type ReactDomLike = { createRoot?: (node: Element) => ReactRoot };
+type WindowInfo = { m_strName?: string; m_popup?: { document?: Document } };
+
 /** The runtime reads `title` to register the plugin panel, the bundled typings do not declare it yet. */
 type PanelPlugin = Plugin & { title: string };
 
-async function log(message: string): Promise<void> {
-    try {
-        await log_frontend({ msg: message });
-    } catch {
-        // backend logging is best effort, never break the UI over it
-    }
+let libraryDocument: Document | null = null;
+let inlineHost: HTMLElement | null = null;
+let inlineRoot: ReactRoot | null = null;
+let floatingHost: HTMLElement | null = null;
+let floatingRoot: ReactRoot | null = null;
+let placedFor: number | null = null;
+const dumpedPages = new Set<number>();
+
+function reactDom(): ReactDomLike | undefined {
+    return (window as unknown as { SP_REACTDOM?: ReactDomLike }).SP_REACTDOM;
 }
 
 /**
- * Runs the whole chain once at startup: context, name matching, news request.
- * The result goes to the Steam console, which is the only log that survives outside the plugin.
+ * The app page of a shortcut shows a dashed "some information is missing" box where a real
+ * game shows its news. Finding it by that dashed border avoids depending on Steam's class names.
  */
+function findPlaceholder(doc: Document): HTMLElement | null {
+    try {
+        const view = doc.defaultView;
+        for (const node of Array.from(doc.querySelectorAll<HTMLElement>("div"))) {
+            const rect = node.getBoundingClientRect();
+            if (rect.width < 200 || rect.height < 40) {
+                continue;
+            }
+            const style = view?.getComputedStyle(node);
+            if (style && style.borderStyle.includes("dashed")) {
+                return node;
+            }
+        }
+    } catch {
+        // a page that is being torn down can throw while walking it
+    }
+    return null;
+}
+
+function unmountInline(): void {
+    if (inlineRoot) {
+        try {
+            inlineRoot.unmount?.();
+        } catch {
+            // the node was already removed by Steam
+        }
+        inlineRoot = null;
+    }
+    if (inlineHost) {
+        inlineHost.remove();
+        inlineHost = null;
+    }
+}
+
+function unmountFloating(): void {
+    if (floatingRoot) {
+        try {
+            floatingRoot.unmount?.();
+        } catch {
+            // ignore
+        }
+        floatingRoot = null;
+    }
+    if (floatingHost) {
+        floatingHost.remove();
+        floatingHost = null;
+    }
+}
+
+function mountFloating(doc: Document): void {
+    if (floatingRoot) {
+        return;
+    }
+    const dom = reactDom();
+    if (!dom?.createRoot) {
+        return;
+    }
+    const host = doc.createElement("div");
+    host.id = "shortcut-news-floating";
+    doc.body.appendChild(host);
+    floatingHost = host;
+    floatingRoot = dom.createRoot(host);
+    floatingRoot.render(<AppPageNewsCard />);
+    console.log("[shortcut-news] floating card mounted");
+}
+
+/** Puts the news block above the dashed placeholder, or falls back to the floating card. */
+function updatePlacement(): void {
+    const doc = libraryDocument ?? document;
+    const appid = currentAppId();
+
+    if (inlineHost && inlineHost.isConnected && placedFor === appid) {
+        return;
+    }
+
+    unmountInline();
+    placedFor = appid;
+
+    if (appid === null || !isShortcut(appid)) {
+        return;
+    }
+
+    const dom = reactDom();
+    if (!dom?.createRoot) {
+        console.error("[shortcut-news] SP_REACTDOM.createRoot is missing");
+        return;
+    }
+
+    if (!dumpedPages.has(appid)) {
+        dumpedPages.add(appid);
+        dumpAppPageDom(doc);
+    }
+
+    const placeholder = findPlaceholder(doc);
+    if (placeholder?.parentElement) {
+        const host = doc.createElement("div");
+        host.id = "shortcut-news-inline";
+        placeholder.parentElement.insertBefore(host, placeholder);
+        inlineHost = host;
+        inlineRoot = dom.createRoot(host);
+        inlineRoot.render(<AppPageNewsCard inline />);
+        unmountFloating();
+        console.log("[shortcut-news] inline block inserted before the placeholder");
+        return;
+    }
+
+    console.log("[shortcut-news] no placeholder on this page, keeping the floating card");
+    mountFloating(doc);
+}
+
+function startPlacementWatcher(): void {
+    const tick = (): void => updatePlacement();
+    tick();
+    setInterval(tick, 2000);
+}
+
+/** Runs the whole chain once at startup, so the log shows where it stops. */
 async function startupProbe(): Promise<void> {
     try {
         const shortcuts = getShortcuts();
@@ -62,91 +187,16 @@ async function startupProbe(): Promise<void> {
     }
 }
 
-type ReactDomLike = {
-    createRoot?: (node: Element) => { render: (element: JSX.Element) => void };
-};
-
-type WindowInfo = {
-    m_strName?: string;
-    m_popup?: { document?: Document };
-};
-
-const mountedDocuments = new WeakSet<Document>();
-
-/**
- * The library lives in its own window, so the card is mounted into that window's document.
- * Millennium's global components did not appear there, the same way steam-easygrid mounts its buttons.
- */
-function mountCardInto(doc: Document, label: string): void {
+async function log(message: string): Promise<void> {
     try {
-        if (mountedDocuments.has(doc)) {
-            return;
-        }
-
-        const reactDom = (window as unknown as { SP_REACTDOM?: ReactDomLike }).SP_REACTDOM;
-        if (!reactDom?.createRoot) {
-            console.error("[shortcut-news] SP_REACTDOM.createRoot is missing, the card cannot be mounted");
-            return;
-        }
-
-        mountedDocuments.add(doc);
-
-        let host = doc.getElementById("shortcut-news-card-root");
-        if (!host) {
-            host = doc.createElement("div");
-            host.id = "shortcut-news-card-root";
-            doc.body.appendChild(host);
-        }
-
-        reactDom.createRoot(host).render(<AppPageNewsCard />);
-        console.log("[shortcut-news] card root mounted into", label, "body children:", doc.body.childElementCount);
-
-        setTimeout(() => {
-            const root = doc.getElementById("shortcut-news-card-root");
-            const card = root?.firstElementChild ?? null;
-            const rect = card?.getBoundingClientRect();
-            const body = doc.body ? getComputedStyle(doc.body) : null;
-            console.log(
-                "[shortcut-news] diag",
-                label,
-                JSON.stringify({
-                    connected: root?.isConnected ?? false,
-                    children: root?.childElementCount ?? -1,
-                    rect: rect
-                        ? { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) }
-                        : null,
-                    bodyOverflow: body?.overflow ?? "",
-                    bodyTransform: body?.transform ?? "",
-                }),
-            );
-        }, 8000);
-    } catch (error) {
-        console.error("[shortcut-news] could not mount the card root", label, error);
+        await log_frontend({ msg: message });
+    } catch {
+        // backend logging is best effort
     }
-}
-
-function setupAppPageCard(): void {
-    try {
-        Millennium.AddWindowCreateHook((info: WindowInfo) => {
-            console.log("[shortcut-news] window created:", info?.m_strName);
-            if (info?.m_strName !== "SP Desktop_uid0") {
-                return;
-            }
-            const doc = info.m_popup?.document;
-            if (doc) {
-                mountCardInto(doc, "library window");
-            }
-        });
-    } catch (error) {
-        console.error("[shortcut-news] could not hook window creation", error);
-    }
-
-    mountCardInto(document, "main window");
 }
 
 const SettingsPanel = () => {
     useEffect(() => {
-        console.log("[shortcut-news] settings panel mounted");
         void log("settings panel mounted");
     }, []);
 
@@ -170,10 +220,34 @@ export default definePlugin(() => {
         console.log("[shortcut-news] route registered", ROUTE);
     } catch (error) {
         console.error("[shortcut-news] could not register route", error);
-        void log(`could not register route: ${String(error)}`);
     }
 
-    setupAppPageCard();
+    try {
+        Millennium.AddWindowCreateHook((info: WindowInfo) => {
+            const name = info?.m_strName ?? "";
+            if (!name.startsWith("SP Desktop")) {
+                return;
+            }
+            const doc = info.m_popup?.document;
+            if (!doc) {
+                return;
+            }
+            libraryDocument = doc;
+            console.log("[shortcut-news] library document captured from", name);
+            startPlacementWatcher();
+        });
+    } catch (error) {
+        console.error("[shortcut-news] could not hook window creation", error);
+    }
+
+    // If the window hook never fires, the main document is still worth trying.
+    setTimeout(() => {
+        if (!libraryDocument) {
+            console.log("[shortcut-news] no library window yet, using the main document");
+            libraryDocument = document;
+            startPlacementWatcher();
+        }
+    }, 5000);
 
     setTimeout(() => {
         void startupProbe();
@@ -189,6 +263,8 @@ export default definePlugin(() => {
             } catch {
                 // route was never registered
             }
+            unmountInline();
+            unmountFloating();
             void log("plugin dismounted");
         },
     };
