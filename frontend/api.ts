@@ -71,13 +71,31 @@ export async function fetchContext(): Promise<Context | null> {
     }
 }
 
+/**
+ * Store search needs `cc`, without it Steam answers with an empty list.
+ * English names are searched first because shortcut names are usually the English ones,
+ * the client language is only a fallback for localised titles.
+ */
 export async function searchStore(term: string, language: string): Promise<StoreSearchItem[]> {
     if (!term) {
         return [];
     }
-    const url = `${STORE}/api/storesearch/?term=${encodeURIComponent(term)}&l=${encodeURIComponent(language)}`;
-    const data = await getJson<{ items?: StoreSearchItem[] }>(url);
-    return data?.items ?? [];
+
+    const build = (lang: string): string =>
+        `${STORE}/api/storesearch/?term=${encodeURIComponent(term)}&cc=us&l=${encodeURIComponent(lang)}`;
+
+    const english = await getJson<{ items?: StoreSearchItem[] }>(build("english"));
+    const englishItems = (english?.items ?? []).filter((item) => item.type === "app");
+    if (englishItems.length > 0) {
+        return englishItems;
+    }
+
+    if (language && language !== "english") {
+        const translated = await getJson<{ items?: StoreSearchItem[] }>(build(language));
+        return (translated?.items ?? []).filter((item) => item.type === "app");
+    }
+
+    return [];
 }
 
 export async function fetchNews(steamAppId: number, language: string, count = 20): Promise<NewsItem[]> {

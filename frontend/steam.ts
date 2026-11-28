@@ -48,8 +48,27 @@ export type StoreSearchItem = {
 const DECORATIONS = /[®™©]/g;
 const PUNCTUATION = /[^a-z0-9]+/g;
 
+/** Sequels use roman numerals on Steam and arabic ones in shortcut names. */
+const ROMAN = new Map<string, string>([
+    ["ii", "2"],
+    ["iii", "3"],
+    ["iv", "4"],
+    ["vi", "6"],
+    ["vii", "7"],
+    ["viii", "8"],
+    ["ix", "9"],
+    ["x", "10"],
+]);
+
+function romansToDigits(normalized: string): string {
+    return normalized
+        .split(" ")
+        .map((token) => ROMAN.get(token) ?? token)
+        .join(" ");
+}
+
 export function normalizeName(raw: string): string {
-    return (raw || "")
+    const base = (raw || "")
         .toLowerCase()
         .replace(DECORATIONS, " ")
         .replace(/&/g, " and ")
@@ -57,6 +76,8 @@ export function normalizeName(raw: string): string {
         .replace(PUNCTUATION, " ")
         .replace(/\s+/g, " ")
         .trim();
+
+    return romansToDigits(base);
 }
 
 const NOISE_WORDS = [
