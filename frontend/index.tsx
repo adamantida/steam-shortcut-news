@@ -1,4 +1,4 @@
-import { definePlugin, IconsModule, routerHook, type Plugin } from "@steambrew/client";
+import { definePlugin, IconsModule, Millennium, routerHook, type Plugin } from "@steambrew/client";
 import { useEffect } from "react";
 import { fetchContext, fetchNews } from "./api";
 import { AppPageNewsCard } from "./app-card";
@@ -66,20 +66,22 @@ type ReactDomLike = {
     createRoot?: (node: Element) => { render: (element: JSX.Element) => void };
 };
 
-/**
- * Millennium's global components did not show up in the library window on this client,
- * so the card gets its own root in the document, the same way steam-easygrid mounts its buttons.
- */
-function mountAppPageCard(): void {
-    try {
-        const existing = document.getElementById("shortcut-news-card-root");
-        if (existing) {
-            existing.remove();
-        }
+type WindowInfo = {
+    m_strName?: string;
+    m_popup?: { document?: Document };
+};
 
-        const host = document.createElement("div");
-        host.id = "shortcut-news-card-root";
-        document.body.appendChild(host);
+const mountedDocuments = new WeakSet<Document>();
+
+/**
+ * The library lives in its own window, so the card is mounted into that window's document.
+ * Millennium's global components did not appear there, the same way steam-easygrid mounts its buttons.
+ */
+function mountCardInto(doc: Document, label: string): void {
+    try {
+        if (mountedDocuments.has(doc)) {
+            return;
+        }
 
         const reactDom = (window as unknown as { SP_REACTDOM?: ReactDomLike }).SP_REACTDOM;
         if (!reactDom?.createRoot) {
@@ -87,11 +89,59 @@ function mountAppPageCard(): void {
             return;
         }
 
+        mountedDocuments.add(doc);
+
+        let host = doc.getElementById("shortcut-news-card-root");
+        if (!host) {
+            host = doc.createElement("div");
+            host.id = "shortcut-news-card-root";
+            doc.body.appendChild(host);
+        }
+
         reactDom.createRoot(host).render(<AppPageNewsCard />);
-        console.log("[shortcut-news] card root mounted");
+        console.log("[shortcut-news] card root mounted into", label, "body children:", doc.body.childElementCount);
+
+        setTimeout(() => {
+            const root = doc.getElementById("shortcut-news-card-root");
+            const card = root?.firstElementChild ?? null;
+            const rect = card?.getBoundingClientRect();
+            const body = doc.body ? getComputedStyle(doc.body) : null;
+            console.log(
+                "[shortcut-news] diag",
+                label,
+                JSON.stringify({
+                    connected: root?.isConnected ?? false,
+                    children: root?.childElementCount ?? -1,
+                    rect: rect
+                        ? { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) }
+                        : null,
+                    bodyOverflow: body?.overflow ?? "",
+                    bodyTransform: body?.transform ?? "",
+                }),
+            );
+        }, 8000);
     } catch (error) {
-        console.error("[shortcut-news] could not mount the card root", error);
+        console.error("[shortcut-news] could not mount the card root", label, error);
     }
+}
+
+function setupAppPageCard(): void {
+    try {
+        Millennium.AddWindowCreateHook((info: WindowInfo) => {
+            console.log("[shortcut-news] window created:", info?.m_strName);
+            if (info?.m_strName !== "SP Desktop_uid0") {
+                return;
+            }
+            const doc = info.m_popup?.document;
+            if (doc) {
+                mountCardInto(doc, "library window");
+            }
+        });
+    } catch (error) {
+        console.error("[shortcut-news] could not hook window creation", error);
+    }
+
+    mountCardInto(document, "main window");
 }
 
 const SettingsPanel = () => {
@@ -123,7 +173,7 @@ export default definePlugin(() => {
         void log(`could not register route: ${String(error)}`);
     }
 
-    mountAppPageCard();
+    setupAppPageCard();
 
     setTimeout(() => {
         void startupProbe();
