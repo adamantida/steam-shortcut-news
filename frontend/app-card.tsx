@@ -114,7 +114,22 @@ export function AppPageNewsCard(): JSX.Element {
             listener = () => setAppid(currentAppId());
             manager.m_browser.on("finished-request", listener);
             setAppid(currentAppId());
-            console.log("[shortcut-news] router listener attached, appid:", currentAppId());
+            try {
+                const browser = manager.m_browser as unknown as Record<string, unknown>;
+                const popup = browser.m_popup as { document?: Document } | undefined;
+                console.log(
+                    "[shortcut-news] router listener attached, appid:",
+                    currentAppId(),
+                    "browser keys:",
+                    Object.keys(browser).join(",") || "(none)",
+                    "m_popup:",
+                    popup ? "present" : "absent",
+                    "same document:",
+                    popup?.document ? popup.document === document : "n/a",
+                );
+            } catch (error) {
+                console.log("[shortcut-news] router listener attached, key dump failed", String(error));
+            }
             if (timer) {
                 clearInterval(timer);
                 timer = null;
