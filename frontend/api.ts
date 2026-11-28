@@ -1,0 +1,127 @@
+import { api_get, get_context } from "./backend";
+import type { Context, NewsItem, StoreSearchItem } from "./steam";
+
+const API = "https://api.steampowered.com";
+const STORE = "https://store.steampowered.com";
+
+export type SchemaPayload = {
+    game?: {
+        availableGameStats?: {
+            achievements?: Array<{
+                name: string;
+                defaultvalue?: number;
+                hidden?: number | boolean;
+                displayName?: string;
+                description?: string;
+                icon?: string;
+                icongray?: string;
+            }>;
+        };
+    };
+};
+
+export type PlayerPayload = {
+    playerstats?: {
+        success?: boolean;
+        error?: string;
+        achievements?: Array<{
+            apiname: string;
+            achieved?: number;
+            unlocktime?: number;
+            name?: string;
+            description?: string;
+        }>;
+    };
+};
+
+export type GlobalPayload = {
+    achievementpercentages?: {
+        achievements?: Array<{ name: string; percent: string }>;
+    };
+};
+
+/** Calls the backend proxy and parses JSON, returning null for any failure. */
+async function getJson<T>(url: string): Promise<T | null> {
+    try {
+        const raw = await api_get({ url });
+        if (!raw) {
+            return null;
+        }
+        const parsed = JSON.parse(raw) as T & { error?: string };
+        if (parsed && typeof parsed === "object" && parsed.error) {
+            return null;
+        }
+        return parsed as T;
+    } catch {
+        return null;
+    }
+}
+
+export async function fetchContext(): Promise<Context | null> {
+    try {
+        const raw = await get_context();
+        const parsed = JSON.parse(raw) as Context;
+        return parsed && parsed.steamid64 ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+export async function searchStore(term: string, language: string): Promise<StoreSearchItem[]> {
+    if (!term) {
+        return [];
+    }
+    const url = `${STORE}/api/storesearch/?term=${encodeURIComponent(term)}&l=${encodeURIComponent(language)}`;
+    const data = await getJson<{ items?: StoreSearchItem[] }>(url);
+    return data?.items ?? [];
+}
+
+export async function fetchNews(steamAppId: number, language: string, count = 20): Promise<NewsItem[]> {
+    const url =
+        `${API}/ISteamNews/GetNewsForApp/v2/?appid=${steamAppId}&count=${count}` +
+        `&maxlength=600&format=json&l=${encodeURIComponent(language)}`;
+    const data = await getJson<{ appnews?: { newsitems?: NewsItem[] } }>(url);
+    return data?.appnews?.newsitems ?? [];
+}
+
+export async function fetchOwnedGames(apiKey: string, steamid64: string): Promise<Set<number>> {
+    if (!apiKey || !steamid64) {
+        return new Set();
+    }
+    const url =
+        `${API}/IPlayerService/GetOwnedGames/v1/?key=${encodeURIComponent(apiKey)}` +
+        `&steamid=${encodeURIComponent(steamid64)}&include_appinfo=0&include_played_free_games=1&format=json`;
+    const data = await getJson<{ response?: { games?: Array<{ appid: number }> } }>(url);
+    const games = data?.response?.games ?? [];
+    return new Set(games.map((game) => game.appid));
+}
+
+export async function fetchSchema(apiKey: string, steamAppId: number, language: string): Promise<SchemaPayload | null> {
+    if (!apiKey) {
+        return null;
+    }
+    const url =
+        `${API}/ISteamUserStats/GetSchemaForGame/v2/?key=${encodeURIComponent(apiKey)}` +
+        `&appid=${steamAppId}&l=${encodeURIComponent(language)}&format=json`;
+    return getJson<SchemaPayload>(url);
+}
+
+export async function fetchPlayerStats(
+    apiKey: string,
+    steamAppId: number,
+    steamid64: string,
+    language: string,
+): Promise<PlayerPayload | null> {
+    if (!apiKey || !steamid64) {
+        return null;
+    }
+    const url =
+        `${API}/ISteamUserStats/GetPlayerAchievements/v1/?key=${encodeURIComponent(apiKey)}` +
+        `&appid=${steamAppId}&steamid=${encodeURIComponent(steamid64)}&l=${encodeURIComponent(language)}&format=json`;
+    return getJson<PlayerPayload>(url);
+}
+
+export async function fetchGlobalPercentages(steamAppId: number): Promise<GlobalPayload | null> {
+    const url = `${API}/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid=${steamAppId}&format=json`;
+    return getJson<GlobalPayload>(url);
+}
