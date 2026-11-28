@@ -154,7 +154,9 @@ function AchievementCard(props: { achievement: Achievement; showHidden: boolean 
                 {percent !== undefined || unlockDate ? (
                     <div style={metaStyle}>
                         {percent !== undefined ? <span>{formatPercent(percent)}% of players</span> : null}
-                        {unlockDate ? <span style={{ marginLeft: "auto", color: ACCENT }}>Unlocked {unlockDate}</span> : null}
+                        {unlockDate ? (
+                            <span style={{ marginLeft: "auto", color: ACCENT }}>Unlocked {unlockDate}</span>
+                        ) : null}
                     </div>
                 ) : null}
             </div>
@@ -162,13 +164,17 @@ function AchievementCard(props: { achievement: Achievement; showHidden: boolean 
     );
 }
 
-export function AchievementsView(props: { state: AchievementsState; showHidden: boolean; onRefresh: () => void }): JSX.Element {
+export function AchievementsView(props: {
+    state: AchievementsState;
+    showHidden: boolean;
+    onRefresh: () => void;
+}): JSX.Element {
     const { state, showHidden, onRefresh } = props;
     const total = state.achievements.length;
     const unlocked = state.achievements.filter((achievement) => achievement.unlocked).length;
     const unlockedWidth = total > 0 ? (unlocked / total) * 100 : 0;
 
-    let content: JSX.Element;
+    let content: JSX.Element | null = null;
     if (!state.hasApiKey) {
         content = (
             <div style={panelStyle}>
@@ -182,15 +188,6 @@ export function AchievementsView(props: { state: AchievementsState; showHidden: 
                 </div>
             </div>
         );
-    } else if (state.error) {
-        content = (
-            <div style={{ ...panelStyle, display: "flex", alignItems: "center", gap: 8 }}>
-                <div style={{ flex: 1 }}>{state.error}</div>
-                <button type="button" style={buttonStyle} onClick={onRefresh}>
-                    Retry
-                </button>
-            </div>
-        );
     } else if (total > 0) {
         content = (
             <div style={gridStyle}>
@@ -199,13 +196,24 @@ export function AchievementsView(props: { state: AchievementsState; showHidden: 
                 ))}
             </div>
         );
-    } else {
+    } else if (!state.error) {
         content = (
             <div style={panelStyle}>
                 {state.loading ? "Loading achievements…" : "Steam has no achievements for this game"}
             </div>
         );
     }
+
+    // A failed refresh keeps the last known list visible, with the error sitting above it.
+    const errorBanner =
+        state.hasApiKey && state.error ? (
+            <div style={{ ...panelStyle, display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ flex: 1 }}>{state.error}</div>
+                <button type="button" style={buttonStyle} onClick={onRefresh}>
+                    Retry
+                </button>
+            </div>
+        ) : null;
 
     return (
         <div style={{ color: TEXT, fontSize: 13, lineHeight: 1.5 }}>
@@ -240,6 +248,7 @@ export function AchievementsView(props: { state: AchievementsState; showHidden: 
                 </div>
             ) : null}
 
+            {errorBanner}
             {content}
         </div>
     );

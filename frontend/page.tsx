@@ -1,12 +1,30 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchContext, fetchNews, fetchOwnedGames, searchStore, type OwnedGame } from "./api";
+import { AchievementsView } from "./achievements";
+import { buildAchievements } from "./achievements-model";
+import {
+    fetchContext,
+    fetchGlobalPercentages,
+    fetchNews,
+    fetchOwnedGames,
+    fetchPlayerStats,
+    fetchSchema,
+    searchStore,
+    type OwnedGame,
+} from "./api";
 import { getShortcuts, type ShortcutInfo } from "./library";
 import { NewsList, UpdatesList } from "./news";
-import { normalizeName, pickBestMatch, type Context, type Mapping, type NewsItem } from "./steam";
+import {
+    normalizeName,
+    pickBestMatch,
+    type Achievement,
+    type Context,
+    type Mapping,
+    type NewsItem,
+} from "./steam";
 import { loadConfig, loadMapping, saveMapping, type Config } from "./store";
 
-type Tab = "news" | "updates";
+type Tab = "news" | "updates" | "achievements";
 
 const pageStyle: React.CSSProperties = {
     display: "flex",
@@ -77,6 +95,9 @@ export function ShortcutNewsPage(): JSX.Element {
     const [tab, setTab] = useState<Tab>("news");
     const [editorOpen, setEditorOpen] = useState(false);
     const [manualValue, setManualValue] = useState("");
+    const [achievements, setAchievements] = useState<Achievement[]>([]);
+    const [achievementsLoading, setAchievementsLoading] = useState(false);
+    const [achievementsError, setAchievementsError] = useState<string | null>(null);
 
     const ownedRef = useRef<OwnedGame[] | null | undefined>(undefined);
     const requestRef = useRef(0);
@@ -202,11 +223,40 @@ export function ShortcutNewsPage(): JSX.Element {
         [config.language, resolve],
     );
 
+    const loadAchievements = useCallback(
+        async (game: Mapping) => {
+            setAchievementsLoading(true);
+            setAchievementsError(null);
+
+            const [schema, player, global] = await Promise.all([
+                fetchSchema(config.apiKey, game.steamAppId, config.language),
+                fetchPlayerStats(config.apiKey, game.steamAppId, context?.steamid64 ?? "", config.language),
+                fetchGlobalPercentages(game.steamAppId),
+            ]);
+
+            const list = buildAchievements(schema, player, global);
+            setAchievements(list);
+            setAchievementsLoading(false);
+
+            if (config.apiKey && list.length === 0) {
+                setAchievementsError("Steam did not return achievements for this game.");
+            }
+        },
+        [config.apiKey, config.language, context],
+    );
+
     useEffect(() => {
         if (selectedShortcut) {
             void refresh(selectedShortcut);
         }
     }, [selectedShortcut, refresh]);
+
+    useEffect(() => {
+        if (tab !== "achievements" || !currentMapping) {
+            return;
+        }
+        void loadAchievements(currentMapping);
+    }, [tab, currentMapping, loadAchievements]);
 
     const applyManual = useCallback(() => {
         if (!selectedShortcut) {
@@ -238,6 +288,13 @@ export function ShortcutNewsPage(): JSX.Element {
         setNotice(null);
         void refresh(selectedShortcut);
     }, [persist, refresh, selectedShortcut]);
+
+    const isOwned = (steamAppId: number | undefined): boolean => {
+        if (!steamAppId || !Array.isArray(ownedRef.current)) {
+            return false;
+        }
+        return ownedRef.current.some((game) => game.appid === steamAppId);
+    };
 
     if (shortcuts.length === 0) {
         return (
@@ -324,6 +381,9 @@ export function ShortcutNewsPage(): JSX.Element {
                     <TabButton active={tab === "updates"} onClick={() => setTab("updates")}>
                         Updates
                     </TabButton>
+                    <TabButton active={tab === "achievements"} onClick={() => setTab("achievements")}>
+                        Achievements
+                    </TabButton>
                 </div>
 
                 {loading && (
@@ -338,6 +398,24 @@ export function ShortcutNewsPage(): JSX.Element {
                     <NewsList items={news} emptyText="No news for this game." />
                 )}
                 {!loading && tab === "updates" && <UpdatesList items={news} />}
+
+                {!loading && tab === "achievements" && (
+                    <AchievementsView
+                        state={{
+                            loading: achievementsLoading,
+                            error: achievementsError,
+                            hasApiKey: config.apiKey.length > 0,
+                            owned: isOwned(currentMapping?.steamAppId),
+                            achievements,
+                        }}
+                        showHidden={config.showHiddenAchievements}
+                        onRefresh={() => {
+                            if (currentMapping) {
+                                void loadAchievements(currentMapping);
+                            }
+                        }}
+                    />
+                )}
             </div>
         </div>
     );
