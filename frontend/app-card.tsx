@@ -1,4 +1,4 @@
-import { DialogButton, Navigation } from "@steambrew/client";
+import { DialogButton, findModule, Navigation } from "@steambrew/client";
 import { useEffect, useRef, useState } from "react";
 import { fetchContext, fetchNews } from "./api";
 import { getAppName, isShortcut } from "./library";
@@ -25,6 +25,58 @@ function currentAppId(): number | null {
     return match ? Number(match[1]) : null;
 }
 
+function describeNode(element: Element, depth: number): string {
+    const className = (element.getAttribute("class") || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 3)
+        .join(".");
+    const text = (element.textContent || "").trim().replace(/\s+/g, " ").slice(0, 40);
+    return `${"  ".repeat(depth)}${element.tagName.toLowerCase()}${className ? `.${className}` : ""} :: ${text}`;
+}
+
+/**
+ * Diagnostic: prints the shape of the app page so the news block can be placed inside it
+ * instead of floating above it. Runs once per shortcut page.
+ */
+function dumpAppPageDom(): void {
+    try {
+        const styles = findModule((module: Record<string, unknown>) => typeof module?.TopCapsule === "string");
+        const capsuleClass = styles?.TopCapsule as string | undefined;
+        if (!capsuleClass) {
+            console.log("[shortcut-news] dump: TopCapsule class not found");
+            return;
+        }
+
+        const anchor = document.querySelector(`div.${capsuleClass}`);
+        if (!anchor) {
+            console.log("[shortcut-news] dump: capsule element not found for", capsuleClass);
+            return;
+        }
+
+        let root: Element = anchor;
+        for (let level = 0; level < 2 && root.parentElement; level += 1) {
+            root = root.parentElement;
+        }
+
+        const lines: string[] = [];
+        const walk = (element: Element, depth: number): void => {
+            if (lines.length >= 30 || depth > 2) {
+                return;
+            }
+            lines.push(describeNode(element, depth));
+            for (const child of Array.from(element.children)) {
+                walk(child, depth + 1);
+            }
+        };
+        walk(root, 0);
+
+        console.log("[shortcut-news] dom dump:\n" + lines.join("\n"));
+    } catch (error) {
+        console.log("[shortcut-news] dump failed", String(error));
+    }
+}
+
 /**
  * A news card that follows the game page of a non-Steam shortcut.
  * Rendered as a global component, so it does not depend on Steam's internal DOM.
@@ -36,6 +88,7 @@ export function AppPageNewsCard(): JSX.Element {
     const [status, setStatus] = useState<Status>("idle");
     const [collapsed, setCollapsed] = useState(false);
     const contextRef = useRef<Context | null>(null);
+    const dumpedRef = useRef<Set<number>>(new Set());
 
     useEffect(() => {
         console.log("[shortcut-news] card mounted, appid:", currentAppId());
@@ -105,6 +158,11 @@ export function AppPageNewsCard(): JSX.Element {
             setItems([]);
             setStatus("idle");
             return () => undefined;
+        }
+
+        if (!dumpedRef.current.has(appid)) {
+            dumpedRef.current.add(appid);
+            setTimeout(dumpAppPageDom, 1500);
         }
 
         let cancelled = false;
