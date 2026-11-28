@@ -84,16 +84,24 @@ export async function fetchNews(steamAppId: number, language: string, count = 20
     return data?.appnews?.newsitems ?? [];
 }
 
-export async function fetchOwnedGames(apiKey: string, steamid64: string): Promise<Set<number>> {
+export type OwnedGame = {
+    appid: number;
+    name: string;
+};
+
+/** Games in the account's library. Also the most reliable way to map a shortcut name to an AppID. */
+export async function fetchOwnedGames(apiKey: string, steamid64: string): Promise<OwnedGame[]> {
     if (!apiKey || !steamid64) {
-        return new Set();
+        return [];
     }
     const url =
         `${API}/IPlayerService/GetOwnedGames/v1/?key=${encodeURIComponent(apiKey)}` +
-        `&steamid=${encodeURIComponent(steamid64)}&include_appinfo=0&include_played_free_games=1&format=json`;
-    const data = await getJson<{ response?: { games?: Array<{ appid: number }> } }>(url);
+        `&steamid=${encodeURIComponent(steamid64)}&include_appinfo=1&include_played_free_games=1&format=json`;
+    const data = await getJson<{ response?: { games?: Array<{ appid: number; name?: string }> } }>(url);
     const games = data?.response?.games ?? [];
-    return new Set(games.map((game) => game.appid));
+    return games
+        .filter((game) => typeof game.appid === "number")
+        .map((game) => ({ appid: game.appid, name: game.name || "" }));
 }
 
 export async function fetchSchema(apiKey: string, steamAppId: number, language: string): Promise<SchemaPayload | null> {

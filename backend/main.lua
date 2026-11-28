@@ -63,8 +63,12 @@ local function first_userdir(steam_path)
 
     local fallback = nil
     for _, entry in ipairs(fs.list(userdata) or {}) do
-        if entry.is_directory and string.match(entry.name or "", "^%d+$") then
-            fallback = fallback or entry.name
+        local name = entry.name
+        if not name and type(entry.path) == "string" then
+            name = string.match(entry.path, "[^/\\]+$")
+        end
+        if entry.is_directory and string.match(name or "", "^%d+$") then
+            fallback = fallback or name
         end
     end
 

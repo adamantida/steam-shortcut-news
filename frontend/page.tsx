@@ -1,6 +1,6 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchContext, fetchNews, fetchOwnedGames, searchStore } from "./api";
+import { fetchContext, fetchNews, fetchOwnedGames, searchStore, type OwnedGame } from "./api";
 import { getShortcuts, type ShortcutInfo } from "./library";
 import { NewsList, UpdatesList } from "./news";
 import { normalizeName, pickBestMatch, type Context, type Mapping, type NewsItem } from "./steam";
@@ -78,7 +78,7 @@ export function ShortcutNewsPage(): JSX.Element {
     const [editorOpen, setEditorOpen] = useState(false);
     const [manualValue, setManualValue] = useState("");
 
-    const ownedRef = useRef<Set<number> | null | undefined>(undefined);
+    const ownedRef = useRef<OwnedGame[] | null | undefined>(undefined);
     const requestRef = useRef(0);
 
     useEffect(() => {
@@ -111,7 +111,7 @@ export function ShortcutNewsPage(): JSX.Element {
         });
     }, []);
 
-    const loadOwned = useCallback(async (): Promise<Set<number> | null> => {
+    const loadOwned = useCallback(async (): Promise<OwnedGame[] | null> => {
         if (ownedRef.current !== undefined) {
             return ownedRef.current;
         }
@@ -120,7 +120,7 @@ export function ShortcutNewsPage(): JSX.Element {
             return null;
         }
         const owned = await fetchOwnedGames(config.apiKey, context.steamid64);
-        ownedRef.current = owned.size > 0 ? owned : null;
+        ownedRef.current = owned.length > 0 ? owned : null;
         return ownedRef.current;
     }, [config.apiKey, context]);
 
@@ -138,12 +138,12 @@ export function ShortcutNewsPage(): JSX.Element {
             const owned = await loadOwned();
             if (owned) {
                 const wanted = normalizeName(shortcut.name);
-                const match = Array.from(owned).find((appid) => normalizeName(getShortcutsName(appid)) === wanted);
+                const match = owned.find((game) => normalizeName(game.name) === wanted);
                 if (match) {
                     const value: Mapping = {
                         appid: shortcut.appid,
-                        steamAppId: match,
-                        name: shortcut.name,
+                        steamAppId: match.appid,
+                        name: match.name,
                         source: "owned",
                         confirmed: true,
                     };
@@ -341,14 +341,4 @@ export function ShortcutNewsPage(): JSX.Element {
             </div>
         </div>
     );
-}
-
-/** Name of a store AppID, used only when guessing from owned games. */
-function getShortcutsName(appid: number): string {
-    try {
-        const client = (window as unknown as { SteamClient?: any }).SteamClient;
-        return client?.Apps?.GetAppName?.(appid) ?? "";
-    } catch {
-        return "";
-    }
 }
