@@ -1,6 +1,10 @@
-import { definePlugin, IconsModule, type Plugin } from "@steambrew/client";
+import { definePlugin, IconsModule, routerHook, type Plugin } from "@steambrew/client";
 import { useEffect } from "react";
 import { log_frontend } from "./backend";
+import { ShortcutNewsPage } from "./page";
+import { SettingsContent } from "./settings";
+
+const ROUTE = "/shortcut-news";
 
 /** The runtime reads `title` to register the plugin panel, the bundled typings do not declare it yet. */
 type PanelPlugin = Plugin & { title: string };
@@ -13,17 +17,18 @@ async function log(message: string): Promise<void> {
     }
 }
 
-const Placeholder = () => {
+const SettingsPanel = () => {
     useEffect(() => {
         void log("settings panel mounted");
     }, []);
 
     return (
-        <div style={{ padding: "16px", lineHeight: 1.5 }}>
-            <h2 style={{ marginTop: 0 }}>Shortcut News</h2>
-            <p style={{ color: "#b8b6b4" }}>
-                News and achievements for non-Steam shortcuts. First build, no data yet.
+        <div style={{ padding: "16px", color: "#b8b6b4" }}>
+            <h2 style={{ marginTop: 0, color: "#ffffff" }}>Shortcut News</h2>
+            <p style={{ marginTop: 0 }}>
+                News and achievements for non-Steam shortcuts. News are public, achievements need a Steam Web API key.
             </p>
+            <SettingsContent />
         </div>
     );
 };
@@ -31,11 +36,22 @@ const Placeholder = () => {
 export default definePlugin(() => {
     void log("plugin registered");
 
+    try {
+        routerHook.addRoute(ROUTE, ShortcutNewsPage);
+    } catch (error) {
+        void log(`could not register route: ${String(error)}`);
+    }
+
     const plugin: PanelPlugin = {
         title: "Shortcut News",
         icon: <IconsModule.Settings />,
-        content: <Placeholder />,
+        content: <SettingsPanel />,
         onDismount() {
+            try {
+                routerHook.removeRoute(ROUTE);
+            } catch {
+                // route was never registered
+            }
             void log("plugin dismounted");
         },
     };
