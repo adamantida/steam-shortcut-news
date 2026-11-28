@@ -38,6 +38,10 @@ export function AppPageNewsCard(): JSX.Element {
     const contextRef = useRef<Context | null>(null);
 
     useEffect(() => {
+        console.log("[shortcut-news] card mounted, appid:", currentAppId());
+    }, []);
+
+    useEffect(() => {
         void fetchContext().then((value) => {
             contextRef.current = value;
         });
@@ -57,6 +61,7 @@ export function AppPageNewsCard(): JSX.Element {
             listener = () => setAppid(currentAppId());
             manager.m_browser.on("finished-request", listener);
             setAppid(currentAppId());
+            console.log("[shortcut-news] router listener attached, appid:", currentAppId());
             if (timer) {
                 clearInterval(timer);
                 timer = null;
@@ -92,7 +97,10 @@ export function AppPageNewsCard(): JSX.Element {
     }, []);
 
     useEffect(() => {
-        if (appid === null || !isShortcut(appid)) {
+        const isShortcutApp = appid !== null && isShortcut(appid);
+        console.log("[shortcut-news] card appid:", appid, "is shortcut:", isShortcutApp);
+
+        if (appid === null || !isShortcutApp) {
             setMapping(null);
             setItems([]);
             setStatus("idle");

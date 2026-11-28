@@ -1,4 +1,4 @@
-import { definePlugin, EUIMode, IconsModule, routerHook, type Plugin } from "@steambrew/client";
+import { definePlugin, IconsModule, routerHook, type Plugin } from "@steambrew/client";
 import { useEffect } from "react";
 import { fetchContext, fetchNews } from "./api";
 import { AppPageNewsCard } from "./app-card";
@@ -10,7 +10,6 @@ import { SettingsContent } from "./settings";
 import { loadConfig } from "./store";
 
 const ROUTE = "/shortcut-news";
-const CARD = "ShortcutNewsCard";
 
 /** The runtime reads `title` to register the plugin panel, the bundled typings do not declare it yet. */
 type PanelPlugin = Plugin & { title: string };
@@ -63,6 +62,38 @@ async function startupProbe(): Promise<void> {
     }
 }
 
+type ReactDomLike = {
+    createRoot?: (node: Element) => { render: (element: JSX.Element) => void };
+};
+
+/**
+ * Millennium's global components did not show up in the library window on this client,
+ * so the card gets its own root in the document, the same way steam-easygrid mounts its buttons.
+ */
+function mountAppPageCard(): void {
+    try {
+        const existing = document.getElementById("shortcut-news-card-root");
+        if (existing) {
+            existing.remove();
+        }
+
+        const host = document.createElement("div");
+        host.id = "shortcut-news-card-root";
+        document.body.appendChild(host);
+
+        const reactDom = (window as unknown as { SP_REACTDOM?: ReactDomLike }).SP_REACTDOM;
+        if (!reactDom?.createRoot) {
+            console.error("[shortcut-news] SP_REACTDOM.createRoot is missing, the card cannot be mounted");
+            return;
+        }
+
+        reactDom.createRoot(host).render(<AppPageNewsCard />);
+        console.log("[shortcut-news] card root mounted");
+    } catch (error) {
+        console.error("[shortcut-news] could not mount the card root", error);
+    }
+}
+
 const SettingsPanel = () => {
     useEffect(() => {
         console.log("[shortcut-news] settings panel mounted");
@@ -92,12 +123,7 @@ export default definePlugin(() => {
         void log(`could not register route: ${String(error)}`);
     }
 
-    try {
-        routerHook.addGlobalComponent(CARD, AppPageNewsCard, EUIMode.Desktop);
-        console.log("[shortcut-news] app page card registered");
-    } catch (error) {
-        console.error("[shortcut-news] could not register the app page card", error);
-    }
+    mountAppPageCard();
 
     setTimeout(() => {
         void startupProbe();
