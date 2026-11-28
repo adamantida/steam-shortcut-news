@@ -155,7 +155,7 @@ export function AppPageNewsCard(): JSX.Element {
                 boxShadow: "0 8px 24px rgba(0,0,0,0.5)",
                 color: "#b8b6b4",
                 fontSize: "13px",
-                zIndex: 1000,
+                zIndex: 2147483000,
                 overflow: "hidden",
             }}
         >
