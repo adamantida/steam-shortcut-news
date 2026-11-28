@@ -21,6 +21,7 @@ type PanelPlugin = Plugin & { title: string };
 let libraryDocument: Document | null = null;
 let inlineHost: HTMLElement | null = null;
 let inlineRoot: ReactRoot | null = null;
+let placeholderEl: HTMLElement | null = null;
 let floatingHost: HTMLElement | null = null;
 let floatingRoot: ReactRoot | null = null;
 let placedFor: number | null = null;
@@ -127,16 +128,26 @@ function updatePlacement(): void {
         dumpAppPageDom(doc);
     }
 
-    const placeholder = findPlaceholder(doc);
-    if (placeholder?.parentElement) {
+    const placeholder = placeholderEl?.isConnected ? placeholderEl : findPlaceholder(doc);
+    if (placeholder) {
+        placeholderEl = placeholder;
+        // Turn the "some information is missing" box into the news container.
+        placeholder.style.border = "none";
+        placeholder.style.padding = "0";
+        placeholder.style.background = "transparent";
+        placeholder.style.minHeight = "0";
+        for (const child of Array.from(placeholder.children)) {
+            (child as HTMLElement).style.display = "none";
+        }
+
         const host = doc.createElement("div");
         host.id = "shortcut-news-inline";
-        placeholder.parentElement.insertBefore(host, placeholder);
+        placeholder.appendChild(host);
         inlineHost = host;
         inlineRoot = dom.createRoot(host);
         inlineRoot.render(<AppPageNewsCard inline />);
         unmountFloating();
-        console.log("[shortcut-news] inline block inserted before the placeholder");
+        console.log("[shortcut-news] inline block placed inside the placeholder");
         return;
     }
 

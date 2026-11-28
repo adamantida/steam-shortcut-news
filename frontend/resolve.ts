@@ -1,5 +1,13 @@
-import { fetchOwnedGames, searchStore, type OwnedGame } from "./api";
-import { normalizeName, pickBestMatch, type Context, type Mapping } from "./steam";
+import {
+    fetchGlobalPercentages,
+    fetchOwnedGames,
+    fetchPlayerStats,
+    fetchSchema,
+    searchStore,
+    type OwnedGame,
+} from "./api";
+import { buildAchievements } from "./achievements-model";
+import { normalizeName, pickBestMatch, type Achievement, type Context, type Mapping } from "./steam";
 import { loadMapping, saveMapping, type Config } from "./store";
 
 export type ShortcutRef = {
@@ -79,4 +87,30 @@ export async function resolveShortcut(
         source: "store",
         confirmed: false,
     });
+}
+
+export type AchievementView = {
+    achievements: Achievement[];
+    owned: boolean;
+    hasApiKey: boolean;
+};
+
+/** Achievement list, personal progress and worldwide rarity for one game. */
+export async function loadAchievementsFor(
+    steamAppId: number,
+    config: Config,
+    context: Context | null,
+): Promise<AchievementView> {
+    const [schema, player, global, ownedGames] = await Promise.all([
+        fetchSchema(config.apiKey, steamAppId, config.language),
+        fetchPlayerStats(config.apiKey, steamAppId, context?.steamid64 ?? "", config.language),
+        fetchGlobalPercentages(steamAppId),
+        getOwnedGames(config, context),
+    ]);
+
+    return {
+        achievements: buildAchievements(schema, player, global),
+        owned: (ownedGames ?? []).some((game) => game.appid === steamAppId),
+        hasApiKey: config.apiKey.length > 0,
+    };
 }

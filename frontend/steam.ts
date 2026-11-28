@@ -158,6 +158,8 @@ export function pickBestMatch(query: string, items: StoreSearchItem[]): StoreSea
 
 export function stripHtml(value: string): string {
     return (value || "")
+        .replace(/\[img[^\]]*\]/gi, " ")
+        .replace(/\[\/?[a-z0-9*]+[^\]]*\]/gi, " ")
         .replace(/<[^>]*>/g, " ")
         .replace(/&nbsp;/g, " ")
         .replace(/&amp;/g, "&")
@@ -167,6 +169,27 @@ export function stripHtml(value: string): string {
         .replace(/&gt;/g, ">")
         .replace(/\s+/g, " ")
         .trim();
+}
+
+const CLAN_IMAGE = "{STEAM_CLAN_IMAGE}";
+const CLAN_BASE = "https://clan.akamai.steamstatic.com/images/";
+
+/** First picture of a post, Steam puts them in the body as [img src="{STEAM_CLAN_IMAGE}/..."] */
+export function firstImage(contents: string): string | null {
+    const match = (contents || "").match(/\[?\s*img\s+src=["']?([^"'\]]+)/i);
+    if (!match) {
+        return null;
+    }
+
+    let url = match[1].trim();
+    if (url.startsWith(CLAN_IMAGE)) {
+        url = CLAN_BASE + url.slice(CLAN_IMAGE.length).replace(/^\/+/, "");
+    }
+    if (!/^https?:\/\//i.test(url)) {
+        return null;
+    }
+
+    return url;
 }
 
 export function isUpdatePost(item: NewsItem): boolean {

@@ -1,9 +1,9 @@
-import { DialogButton, findModule, Navigation } from "@steambrew/client";
-import { useEffect, useRef, useState } from "react";
+import { Navigation } from "@steambrew/client";
+import React, { useEffect, useRef, useState } from "react";
 import { fetchContext, fetchNews } from "./api";
 import { getAppName, isShortcut } from "./library";
-import { resolveShortcut } from "./resolve";
-import { stripHtml, type Context, type Mapping, type NewsItem } from "./steam";
+import { loadAchievementsFor, resolveShortcut, type AchievementView } from "./resolve";
+import { firstImage, stripHtml, type Context, type Mapping, type NewsItem } from "./steam";
 import { loadConfig } from "./store";
 
 type Status = "idle" | "loading" | "ready" | "none";
@@ -46,7 +46,119 @@ function openExternal(url: string): void {
     window.open(url, "_blank");
 }
 
-/** Renders the recent posts of a game: inline on the page, or as a floating card. */
+const actionStyle: React.CSSProperties = {
+    padding: "6px 16px",
+    background: "rgba(102,192,244,0.15)",
+    border: "1px solid rgba(102,192,244,0.4)",
+    borderRadius: "4px",
+    color: "#66c0f4",
+    cursor: "pointer",
+    fontSize: "13px",
+    whiteSpace: "nowrap",
+};
+
+function NewsRow({ item, big }: { item: NewsItem; big: boolean }): JSX.Element {
+    const image = firstImage(item.contents);
+    const body = stripHtml(item.contents).slice(0, big ? 220 : 160);
+
+    return (
+        <div
+            onClick={() => openExternal(item.url)}
+            style={{
+                display: "flex",
+                gap: "14px",
+                padding: "12px 0",
+                borderTop: "1px solid rgba(255,255,255,0.07)",
+                cursor: "pointer",
+            }}
+        >
+            {big && image && (
+                <img
+                    src={image}
+                    alt=""
+                    style={{
+                        width: "180px",
+                        height: "101px",
+                        objectFit: "cover",
+                        borderRadius: "6px",
+                        flexShrink: 0,
+                        background: "#111",
+                    }}
+                />
+            )}
+            <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: "4px" }}>
+                <div style={{ color: "#ffffff", fontSize: big ? "16px" : "14px", fontWeight: 600, lineHeight: 1.3 }}>
+                    {item.title}
+                </div>
+                <div style={{ color: "#8f98a0", fontSize: "12px" }}>
+                    {item.feedlabel} · {formatDate(item.date)}
+                </div>
+                <div style={{ color: "#b8b6b4", fontSize: big ? "13px" : "12px", lineHeight: 1.45 }}>{body}</div>
+            </div>
+        </div>
+    );
+}
+
+function AchievementsStrip({ view }: { view: AchievementView }): JSX.Element {
+    const total = view.achievements.length;
+    const unlocked = view.achievements.filter((item) => item.unlocked).length;
+    const percent = total > 0 ? Math.round((unlocked / total) * 100) : 0;
+
+    return (
+        <div style={{ marginTop: "14px", paddingTop: "14px", borderTop: "1px solid rgba(255,255,255,0.07)" }}>
+            <div style={{ display: "flex", alignItems: "baseline", gap: "10px", marginBottom: "8px" }}>
+                <span style={{ color: "#ffffff", fontSize: "16px", fontWeight: 600 }}>Achievements</span>
+                <span style={{ color: "#8f98a0", fontSize: "12px" }}>
+                    {view.hasApiKey ? `${unlocked} of ${total} unlocked${view.owned ? "" : " · game not in your library"}` : "add a Steam Web API key to see these"}
+                </span>
+            </div>
+
+            {view.hasApiKey && total > 0 && (
+                <>
+                    <div
+                        style={{
+                            height: "4px",
+                            borderRadius: "2px",
+                            background: "rgba(255,255,255,0.12)",
+                            marginBottom: "10px",
+                            overflow: "hidden",
+                        }}
+                    >
+                        <div style={{ width: `${percent}%`, height: "100%", background: "#66c0f4" }} />
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        {view.achievements.slice(0, 14).map((achievement) => {
+                            const source = achievement.unlocked ? achievement.icon : achievement.icongray;
+                            if (!source) {
+                                return null;
+                            }
+                            return (
+                                <img
+                                    key={achievement.apiname}
+                                    src={source}
+                                    alt=""
+                                    title={`${achievement.displayName}${
+                                        achievement.globalPercent !== undefined
+                                            ? ` · ${achievement.globalPercent.toFixed(1)}%`
+                                            : ""
+                                    }`}
+                                    style={{
+                                        width: "40px",
+                                        height: "40px",
+                                        borderRadius: "4px",
+                                        background: "rgba(0,0,0,0.3)",
+                                    }}
+                                />
+                            );
+                        })}
+                    </div>
+                </>
+            )}
+        </div>
+    );
+}
+
+/** Recent news of the game, inline on its page or as a floating card. */
 export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.Element {
     const [appid, setAppid] = useState<number | null>(() => currentAppId());
     const [mapping, setMapping] = useState<Mapping | null>(null);
@@ -54,6 +166,7 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
     const [status, setStatus] = useState<Status>("idle");
     const [expanded, setExpanded] = useState(false);
     const [collapsed, setCollapsed] = useState(false);
+    const [achievementView, setAchievementView] = useState<AchievementView | null>(null);
     const contextRef = useRef<Context | null>(null);
     const boxRef = useRef<HTMLDivElement | null>(null);
 
@@ -63,7 +176,6 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
         });
     }, []);
 
-    // Follow the Steam router, the card belongs to the game page that is open.
     useEffect(() => {
         let listener: (() => void) | null = null;
         let timer: ReturnType<typeof setInterval> | null = null;
@@ -116,6 +228,7 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
         if (appid === null || !isShortcutApp) {
             setMapping(null);
             setItems([]);
+            setAchievementView(null);
             setStatus("idle");
             return () => undefined;
         }
@@ -134,13 +247,30 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
                 setStatus("none");
                 return;
             }
+
             const news = await fetchNews(resolved.steamAppId, config.language, 5);
             if (cancelled) {
                 return;
             }
             setItems(news);
             setStatus(news.length > 0 ? "ready" : "none");
-            console.log("[shortcut-news] card:", getAppName(appid), "->", resolved.steamAppId, "items:", news.length);
+
+            const view = await loadAchievementsFor(resolved.steamAppId, config, contextRef.current);
+            if (cancelled) {
+                return;
+            }
+            setAchievementView(view);
+
+            console.log(
+                "[shortcut-news] card:",
+                getAppName(appid),
+                "->",
+                resolved.steamAppId,
+                "items:",
+                news.length,
+                "achievements:",
+                view.achievements.length,
+            );
         })();
 
         return () => {
@@ -148,7 +278,6 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
         };
     }, [appid]);
 
-    // Measure the card once it is on screen, this is how mounting problems get caught.
     useEffect(() => {
         if (status !== "ready") {
             return () => undefined;
@@ -156,7 +285,6 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
         const timer = setTimeout(() => {
             const element = boxRef.current;
             const rect = element?.getBoundingClientRect();
-            const style = element ? getComputedStyle(element) : null;
             console.log(
                 "[shortcut-news] card diag",
                 inline ? "inline" : "floating",
@@ -165,9 +293,6 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
                     rect: rect
                         ? { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) }
                         : null,
-                    display: style?.display ?? "",
-                    visibility: style?.visibility ?? "",
-                    opacity: style?.opacity ?? "",
                 }),
             );
         }, 600);
@@ -178,52 +303,44 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
         return <></>;
     }
 
-    const visibleItems = expanded ? items : items.slice(0, inline ? 3 : 3);
+    const shown = expanded ? items : items.slice(0, 3);
 
-    const header = (
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
-            <div style={{ flex: 1, minWidth: 0, color: "#ffffff", fontWeight: 600 }}>
-                News: {mapping.name}
+    const content = (
+        <>
+            <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                <div style={{ flex: 1, minWidth: 0, color: "#ffffff", fontSize: "18px", fontWeight: 600 }}>
+                    News: {mapping.name}
+                </div>
+                {!inline && (
+                    <div style={{ cursor: "pointer", color: "#8f98a0" }} onClick={() => setCollapsed((value) => !value)}>
+                        {collapsed ? "+" : "x"}
+                    </div>
+                )}
             </div>
-            {!inline && (
-                <div style={{ cursor: "pointer", color: "#8f98a0" }} onClick={() => setCollapsed((value) => !value)}>
-                    {collapsed ? "+" : "x"}
-                </div>
-            )}
-        </div>
-    );
 
-    const list = (
-        <div style={{ display: "flex", flexDirection: "column" }}>
-            {visibleItems.map((item) => (
-                <div
-                    key={item.gid}
-                    onClick={() => openExternal(item.url)}
-                    style={{
-                        cursor: "pointer",
-                        padding: "8px 0",
-                        borderTop: "1px solid rgba(255,255,255,0.07)",
-                    }}
-                >
-                    <div style={{ color: "#ffffff", lineHeight: 1.3 }}>{item.title}</div>
-                    <div style={{ color: "#8f98a0", fontSize: "11px", marginTop: "2px" }}>
-                        {item.feedlabel} · {formatDate(item.date)}
+            {!collapsed && (
+                <>
+                    <div>
+                        {shown.map((item) => (
+                            <NewsRow key={item.gid} item={item} big={inline} />
+                        ))}
                     </div>
-                    <div style={{ color: "#b8b6b4", fontSize: "12px", marginTop: "3px", lineHeight: 1.4 }}>
-                        {stripHtml(item.contents).slice(0, 180)}
-                    </div>
-                </div>
-            ))}
-        </div>
-    );
 
-    const footer = (
-        <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "8px" }}>
-            {items.length > 3 && (
-                <DialogButton onClick={() => setExpanded((value) => !value)}>{expanded ? "Less" : "More"}</DialogButton>
+                    <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "10px" }}>
+                        {items.length > 3 && (
+                            <div style={actionStyle} onClick={() => setExpanded((value) => !value)}>
+                                {expanded ? "Less" : "More"}
+                            </div>
+                        )}
+                        <div style={actionStyle} onClick={() => Navigation.Navigate("/shortcut-news")}>
+                            All news
+                        </div>
+                    </div>
+
+                    {inline && achievementView && <AchievementsStrip view={achievementView} />}
+                </>
             )}
-            <DialogButton onClick={() => Navigation.Navigate("/shortcut-news")}>All news</DialogButton>
-        </div>
+        </>
     );
 
     if (inline) {
@@ -232,17 +349,14 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
                 ref={boxRef}
                 style={{
                     background: "rgba(0,0,0,0.2)",
-                    border: "1px solid rgba(255,255,255,0.1)",
+                    border: "1px solid rgba(255,255,255,0.08)",
                     borderRadius: "8px",
-                    padding: "12px",
-                    marginBottom: "16px",
+                    padding: "16px 18px",
                     color: "#b8b6b4",
-                    fontSize: "13px",
+                    fontSize: "14px",
                 }}
             >
-                {header}
-                {list}
-                {footer}
+                {content}
             </div>
         );
     }
@@ -254,10 +368,9 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
                 position: "fixed",
                 right: "24px",
                 bottom: "24px",
-                width: "360px",
-                maxHeight: "320px",
-                display: "flex",
-                flexDirection: "column",
+                width: "380px",
+                maxHeight: "340px",
+                overflowY: "auto",
                 background: "rgba(23,26,33,0.96)",
                 border: "1px solid rgba(255,255,255,0.12)",
                 borderRadius: "8px",
@@ -265,39 +378,31 @@ export function AppPageNewsCard({ inline = false }: { inline?: boolean }): JSX.E
                 color: "#b8b6b4",
                 fontSize: "13px",
                 zIndex: 2147483000,
-                overflow: "hidden",
-                padding: "10px",
+                padding: "12px",
             }}
         >
-            {header}
-            {!collapsed && (
-                <>
-                    {list}
-                    {footer}
-                </>
-            )}
+            {content}
         </div>
     );
 }
 
-/**
- * Diagnostics: prints the app page shape so the inline placement can be refined.
- * Only runs when the debug flag is on.
- */
 export function dumpAppPageDom(doc: Document): void {
     try {
-        const styles = findModule((module: Record<string, unknown>) => typeof module?.TopCapsule === "string");
-        const capsuleClass = styles?.TopCapsule as string | undefined;
-        const capsule = capsuleClass ? doc.querySelector(`div.${capsuleClass}`) : null;
+        const flags = ["TopCapsule", "AppDetailsPageContent", "AppDetailsContent", "AppPage"];
+        const found = flags.filter((key) => {
+            try {
+                return !!doc.querySelector(`[class*="${key}"]`);
+            } catch {
+                return false;
+            }
+        });
         console.log(
             "[shortcut-news] dump: document",
             doc === (window as unknown as { document?: Document }).document ? "main" : "library",
-            "title:",
-            doc.title,
             "body children:",
             doc.body?.childElementCount ?? -1,
-            "capsule:",
-            capsule ? `found (${capsuleClass})` : `missing (${capsuleClass ?? "no class"})`,
+            "markers:",
+            found.join(",") || "none",
         );
     } catch (error) {
         console.log("[shortcut-news] dump failed", String(error));
