@@ -107,6 +107,10 @@ export function ShortcutNewsPage(): JSX.Element {
     }, []);
 
     useEffect(() => {
+        console.log("[shortcut-news] non-Steam shortcuts found:", shortcuts.length);
+    }, [shortcuts]);
+
+    useEffect(() => {
         if (selected === null && shortcuts.length > 0) {
             setSelected(shortcuts[0].appid);
         }
@@ -206,6 +210,7 @@ export function ShortcutNewsPage(): JSX.Element {
                 return;
             }
             if (!resolved) {
+                console.warn("[shortcut-news] no Steam match for", shortcut.name);
                 setLoading(false);
                 setNotice("This game could not be found on Steam. Set the AppID by hand, or the store search may need a different name.");
                 return;
@@ -216,6 +221,7 @@ export function ShortcutNewsPage(): JSX.Element {
                 return;
             }
 
+            console.log("[shortcut-news]", shortcut.name, "->", resolved.steamAppId, "news:", items.length);
             setNews(items);
             setLoading(false);
             setNotice(items.length === 0 ? "Steam has no news for this game right now." : null);

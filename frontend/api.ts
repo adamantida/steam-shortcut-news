@@ -42,17 +42,21 @@ export type GlobalPayload = {
 
 /** Calls the backend proxy and parses JSON, returning null for any failure. */
 async function getJson<T>(url: string): Promise<T | null> {
+    const endpoint = url.split("?")[0];
     try {
         const raw = await api_get({ url });
         if (!raw) {
+            console.warn("[shortcut-news] empty answer from", endpoint);
             return null;
         }
         const parsed = JSON.parse(raw) as T & { error?: string };
         if (parsed && typeof parsed === "object" && parsed.error) {
+            console.warn("[shortcut-news] request failed", endpoint, parsed.error);
             return null;
         }
         return parsed as T;
-    } catch {
+    } catch (error) {
+        console.warn("[shortcut-news] request threw", endpoint, String(error));
         return null;
     }
 }

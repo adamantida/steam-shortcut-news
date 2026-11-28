@@ -38,7 +38,9 @@ export default definePlugin(() => {
 
     try {
         routerHook.addRoute(ROUTE, ShortcutNewsPage);
+        console.log("[shortcut-news] route registered", ROUTE);
     } catch (error) {
+        console.error("[shortcut-news] could not register route", error);
         void log(`could not register route: ${String(error)}`);
     }
 
