@@ -238,8 +238,10 @@ export function ShortcutNewsPage(): JSX.Element {
             setAchievements(list);
             setAchievementsLoading(false);
 
-            if (config.apiKey && list.length === 0) {
-                setAchievementsError("Steam did not return achievements for this game.");
+            // A failed request and an empty achievement list are different things:
+            // only the first one is an error the user can retry.
+            if (config.apiKey && !schema) {
+                setAchievementsError("Steam did not answer the achievements request. Check the key and try again.");
             }
         },
         [config.apiKey, config.language, context],
