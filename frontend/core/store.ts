@@ -2,7 +2,6 @@ import type { Mapping } from "./steam";
 
 export const CONFIG_KEY = "steam-shortcut-news.config";
 export const MAPPING_KEY = "steam-shortcut-news.mapping";
-export const SEEN_KEY = "steam-shortcut-news.seen";
 
 export type Config = {
     apiKey: string;
@@ -56,24 +55,6 @@ export function loadMapping(): Record<string, Mapping> {
 export function saveMapping(mapping: Record<string, Mapping>): void {
     try {
         localStorage.setItem(MAPPING_KEY, JSON.stringify(mapping));
-    } catch {
-        // ignore
-    }
-}
-
-export function loadSeen(): Record<string, number> {
-    try {
-        const raw = localStorage.getItem(SEEN_KEY);
-        const parsed = raw ? JSON.parse(raw) : null;
-        return parsed && typeof parsed === "object" ? (parsed as Record<string, number>) : {};
-    } catch {
-        return {};
-    }
-}
-
-export function saveSeen(seen: Record<string, number>): void {
-    try {
-        localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
     } catch {
         // ignore
     }

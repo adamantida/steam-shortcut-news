@@ -1,7 +1,7 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AchievementsView } from "./achievements";
-import { buildAchievements } from "./achievements-model";
+import { AchievementsView } from "./achievements-view";
+import { buildAchievements } from "../core/achievements-model";
 import {
     fetchContext,
     fetchGlobalPercentages,
@@ -9,12 +9,13 @@ import {
     fetchPlayerStats,
     fetchSchema,
     type OwnedGame,
-} from "./api";
-import { getShortcuts, type ShortcutInfo } from "./library";
-import { NewsList, UpdatesList } from "./news";
-import { getOwnedGames, resolveShortcut } from "./resolve";
-import { type Achievement, type Context, type Mapping, type NewsItem } from "./steam";
-import { loadConfig, loadMapping, saveMapping, type Config } from "./store";
+} from "../core/api";
+import { debugLog, warn } from "../core/debug";
+import { getShortcuts, type ShortcutInfo } from "../core/library";
+import { NewsList, UpdatesList } from "./news-list";
+import { getOwnedGames, resolveShortcut } from "../core/resolve";
+import { type Achievement, type Context, type Mapping, type NewsItem } from "../core/steam";
+import { loadConfig, loadMapping, saveMapping, type Config } from "../core/store";
 
 type Tab = "news" | "updates" | "achievements";
 
@@ -106,7 +107,7 @@ export function ShortcutNewsPage(): JSX.Element {
     }, [config, context]);
 
     useEffect(() => {
-        console.log("[shortcut-news] non-Steam shortcuts found:", shortcuts.length);
+        debugLog("non-Steam shortcuts found:", shortcuts.length);
     }, [shortcuts]);
 
     useEffect(() => {
@@ -161,7 +162,7 @@ export function ShortcutNewsPage(): JSX.Element {
                 return;
             }
             if (!resolved) {
-                console.warn("[shortcut-news] no Steam match for", shortcut.name);
+                warn("no Steam match for", shortcut.name);
                 setLoading(false);
                 setNotice("This game could not be found on Steam. Set the AppID by hand, or the store search may need a different name.");
                 return;
@@ -172,7 +173,7 @@ export function ShortcutNewsPage(): JSX.Element {
                 return;
             }
 
-            console.log("[shortcut-news]", shortcut.name, "->", resolved.steamAppId, "news:", items.length);
+            debugLog(shortcut.name, "->", resolved.steamAppId, "news:", items.length);
             setNews(items);
             setLoading(false);
             setNotice(items.length === 0 ? "Steam has no news for this game right now." : null);

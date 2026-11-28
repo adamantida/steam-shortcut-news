@@ -1,4 +1,5 @@
 import { api_get, get_context } from "./backend";
+import { warn } from "./debug";
 import type { Context, NewsItem, StoreSearchItem } from "./steam";
 
 const API = "https://api.steampowered.com";
@@ -46,17 +47,17 @@ async function getJson<T>(url: string): Promise<T | null> {
     try {
         const raw = await api_get({ url });
         if (!raw) {
-            console.warn("[shortcut-news] empty answer from", endpoint);
+            warn("empty answer from", endpoint);
             return null;
         }
         const parsed = JSON.parse(raw) as T & { error?: string };
         if (parsed && typeof parsed === "object" && parsed.error) {
-            console.warn("[shortcut-news] request failed", endpoint, parsed.error);
+            warn("request failed", endpoint, parsed.error);
             return null;
         }
         return parsed as T;
     } catch (error) {
-        console.warn("[shortcut-news] request threw", endpoint, String(error));
+        warn("request threw", endpoint, String(error));
         return null;
     }
 }

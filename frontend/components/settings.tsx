@@ -1,7 +1,7 @@
 import { DialogButton, Field, Navigation, TextField, Toggle } from "@steambrew/client";
 import React, { useState } from "react";
-import { cache_clear } from "./backend";
-import { defaultConfig, loadConfig, saveConfig, type Config } from "./store";
+import { cache_clear } from "../core/backend";
+import { defaultConfig, loadConfig, saveConfig, type Config } from "../core/store";
 
 const rowStyle: React.CSSProperties = { display: "flex", flexDirection: "column", gap: "12px", padding: "4px" };
 

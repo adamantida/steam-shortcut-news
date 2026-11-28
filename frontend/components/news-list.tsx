@@ -1,6 +1,6 @@
 import { DialogButton } from "@steambrew/client";
 import React, { useState } from "react";
-import { isUpdatePost, stripHtml, type NewsItem } from "./steam";
+import { isUpdatePost, stripHtml, type NewsItem } from "../core/steam";
 
 const cardStyle: React.CSSProperties = {
     background: "rgba(0,0,0,0.2)",

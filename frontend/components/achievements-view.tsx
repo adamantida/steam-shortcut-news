@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { Achievement } from "./steam";
+import type { Achievement } from "../core/steam";
 
 export type AchievementsState = {
     loading: boolean;

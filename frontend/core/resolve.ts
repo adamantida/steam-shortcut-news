@@ -17,10 +17,6 @@ export type ShortcutRef = {
 
 let ownedCache: OwnedGame[] | null | undefined;
 
-export function resetOwnedCache(): void {
-    ownedCache = undefined;
-}
-
 /** Games in the account's library, fetched once per session. */
 export async function getOwnedGames(config: Config, context: Context | null): Promise<OwnedGame[] | null> {
     if (ownedCache !== undefined) {
