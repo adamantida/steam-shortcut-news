@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { debugLog, info } from "../core/debug";
 import { formatDate } from "../core/format";
 import {
+    enableEmulatorOverlay,
     getEmulatorFixDecision,
     probeEmulatorFix,
     rememberEmulatorFix,
@@ -239,6 +240,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [fixProbe, setFixProbe] = useState<EmulatorProbe | null>(null);
     const [fixStage, setFixStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
     const [fixMessage, setFixMessage] = useState("");
+    const [overlayProbe, setOverlayProbe] = useState<EmulatorProbe | null>(null);
+    const [overlayStage, setOverlayStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
+    const [overlayMessage, setOverlayMessage] = useState("");
     const fixProbedRef = useRef<string>("");
 
     useEffect(() => subscribeToRoute(setAppid), []);
@@ -325,6 +329,21 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setFixStage("idle");
     };
 
+    const enableOverlay = async (): Promise<void> => {
+        if (!overlayProbe?.exePath) {
+            return;
+        }
+        setOverlayStage("working");
+        const result = await enableEmulatorOverlay(overlayProbe.exePath);
+        if (result.ok) {
+            setOverlayStage("done");
+            setOverlayMessage(strings.overlayDone);
+        } else {
+            setOverlayStage("error");
+            setOverlayMessage(strings.overlayFailed);
+        }
+    };
+
     const confirmFix = async (): Promise<void> => {
         if (!fixProbe?.exePath || !view || appid === null) {
             return;
@@ -361,8 +380,18 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setFixProbe(null);
         setFixStage("idle");
         setFixMessage("");
+        setOverlayProbe(null);
+        setOverlayStage("idle");
+        setOverlayMessage("");
         fixProbedRef.current = "";
     }, [appid]);
+
+    // The overlay offer only makes sense while local emulator progress is shown.
+    useEffect(() => {
+        if (progressSource !== "emulator") {
+            setOverlayProbe(null);
+        }
+    }, [progressSource]);
 
     // Progress that already works needs no offer.
     useEffect(() => {
@@ -376,7 +405,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!config.readEmulatorStores || appid === null || steamAppId === null || steamAppId === appid) {
             return undefined;
         }
-        if (achievementCount === 0 || getEmulatorFixDecision(appid)) {
+        if (achievementCount === 0) {
             return undefined;
         }
         const key = appid + ":" + steamAppId;
@@ -396,8 +425,17 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 return;
             }
             // The offer is about the missing achievement schema; AppID and saves stay untouched.
-            if (!result.schemaExists && progressSource === null && Boolean(result.exePath)) {
+            if (
+                !result.schemaExists
+                && progressSource === null
+                && Boolean(result.exePath)
+                && !getEmulatorFixDecision(appid)
+            ) {
                 setFixProbe(result);
+            }
+            // With working local progress, offer the emulator's in-game overlay.
+            if (progressSource === "emulator" && !result.overlayEnabled && Boolean(result.exePath)) {
+                setOverlayProbe(result);
             }
         });
         return (): void => {
@@ -591,6 +629,63 @@ export function AchievementsSidePanel(): JSX.Element | null {
                         ) : null}
                     </div>
                 )}
+
+                {overlayProbe && progressSource === "emulator" ? (
+                    overlayStage === "idle" ? (
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                            <span style={{ flex: 1, color: "#8f98a0", fontSize: 11, lineHeight: "15px" }}>
+                                {strings.overlayOff}
+                            </span>
+                            <Focusable
+                                onActivate={() => setOverlayStage("confirm")}
+                                onClick={() => setOverlayStage("confirm")}
+                            >
+                                <span style={{ color: "#66c0f4", fontSize: 12 }}>{strings.overlayEnable}</span>
+                            </Focusable>
+                        </div>
+                    ) : overlayStage === "confirm" ? (
+                        <div
+                            style={{
+                                border: "1px solid rgba(228,167,74,0.35)",
+                                background: "rgba(228,167,74,0.08)",
+                                borderRadius: 2,
+                                padding: 10,
+                                marginBottom: 10,
+                            }}
+                        >
+                            <div style={{ color: "#ccc", fontSize: 11, lineHeight: "16px", marginBottom: 8 }}>
+                                {strings.overlayConfirmBody(overlayProbe.overlayPath || "")}
+                            </div>
+                            <div style={{ display: "flex", gap: 8 }}>
+                                <DialogButton onClick={() => void enableOverlay()}>{strings.overlayConfirm}</DialogButton>
+                                <DialogButton onClick={() => setOverlayStage("idle")}>{strings.fixCancel}</DialogButton>
+                            </div>
+                        </div>
+                    ) : overlayStage === "working" ? (
+                        <div
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                color: "#8f98a0",
+                                fontSize: 12,
+                                marginBottom: 8,
+                            }}
+                        >
+                            <Spinner style={{ width: 16, height: 16 }} /> {strings.loading}
+                        </div>
+                    ) : (
+                        <div
+                            style={{
+                                color: overlayStage === "done" ? "#a4d007" : "#d94126",
+                                fontSize: 12,
+                                marginBottom: 8,
+                            }}
+                        >
+                            {overlayMessage}
+                        </div>
+                    )
+                ) : null}
 
                 {featured.map((achievement) => (
                     <Focusable

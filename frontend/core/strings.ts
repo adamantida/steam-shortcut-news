@@ -121,6 +121,12 @@ export type AchievementPanelStrings = {
     fixExists: string;
     fixFailed: string;
     fixNoExe: string;
+    overlayOff: string;
+    overlayEnable: string;
+    overlayConfirmBody: (path: string) => string;
+    overlayConfirm: string;
+    overlayDone: string;
+    overlayFailed: string;
 };
 
 const PANEL_EN: AchievementPanelStrings = {
@@ -152,6 +158,13 @@ const PANEL_EN: AchievementPanelStrings = {
     fixExists: "The achievement file already exists, nothing was changed.",
     fixFailed: "Could not create the achievement file.",
     fixNoExe: "Could not find the game folder for this shortcut.",
+    overlayOff: "In-game achievement notifications are off: the emulator overlay is disabled.",
+    overlayEnable: "Turn on",
+    overlayConfirmBody: (path) =>
+        `This enables the emulator's experimental overlay in ${path}: achievement notifications appear over the game. It can conflict with the Steam overlay and may cause problems. Restart the game afterwards. Set the value back to 0 or delete the file to disable.`,
+    overlayConfirm: "Enable the overlay",
+    overlayDone: "Done. Restart the game; unlock notifications will appear in-game.",
+    overlayFailed: "Could not enable the emulator overlay.",
 };
 
 const PANEL_RU: AchievementPanelStrings = {
@@ -183,6 +196,13 @@ const PANEL_RU: AchievementPanelStrings = {
     fixExists: "Файл достижений уже есть, ничего не изменено.",
     fixFailed: "Не удалось создать файл достижений.",
     fixNoExe: "Не удалось определить папку игры для этого ярлыка.",
+    overlayOff: "Уведомления в игре выключены: оверлей эмулятора не включён.",
+    overlayEnable: "Включить",
+    overlayConfirmBody: (path) =>
+        `Будет включён экспериментальный оверлей эмулятора в ${path}: уведомления о достижениях появятся поверх игры. Он может конфликтовать с оверлеем Steam и в редких случаях вызывать сбои. После включения перезапусти игру. Чтобы отключить, верни значение 0 или удали файл.`,
+    overlayConfirm: "Включить оверлей",
+    overlayDone: "Готово. Перезапусти игру — уведомления будут появляться в игре.",
+    overlayFailed: "Не удалось включить оверлей эмулятора.",
 };
 
 /** Panel labels follow the Steam client language; the rest of the plugin stays English for now. */

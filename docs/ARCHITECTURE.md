@@ -110,7 +110,9 @@ The panel probes this read-only: it takes the shortcut's launch path from `appDe
 
 Nothing is written before an explicit confirmation that names the target file and what stays untouched. The write itself creates only `steam_settings\achievements.json` from the Steam schema already loaded for the game; an existing file is never overwritten, and the AppID, saves and binaries are not touched. Deleting the file undoes the change. The choice (done or declined) is stored per shortcut so the panel does not ask again; the settings panel can clear those decisions.
 
-The probe and the write are the only backend methods that touch a file outside the plugin's own storage, and the write only creates one JSON file in the game folder.
+The probe and the two writes are the only backend methods that touch a file outside the plugin's own storage: one JSON schema file and, when the user asks for in-game notifications, one INI key in `steam_settings\configs.overlay.ini`. The INI edit preserves every other line, backs the original up once and only flips `enable_experimental_overlay`.
+
+Steam's overlay cannot show these unlocks: the emulator intercepts the Steamworks calls, so Steam never hears about them. GSE and Goldberg have their own experimental overlay that draws across the game and already supports achievement notifications; it is off by default (`enable_experimental_overlay=0`). The panel offers to flip that one key once local emulator progress is visible, after a confirmation that explains the experimental nature and the possible conflict with the Steam overlay.
 
 ## Unlock watch and toasts
 

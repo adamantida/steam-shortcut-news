@@ -83,6 +83,13 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - Decisions are stored per shortcut (done or declined), so the panel does not nag; the settings panel has a Reset emulator fixes action.
 - Limit: it repairs the missing achievement list for GSE/Goldberg. A game that ignores `steam_settings` or uses another emulator still needs its own setup.
 
+### 0.5.1: in-game achievement notifications
+
+- Steam's overlay never sees emulator unlocks, so the panel now offers the emulator's own experimental overlay instead. The offer appears once local emulator progress is visible and the overlay is off.
+- The backend probes `steam_settings\configs.overlay.ini`, and after an explicit confirmation flips only `[overlay::general] enable_experimental_overlay=1`. Every other line is preserved and the original file is backed up once.
+- The confirmation says plainly that the overlay is experimental, may conflict with the Steam overlay and needs a game restart; setting the value back to 0 disables it.
+- Limit: this is GSE/Goldberg's overlay, not Steam's. A game played with another emulator or with no emulator keeps only the client-window toast.
+
 ## Next
 
 ### Store media

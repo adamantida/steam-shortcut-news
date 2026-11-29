@@ -33,3 +33,6 @@ export const emulator_probe = callable<[{ payload: string }], string>("emulator_
  * The schema travels as a JSON string because the IPC bridge only accepts scalars.
  */
 export const emulator_write_schema = callable<[{ payload: string }], string>("emulator_write_schema");
+
+/** 0.5.1: enable the emulator's in-game overlay, after consent. */
+export const emulator_overlay = callable<[{ payload: string }], string>("emulator_overlay");

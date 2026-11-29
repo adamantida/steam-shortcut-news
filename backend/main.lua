@@ -307,6 +307,90 @@ local function decode_payload(payload)
     return nil
 end
 
+---Read one value from an INI text without external parsers.
+---@param contents string
+---@param section string
+---@param key string
+---@return string|nil
+local function ini_get(contents, section, key)
+    local target = "[" .. section .. "]"
+    local in_section = false
+    for line in string.gmatch(contents .. "\n", "([^\n]*)\n") do
+        local trimmed = string.gsub(line, "^%s*(.-)%s*$", "%1")
+        if string.sub(trimmed, 1, 1) == "[" and string.sub(trimmed, -1) == "]" then
+            in_section = (trimmed == target)
+        elseif in_section then
+            local name, value = string.match(trimmed, "^([^=]+)=(.*)$")
+            if name then
+                name = string.gsub(name, "%s+$", "")
+                if string.lower(name) == string.lower(key) then
+                    return string.gsub(value, "^%s*(.-)%s*$", "%1")
+                end
+            end
+        end
+    end
+    return nil
+end
+
+---Set one value in an INI text, preserving every other line and section.
+---@param contents string
+---@param section string
+---@param key string
+---@param value string
+---@return string
+local function ini_set(contents, section, key, value)
+    local lines = {}
+    for line in string.gmatch(contents .. "\n", "([^\n]*)\n") do
+        lines[#lines + 1] = line
+    end
+
+    local target = "[" .. section .. "]"
+    local in_section = false
+    local section_index = nil
+    local key_index = nil
+    for index, line in ipairs(lines) do
+        local trimmed = string.gsub(line, "^%s*(.-)%s*$", "%1")
+        if string.sub(trimmed, 1, 1) == "[" and string.sub(trimmed, -1) == "]" then
+            in_section = (trimmed == target)
+            if in_section and not section_index then
+                section_index = index
+            end
+        elseif in_section then
+            local name = string.match(trimmed, "^([^=]+)=")
+            if name then
+                name = string.gsub(name, "%s+$", "")
+                if string.lower(name) == string.lower(key) then
+                    key_index = index
+                    break
+                end
+            end
+        end
+    end
+
+    if key_index then
+        lines[key_index] = key .. "=" .. value
+    elseif section_index then
+        table.insert(lines, section_index + 1, key .. "=" .. value)
+    else
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = target
+        lines[#lines + 1] = key .. "=" .. value
+    end
+
+    return table.concat(lines, "\n")
+end
+
+---Write a text file; returns true on success.
+local function write_text(path, contents)
+    local opened, handle = pcall(io.open, path, "wb")
+    if not opened or not handle then
+        return false
+    end
+    local wrote = pcall(handle.write, handle, contents)
+    pcall(handle.close, handle)
+    return wrote
+end
+
 ---Explain how a shortcut's game talks to the local emulator and what is missing
 ---for achievements. Read-only: nothing is created or changed here.
 ---@param payload string JSON { shortcutAppId, steamAppId, exePath }
@@ -406,6 +490,15 @@ function emulator_probe(payload)
         end
     end
 
+    local overlay_path = path_join(settings_dir, "configs.overlay.ini")
+    local overlay_enabled = false
+    if path_exists(overlay_path) then
+        local overlay_contents = read_text(overlay_path)
+        if overlay_contents then
+            overlay_enabled = ini_get(overlay_contents, "overlay::general", "enable_experimental_overlay") == "1"
+        end
+    end
+
     return json.encode({
         ok = true,
         exePath = exe_path,
@@ -422,6 +515,8 @@ function emulator_probe(payload)
         appidState = appid_state,
         shortcutStores = shortcut_stores,
         realStores = real_stores,
+        overlayPath = overlay_path,
+        overlayEnabled = overlay_enabled,
         suggested = dll_exists and not schema_exists and (shortcut_any or real_any),
     })
 end
@@ -508,6 +603,59 @@ function emulator_write_schema(payload)
     end
 
     return json.encode({ ok = true, wrote = true, path = schema_path, count = #normalized })
+end
+
+---Enable or disable the emulator's in-game overlay after consent.
+---Creates or edits only steam_settings/configs.overlay.ini and keeps every other setting.
+---@param payload string JSON { exePath: string, enabled: boolean }
+---@return string JSON
+function emulator_overlay(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+
+    local exe_path = request_path(request.exePath)
+    if not exe_path or not path_exists(exe_path) then
+        return json.encode({ ok = false, reason = "exe-missing" })
+    end
+    local exe_dir = path_dirname(exe_path)
+    if not exe_dir then
+        return json.encode({ ok = false, reason = "exe-dir-missing" })
+    end
+
+    local settings_dir = path_join(exe_dir, "steam_settings")
+    if not path_exists(settings_dir) then
+        local created = false
+        if type(fs.create_directories) == "function" then
+            local called, value = pcall(fs.create_directories, settings_dir)
+            created = called and value ~= false
+        end
+        if not created and not path_exists(settings_dir) then
+            return json.encode({ ok = false, reason = "mkdir-failed" })
+        end
+    end
+
+    local enabled = request.enabled ~= false
+    local overlay_path = path_join(settings_dir, "configs.overlay.ini")
+    local existed = path_exists(overlay_path)
+    local original = ""
+    if existed then
+        original = read_text(overlay_path) or ""
+    end
+
+    local updated = ini_set(original, "overlay::general", "enable_experimental_overlay", enabled and "1" or "0")
+    if existed and original ~= updated then
+        local backup = overlay_path .. ".shortcut-news.bak"
+        if not path_exists(backup) then
+            write_text(backup, original)
+        end
+    end
+    if not write_text(overlay_path, updated) then
+        return json.encode({ ok = false, reason = "write-failed", path = overlay_path })
+    end
+
+    return json.encode({ ok = true, path = overlay_path, enabled = enabled, created = not existed })
 end
 
 ---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.
@@ -690,6 +838,7 @@ return {
     emulator_stamp = emulator_stamp,
     emulator_probe = emulator_probe,
     emulator_write_schema = emulator_write_schema,
+    emulator_overlay = emulator_overlay,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,
