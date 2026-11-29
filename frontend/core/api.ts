@@ -212,7 +212,10 @@ async function request<T>(url: string): Promise<ApiResult<T>> {
     try {
         return (await task) as unknown as ApiResult<T>;
     } finally {
-        inFlight.delete(url);
+        // clearApiCaches() may have replaced this entry with a newer request.
+        if (inFlight.get(url) === task) {
+            inFlight.delete(url);
+        }
     }
 }
 

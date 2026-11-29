@@ -62,7 +62,7 @@ async function fetchPlayerStats(apiKey: string, appid: number, steamid64: string
 async function fetchGlobalPercentages(appid: number): Promise<ApiResult<GlobalPayload>>;
 async function fetchAppDetails(appid: number, language: string): Promise<ApiResult<AppDetails | null>>;
 async function fetchEmulatorAchievements(appid: number): Promise<ApiResult<EmulatorProgress | null>>;
-function clearApiCaches(): void;
+function clearApiCaches(): Promise<void>;
 ```
 
 Rules: in-flight dedupe by URL, 20 s timeout, accept the legacy backend format (raw Steam JSON) while the new envelope is rolling out, never log a key.

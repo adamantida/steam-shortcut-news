@@ -151,6 +151,13 @@ local function last_write_time(path)
 end
 
 local function decode_json(contents)
+    if type(contents) ~= "string" then
+        return nil
+    end
+    -- Notepad and some emulator versions save a UTF-8 BOM; json.decode rejects it.
+    if string.sub(contents, 1, 3) == "\239\187\191" then
+        contents = string.sub(contents, 4)
+    end
     local called, value = pcall(json.decode, contents)
     if not called or type(value) ~= "table" then
         return nil

@@ -94,6 +94,7 @@ export function AppPageNewsCard(props: { inline?: boolean }): JSX.Element | null
                 }
                 setMapping(resolved);
                 if (resolved) {
+                    setAchievementsLoading(true);
                     setStatus("loading");
                 } else {
                     setStatus("no-match");

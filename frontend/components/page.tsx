@@ -7,7 +7,7 @@ import { getShortcuts, type ShortcutInfo } from "../core/library";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { takeSelection } from "../core/selection";
 import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
-import { saveMapping } from "../core/store";
+import { loadMapping, saveMapping } from "../core/store";
 import { failureText, STRINGS } from "../core/strings";
 import {
     ACCENT,
@@ -262,6 +262,8 @@ export function ShortcutNewsPage(): JSX.Element {
 
     const selectShortcut = useCallback((appid: number) => {
         setSelected(appid);
+        setAchievementView(null);
+        setAchievementsLoading(false);
         setActionNotice(null);
         setEditorOpen(false);
     }, []);
@@ -295,7 +297,8 @@ export function ShortcutNewsPage(): JSX.Element {
             setActionNotice("Matched to " + name + ".");
         }
 
-        const next: Record<string, Mapping> = { ...mappingTable };
+        // appdetails may take a moment; re-read the mapping so a card write is not lost.
+        const next: Record<string, Mapping> = { ...loadMapping() };
         next[String(selectedShortcut.appid)] = {
             appid: selectedShortcut.appid,
             steamAppId,

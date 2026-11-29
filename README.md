@@ -6,13 +6,13 @@ A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed 
 
 ## Features
 
-- **News** on the game page of a shortcut, with thumbnails, dates and feed labels, placed inside the dashed placeholder Steam leaves for a missing game page.
+- **News** on the game page of a shortcut, with dates, feed labels and a thumbnail when the feed provides one, placed inside the dashed placeholder Steam leaves for a missing game page.
 - **Updates** that keeps only patch notes, hotfixes and changelogs. Ordinary announcements stay in the News tab.
 - **Achievements**: the full list, unlock state, worldwide rarity and hidden entries, in a compact strip inside the news block and in full on the plugin page.
 - **Honest states**: a missing API key, a private profile, a rate limit or an empty feed is shown as what it is. The plugin never invents a "0 of N" progress bar when Steam did not give it progress.
 - **Local emulator progress**: when the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It never writes to those files, and it only uses them when the store actually has entries for this game.
 - **Verified matching**: manual AppID first, then an exact match among owned games, then the store search with scoring. A store guess is checked against the store's own app details before it is trusted, and a wrong guess can be corrected per game.
-- **Settings** panel: Web API key with a save-and-test action, language, automatic matching, hidden achievements, cache reset, a shortcut rescan and per-game AppID overrides.
+- **Settings** panel: Web API key with a save-and-test action, language, automatic matching, hidden achievements, emulator progress, cache reset and reset actions. The full page adds a shortcut rescan and per-game AppID overrides.
 
 ## Good to know
 
@@ -50,7 +50,7 @@ The installer runs `pnpm install`, `pnpm run build`, copies the plugin into `mil
 | Reset game matches | Forgets every stored shortcut to AppID mapping. | - |
 | Reset settings | Restores the defaults above. | - |
 
-Per-game overrides live in the same panel: any shortcut can be pointed at a Steam AppID by hand, with a warning when the AppID is a DLC or a non-game app.
+Per-game overrides live on the full page: any shortcut can be pointed at a Steam AppID by hand, with a warning when the AppID is a DLC or a non-game app.
 
 The API key is kept in the Steam client's localStorage, the same place steam-easygrid keeps its SteamGridDB key. It is only ever sent to `api.steampowered.com`, through the plugin's own Lua backend, which strips the key from cache keys and log lines.
 
