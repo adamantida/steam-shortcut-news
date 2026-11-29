@@ -132,6 +132,25 @@ function romanToken(token: string, index: number): string {
  * Lowercase, strip diacritics and punctuation, keep every Unicode letter.
  * Cyrillic, CJK and accented Latin names must survive matching.
  */
+/**
+ * Rewrite the legacy Steam community CDN host to the current one. The schema API
+ * still returns steamcdn-a.akamaihd.net URLs for many apps; newer games only
+ * have their achievement art on the community_assets host, so those images 404.
+ */
+const LEGACY_ICON = /^https?:\/\/(?:steamcdn-a\.akamaihd\.net|cdn\.akamai\.steamstatic\.com|cdn\.cloudflare\.steamstatic\.com|media\.steampowered\.com)\/steamcommunity\/public\/images\/apps\/(\d+)\/([^?#]+)([?#].*)?$/i;
+
+export function normalizeAchievementIcon(url: string): string {
+    const value = (url || "").trim();
+    if (!value) {
+        return "";
+    }
+    const match = value.match(LEGACY_ICON);
+    if (match) {
+        return "https://shared.fastly.steamstatic.com/community_assets/images/apps/" + match[1] + "/" + match[2] + (match[3] || "");
+    }
+    return value.replace(/^http:\/\//i, "https://");
+}
+
 export function normalizeName(raw: string): string {
     const cleaned = (raw || "")
         .replace(DECORATIONS, " ")

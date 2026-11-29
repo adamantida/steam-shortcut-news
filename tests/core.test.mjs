@@ -74,6 +74,24 @@ test("normalizeName leaves single-letter roman tokens alone", () => {
     assert.notEqual(steam.normalizeName("Mega Man X"), steam.normalizeName("Mega Man 10"));
 });
 
+test("normalizeAchievementIcon rewrites the legacy Steam CDN", () => {
+    const legacy = "https://steamcdn-a.akamaihd.net/steamcommunity/public/images/apps/3204330/abc.jpg";
+    assert.equal(
+        steam.normalizeAchievementIcon(legacy),
+        "https://shared.fastly.steamstatic.com/community_assets/images/apps/3204330/abc.jpg",
+    );
+    assert.equal(
+        steam.normalizeAchievementIcon("https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/440/x.jpg?v=2"),
+        "https://shared.fastly.steamstatic.com/community_assets/images/apps/440/x.jpg?v=2",
+    );
+    assert.equal(
+        steam.normalizeAchievementIcon("http://shared.fastly.steamstatic.com/community_assets/images/apps/1/a.jpg"),
+        "https://shared.fastly.steamstatic.com/community_assets/images/apps/1/a.jpg",
+    );
+    assert.equal(steam.normalizeAchievementIcon(""), "");
+    assert.equal(steam.normalizeAchievementIcon("https://example.com/icon.png"), "https://example.com/icon.png");
+});
+
 test("normalizeName keeps the leading article and strips decorations", () => {
     assert.equal(steam.normalizeName("I Am Alive"), "i am alive");
     assert.equal(steam.normalizeName("Tom Clancy's Rainbow Six® Siege™"), "tom clancys rainbow six siege");

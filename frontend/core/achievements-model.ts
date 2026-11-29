@@ -1,5 +1,5 @@
 import type { GlobalPayload, PlayerPayload, SchemaPayload } from "./api";
-import type { Achievement, EmulatorProgress, ProgressSource } from "./steam";
+import { normalizeAchievementIcon, type Achievement, type EmulatorProgress, type ProgressSource } from "./steam";
 
 /** Steam sends hidden as 0/1 in the JSON payload, but the schema types also allow a boolean. */
 function toHidden(value: number | boolean | undefined): boolean {
@@ -128,8 +128,8 @@ export function buildAchievements(
             apiname: definition.name,
             displayName: definition.displayName || definition.name,
             description: definition.description || "",
-            icon: definition.icon || "",
-            icongray: definition.icongray || "",
+            icon: normalizeAchievementIcon(definition.icon || ""),
+            icongray: normalizeAchievementIcon(definition.icongray || ""),
             hidden: toHidden(definition.hidden),
             unlocked,
         };
