@@ -1,4 +1,4 @@
-import { api_get, cache_clear, read_emulator_achievements } from "./backend";
+import { api_get, cache_clear, emulator_stamp, read_emulator_achievements } from "./backend";
 import { getContext } from "./context";
 import {
     classifyFailure,
@@ -565,6 +565,43 @@ function normalizeEmulator(value: unknown): EmulatorProgress | null {
     return sources && sources.length > 0
         ? { source, entries, earned, sources }
         : { source, entries, earned };
+}
+
+export type EmulatorStamp = {
+    /** Newest file time across the stores, 0 when none exist. */
+    mtime: number;
+    /** The store that owns the newest file. */
+    source: string;
+    /** Every store with data, newest first. */
+    sources: string[];
+};
+
+function normalizeStamp(value: unknown): EmulatorStamp {
+    const raw = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+    const mtime = typeof raw.mtime === "number" && Number.isFinite(raw.mtime) && raw.mtime > 0 ? raw.mtime : 0;
+    const source = typeof raw.source === "string" ? raw.source : "";
+    const sources = Array.isArray(raw.sources)
+        ? raw.sources.filter((entry): entry is string => typeof entry === "string")
+        : [];
+    return { mtime, source, sources };
+}
+
+/**
+ * Cheap change stamp for the emulator stores. A missing callable, an invalid AppID
+ * or a backend from before 0.4.0 all mean "no stamp" rather than an error.
+ */
+export async function fetchEmulatorStamp(appid: number): Promise<EmulatorStamp> {
+    if (!Number.isSafeInteger(appid) || appid <= 0) {
+        return { mtime: 0, source: "", sources: [] };
+    }
+
+    try {
+        const raw = await withTimeout(Promise.resolve(emulator_stamp({ appid })), TIMEOUT_MS);
+        const parsed = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
+        return normalizeStamp(parsed);
+    } catch {
+        return { mtime: 0, source: "", sources: [] };
+    }
 }
 
 /**

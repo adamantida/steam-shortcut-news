@@ -1,0 +1,150 @@
+import { useEffect, useRef } from "react";
+import { fetchEmulatorAchievements, fetchEmulatorStamp } from "./api";
+import type { AchievementView } from "./resolve";
+import type { Achievement } from "./steam";
+import { earnedNames, emitUnlock, newEarnedNames } from "./unlocks";
+
+/** The emulator files change only when a game writes them; a minute is plenty. */
+const POLL_INTERVAL_MS = 60_000;
+/** A file that suddenly lists a whole library is an import, not a live unlock. */
+const MAX_TOASTS_PER_TICK = 5;
+/** Unlocks older than this are history, even if the file was not watched yet. */
+const FRESH_WINDOW_SECONDS = 15 * 60;
+
+export type UnlockWatcherOptions = {
+    appid: number | null;
+    steamAppId: number | null;
+    gameName: string;
+    view: AchievementView | null;
+    /** Off when the user disabled emulator reads or unlock toasts. */
+    enabled: boolean;
+    /** Reload the achievement view after a toast so the panel catches up. */
+    onRefresh: () => void;
+};
+
+/**
+ * Polls the local emulator stamp while a shortcut page is open and turns newly
+ * earned achievements into toast events. It never writes to the store files and
+ * it never reports an error: a missing API key, mapping or backend is normal.
+ */
+export function useUnlockWatcher(options: UnlockWatcherOptions): void {
+    const { appid, steamAppId, view, enabled } = options;
+
+    const viewRef = useRef(view);
+    viewRef.current = view;
+    const gameNameRef = useRef(options.gameName);
+    gameNameRef.current = options.gameName;
+    const onRefreshRef = useRef(options.onRefresh);
+    onRefreshRef.current = options.onRefresh;
+
+    /** Null until the first snapshot; an empty set is a legitimate baseline. */
+    const baselineRef = useRef<Set<string> | null>(null);
+    const stampRef = useRef<number>(0);
+
+    // A different shortcut must not diff its store against the previous game.
+    useEffect(() => {
+        baselineRef.current = null;
+        stampRef.current = 0;
+    }, [appid, steamAppId]);
+
+    useEffect(() => {
+        if (!enabled || appid === null || steamAppId === null) {
+            return (): void => undefined;
+        }
+
+        let cancelled = false;
+        let running = false;
+
+        const tick = async (): Promise<void> => {
+            if (cancelled || running) {
+                return;
+            }
+            running = true;
+            try {
+                const stamp = await fetchEmulatorStamp(steamAppId);
+                if (cancelled || stamp.mtime <= 0 || stamp.mtime === stampRef.current) {
+                    return;
+                }
+                stampRef.current = stamp.mtime;
+
+                const result = await fetchEmulatorAchievements(steamAppId);
+                if (cancelled || result.error || !result.data || result.data.entries <= 0) {
+                    return;
+                }
+
+                const progress = result.data;
+                const earned = earnedNames(progress);
+                const previous = baselineRef.current;
+                baselineRef.current = earned;
+
+                // The first snapshot of a page is history, not news.
+                if (previous === null) {
+                    return;
+                }
+
+                const current = viewRef.current;
+                if (!current || current.achievements.length === 0) {
+                    return;
+                }
+
+                const byName = new Map<string, Achievement>();
+                for (const achievement of current.achievements) {
+                    byName.set(achievement.apiname, achievement);
+                }
+
+                const now = Math.floor(Date.now() / 1000);
+                const fresh = newEarnedNames(previous, earned).filter((name) => {
+                    const entry = progress.earned[name];
+                    if (!entry || entry.time <= 0) {
+                        return true;
+                    }
+                    return now - entry.time <= FRESH_WINDOW_SECONDS;
+                });
+
+                if (fresh.length === 0) {
+                    return;
+                }
+
+                if (fresh.length > MAX_TOASTS_PER_TICK) {
+                    onRefreshRef.current();
+                    return;
+                }
+
+                let emitted = false;
+                for (const name of fresh) {
+                    const achievement = byName.get(name);
+                    if (!achievement) {
+                        continue;
+                    }
+                    emitUnlock({
+                        appid,
+                        steamAppId,
+                        gameName: gameNameRef.current,
+                        achievement: { ...achievement, unlocked: true },
+                        source: progress.source,
+                    });
+                    emitted = true;
+                }
+
+                if (emitted && !cancelled) {
+                    onRefreshRef.current();
+                }
+            } catch {
+                // Polling is best effort; a missing file or callable is not an error.
+            } finally {
+                running = false;
+            }
+        };
+
+        // Seed the baseline immediately so the first interval only reports changes.
+        void tick();
+        const timer = setInterval(() => {
+            void tick();
+        }, POLL_INTERVAL_MS);
+
+        return (): void => {
+            cancelled = true;
+            clearInterval(timer);
+        };
+    }, [appid, steamAppId, enabled]);
+}

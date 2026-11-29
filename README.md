@@ -11,6 +11,7 @@ A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed 
 - **Achievements**: a right-column panel on the game page shaped like Steam's own (summary, progress, featured unlock, icon rows) plus the full list on the plugin page. The compact strip remains only as a fallback when the right column cannot be found.
 - **Honest states**: a missing API key, a private profile, a rate limit or an empty feed is shown as what it is. The plugin never invents a "0 of N" progress bar when Steam did not give it progress.
 - **Local emulator progress**: when the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It never writes to those files, and it only uses them when the store actually has entries for this game.
+- **Live unlock toasts**: while a shortcut page is open, the plugin checks the newest local emulator file once a minute and shows a Steam-style toast when a new achievement is earned. Read-only, like the progress itself. The toast appears in the Steam client window, not in the in-game overlay.
 - **Verified matching**: manual AppID first, then an exact match among owned games, then the store search with scoring. A store guess is checked against the store's own app details before it is trusted, and a wrong guess can be corrected per game.
 - **Settings** panel: Web API key with a save-and-test action, language, automatic matching, hidden achievements, emulator progress, cache reset and reset actions. The full page adds a shortcut rescan and per-game AppID overrides.
 
@@ -46,6 +47,7 @@ The installer runs `pnpm install`, `pnpm run build`, copies the plugin into `mil
 | Automatic matching | Resolve a shortcut name to an AppID without asking. | on |
 | Hidden achievements | Show achievements Steam hides behind a spoiler. | off |
 | Read local emulator stores | Read achievement progress from GSE, Goldberg, RUNE, CODEX and OnlineFix files. Read-only; never writes to them. | on |
+| Achievement toasts | Show a Steam-style toast when a watched emulator store earns an achievement while the shortcut page is open. | on |
 | Clear cache | Drops the backend HTTP cache and the resolver's in-memory caches. | - |
 | Reset game matches | Forgets every stored shortcut to AppID mapping. | - |
 | Reset settings | Restores the defaults above. | - |
@@ -62,7 +64,7 @@ The API key is kept in the Steam client's localStorage, the same place steam-eas
 - The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll`.
 - Store screenshots and trailers are not shown yet.
 - If Steam changes the app page layout, the block falls back to a floating card in the corner.
-- Progress is read when the card or the achievements tab appears. There is no live unlock toast yet and emulator files are not watched.
+- Live unlock toasts need the shortcut page to be open and the local emulator file to change; they show in the Steam client window, not in the in-game overlay. Steam progress is never polled in real time.
 
 ## Development
 

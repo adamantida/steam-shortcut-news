@@ -26,6 +26,7 @@ async function load(specifier) {
 const store = await load("../frontend/core/store.ts");
 const model = await load("../frontend/core/achievements-model.ts");
 const dom = await load("../frontend/core/dom.ts");
+const unlocks = await load("../frontend/core/unlocks.ts");
 
 /** Assert a module loaded and exports a function, then return it. */
 function exported(module, name) {
@@ -566,6 +567,7 @@ test("sanitizeConfig returns the documented defaults for junk", () => {
         assert.equal(config.autoResolve, true, "autoResolve default");
         assert.equal(config.showHiddenAchievements, false, "showHiddenAchievements default");
         assert.equal(config.readEmulatorStores, true, "readEmulatorStores default");
+        assert.equal(config.showUnlockToasts, true, "showUnlockToasts default");
     }
 });
 
@@ -577,6 +579,7 @@ test("sanitizeConfig keeps valid values and drops unknown keys", () => {
         autoResolve: false,
         showHiddenAchievements: true,
         readEmulatorStores: false,
+        showUnlockToasts: false,
         injected: "junk",
     });
     assert.equal(config.apiKey, "KEY");
@@ -584,6 +587,7 @@ test("sanitizeConfig keeps valid values and drops unknown keys", () => {
     assert.equal(config.autoResolve, false);
     assert.equal(config.showHiddenAchievements, true);
     assert.equal(config.readEmulatorStores, false);
+    assert.equal(config.showUnlockToasts, false);
     assert.ok(!("injected" in config), "unknown keys must not survive sanitising");
 });
 
@@ -594,6 +598,7 @@ test("sanitizeConfig falls back per field on wrong types", () => {
     assert.equal(config.language, "english");
     assert.equal(config.autoResolve, true);
     assert.equal(config.showHiddenAchievements, false);
+    assert.equal(config.showUnlockToasts, true);
 });
 
 test("sanitizeMapping keeps valid entries and drops the rest", () => {
@@ -693,4 +698,76 @@ test("isPlaceholderCandidate rejects boxes that are not the placeholder", () => 
     assert.equal(isCandidate(metrics({ visibility: "hidden" })), false, "hidden by visibility");
     assert.equal(isCandidate(metrics({ visibility: "collapse" })), false, "collapsed by visibility");
     assert.equal(isCandidate(metrics({ fixed: true })), false, "a fixed overlay is not the page placeholder");
+});
+
+/* ------------------------------------------------------------------ */
+/* unlocks: emulator snapshots and the toast bus                       */
+/* ------------------------------------------------------------------ */
+
+test("earnedNames keeps only entries the store marked earned", () => {
+    const earnedNames = exported(unlocks, "earnedNames");
+    const names = earnedNames({
+        source: "rune",
+        entries: 3,
+        earned: {
+            ACH_A: { earned: true, time: 1 },
+            ACH_B: { earned: false, time: 0 },
+            ACH_C: { earned: true, time: 0 },
+        },
+    });
+    assert.deepEqual([...names].sort(), ["ACH_A", "ACH_C"]);
+    assert.equal(earnedNames(null).size, 0);
+    assert.equal(earnedNames({ source: "", entries: 0, earned: {} }).size, 0);
+});
+
+test("newEarnedNames reports only additions and keeps file order", () => {
+    const newEarnedNames = exported(unlocks, "newEarnedNames");
+    assert.deepEqual(newEarnedNames(new Set(["ACH_A"]), new Set(["ACH_B", "ACH_A", "ACH_C"])), ["ACH_B", "ACH_C"]);
+    assert.deepEqual(newEarnedNames(new Set(["A", "B"]), new Set(["B", "A"])), []);
+    assert.deepEqual(newEarnedNames(new Set(), new Set(["ACH_A"])), ["ACH_A"]);
+});
+
+test("emitUnlock delivers once and survives a throwing listener", () => {
+    const subscribe = exported(unlocks, "subscribeToUnlocks");
+    const emit = exported(unlocks, "emitUnlock");
+    const reset = exported(unlocks, "resetAnnouncedUnlocks");
+    reset();
+
+    const seen = [];
+    const unsubscribeFirst = subscribe((event) => {
+        seen.push(event.achievement.apiname);
+        throw new Error("listener failure must not stop delivery");
+    });
+    const unsubscribeSecond = subscribe((event) => seen.push("second:" + event.achievement.apiname));
+
+    const event = {
+        appid: 3120000000,
+        steamAppId: 730,
+        gameName: "Counter-Strike 2",
+        achievement: {
+            apiname: "ACH_TEST",
+            displayName: "Test",
+            description: "",
+            icon: "",
+            icongray: "",
+            hidden: false,
+            unlocked: true,
+            unlockTime: 1,
+        },
+        source: "rune",
+    };
+
+    emit(event);
+    emit(event);
+    assert.deepEqual(
+        seen,
+        ["ACH_TEST", "second:ACH_TEST"],
+        "the duplicate is dropped and a throw does not block the second listener",
+    );
+
+    unsubscribeFirst();
+    unsubscribeSecond();
+    reset();
+    emit({ ...event, achievement: { ...event.achievement, apiname: "ACH_TEST" } });
+    assert.equal(seen.length, 2, "with every listener unsubscribed nothing is delivered");
 });

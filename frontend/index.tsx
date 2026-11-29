@@ -5,6 +5,7 @@ import { AppPageNewsCard } from "./components/app-card";
 import { ErrorBoundary } from "./components/error-boundary";
 import { ShortcutNewsPage } from "./components/page";
 import { SettingsContent } from "./components/settings";
+import { UnlockToastHost } from "./components/unlock-toast";
 import { log_frontend } from "./core/backend";
 import { debugLog, info, reportError, warn } from "./core/debug";
 import {
@@ -31,6 +32,7 @@ const LIBRARY_FALLBACK_DELAY_MS = 5000;
 const INLINE_HOST_ID = "shortcut-news-inline";
 const FLOATING_HOST_ID = "shortcut-news-floating";
 const SIDE_HOST_ID = "shortcut-news-side";
+const TOAST_HOST_ID = "shortcut-news-toast";
 
 type ReactRoot = { render: (element: JSX.Element) => void; unmount?: () => void };
 type ReactDomLike = {
@@ -56,6 +58,9 @@ let floatingRoot: ReactRoot | null = null;
 
 let sideHost: HTMLElement | null = null;
 let sideRoot: ReactRoot | null = null;
+
+let toastHost: HTMLElement | null = null;
+let toastRoot: ReactRoot | null = null;
 let sidePanelAnchorWarned = false;
 let sidePanelAnchorAttempts = 0;
 
@@ -181,6 +186,80 @@ function unmountSidePanel(): void {
     } catch {
         // the inline card may already be gone
     }
+}
+
+function unmountToastHost(): void {
+    if (toastRoot) {
+        try {
+            toastRoot.unmount?.();
+        } catch {
+            // the node was already removed by Steam
+        }
+        toastRoot = null;
+    }
+    if (toastHost) {
+        try {
+            toastHost.remove();
+        } catch {
+            // already detached
+        }
+        toastHost = null;
+    }
+}
+
+/**
+ * The toast host lives in the library document, so it survives page changes and
+ * shows the unlock toast above whatever the user is looking at.
+ */
+function mountToastHost(doc: Document): void {
+    if (disposed) {
+        return;
+    }
+    if (toastHost && toastHost.isConnected && toastHost.ownerDocument === doc) {
+        return;
+    }
+    unmountToastHost();
+
+    const host = createMountHost(doc, TOAST_HOST_ID);
+    host.style.position = "fixed";
+    host.style.right = "0";
+    host.style.bottom = "0";
+    host.style.zIndex = "2147483000";
+    host.style.pointerEvents = "none";
+    try {
+        doc.body.appendChild(host);
+    } catch (error) {
+        reportError("could not append the achievement toast host", error);
+        return;
+    }
+
+    const root = createRoot(host);
+    if (!root) {
+        host.remove();
+        reportMissingReactDom();
+        return;
+    }
+
+    try {
+        root.render(
+            <ErrorBoundary label="achievement toast">
+                <UnlockToastHost />
+            </ErrorBoundary>,
+        );
+    } catch (error) {
+        reportError("could not render the achievement toast host", error);
+        try {
+            root.unmount?.();
+        } catch {
+            // ignore
+        }
+        host.remove();
+        return;
+    }
+
+    toastHost = host;
+    toastRoot = root;
+    info("achievement toast host mounted");
 }
 
 /**
@@ -382,6 +461,11 @@ function updatePlacement(): void {
     const appid = currentAppId();
     const shortcut = appid !== null && isShortcut(appid);
 
+    // Steam can replace the body of a library window; keep one toast host alive.
+    if (!toastHost || !toastHost.isConnected) {
+        mountToastHost(doc);
+    }
+
     // Steam can replace the right column without moving our route; recover the host.
     if (sideHost && !sideHost.isConnected) {
         unmountSidePanel();
@@ -473,6 +557,7 @@ function switchLibraryDocument(doc: Document): void {
         placeholderMisses = 0;
         debugLog("library document captured");
     }
+    mountToastHost(doc);
     startPlacementWatcher();
 }
 
@@ -487,6 +572,7 @@ function startLibraryFallback(): void {
         }
         libraryDocument = document;
         debugLog("window hook did not fire, using the main document");
+        mountToastHost(document);
         startPlacementWatcher();
     }, LIBRARY_FALLBACK_DELAY_MS);
 }
@@ -540,6 +626,7 @@ function teardown(): void {
     unmountInline();
     unmountFloating();
     unmountSidePanel();
+    unmountToastHost();
     restorePlaceholders(libraryDocument ?? document);
     placementMadeFor = null;
     placeholderMisses = 0;

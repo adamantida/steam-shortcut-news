@@ -35,10 +35,13 @@ Lua backend (millennium.luavm64.exe)
 | `frontend/components/achievements-strip.tsx` | Compact achievements panel used inside the game page block. |
 | `frontend/components/achievements-view.tsx` | Full achievements tab with empty, loading and error states. |
 | `frontend/components/achievements-side-panel.tsx` | Right-column achievements panel on the game page: summary, progress, featured unlock, icon rows and the "My achievements" link. Uses Steam's own CSS modules. |
+| `frontend/components/unlock-toast.tsx` | The Steam-style unlock toast: reusable card, queue, slide-in host and the settings preview. |
 | `frontend/components/settings.tsx` | Settings panel. |
 | `frontend/core/api.ts` | Steam endpoints, payload types and `ApiResult`. The only module that touches URLs. Deduplicates in-flight requests, falls back to the legacy backend format and normalises the emulator payload (an empty source or zero entries means unknown, not 0/N). |
 | `frontend/core/errors.ts` | Failure kinds, `classifyFailure`, secret redaction. Pure. |
-| `frontend/core/backend.ts` | `callable` wrappers around the Lua methods, including `read_emulator_achievements`. |
+| `frontend/core/backend.ts` | `callable` wrappers around the Lua methods, including `read_emulator_achievements` and `emulator_stamp`. |
+| `frontend/core/unlocks.ts` | Pure snapshot diff (`earnedNames`, `newEarnedNames`) and the unlock event bus with duplicate suppression. |
+| `frontend/core/unlock-watch.ts` | The 60 second watcher hook: stamp check, store re-read only on change, freshness and burst guards, toast emission. |
 | `frontend/core/context.ts` | Cached `getContext`: SteamID64 and the Steam paths. Retries after a failure. |
 | `frontend/core/resolve.ts` | Shortcut to AppID matching, owned games cache, achievements loader. Reads local emulator stores only when the setting is on. |
 | `frontend/core/achievements-model.ts` | Merges schema, player progress, worldwide rarity and local emulator progress into one list, with Steam first. |
@@ -56,10 +59,10 @@ Lua backend (millennium.luavm64.exe)
 
 | Path | Responsibility |
 |---|---|
-| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls, SteamID lookup through `loginusers.vdf`. |
+| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
 | `backend/steam.lua` | Whitelist, cache, negative cache and HTTP. The only place that builds requests. |
 | `backend/emulator_formats.lua` | Pure parsers for the emulator formats: INI with BOM/CRLF/comments/quotes, GSE JSON rows, the RUNE time-only rule. No filesystem, network or Steam globals, so the file is unit tested directly. |
-| `backend/emulators.lua` | Read-only access to the five fixed Windows store locations, AppID validation, newest-file choice, a 10 second per-AppID cache. Never writes. |
+| `backend/emulators.lua` | Read-only access to the five fixed Windows store locations, AppID validation, newest-file choice, a 10 second per-AppID cache, and `stamp` (file times only, no parsing). Never writes. |
 
 Allowed endpoints; everything else is refused before a request is made:
 
@@ -94,6 +97,16 @@ Rules:
 - The newest file by modification time wins; equal timestamps break in the order GSE, Goldberg, OnlineFix, RUNE, CODEX. `sources` lists every store that had data, newest first.
 - Only the AppID is read from the request. The paths are built from `%APPDATA%`/`%PUBLIC%`, so no free-form path and no account name ever reaches the reader or comes back out.
 - The plugin is read-only. No store file is created, changed or deleted, and `steam_api64.dll` is never touched or shipped.
+
+## Unlock watch and toasts
+
+`emulator_stamp({ appid })` stats the five fixed paths and answers the newest file time plus its store, with the same tie-break as the progress reader. It parses nothing, so it is cheap enough to poll once a minute.
+
+The watcher lives in the right-column panel and runs while a shortcut page is open. It compares the stamp with the last one; only when it changes does it call `read_emulator_achievements` again. Newly earned API names are diffed against the previous snapshot; the first snapshot of a page becomes the baseline, a burst of more than five names is treated as an import and a store that was already earned is never announced. Entries with a known unlock time older than fifteen minutes are ignored.
+
+New names are matched to the loaded achievement list and published on `frontend/core/unlocks.ts`. The bus keeps one announcement per shortcut + API name per session, catches a listener that throws, and feeds the toast host.
+
+The toast host is a separate React root appended to the library document, so it survives page changes and sits above the page. It queues bursts, shows one toast at a time for five seconds, slides in from the right and opens the achievements tab on click. The card is drawn by the plugin rather than Valve's notification API to keep the desktop look predictable and to avoid patching Steam's toast renderer.
 
 ## Caches
 
@@ -182,7 +195,7 @@ localStorage keys:
 
 | Key | Contents |
 |---|---|
-| `steam-shortcut-news.config` | API key, language, matching toggle, hidden achievements, emulator toggle |
+| `steam-shortcut-news.config` | API key, language, matching toggle, hidden achievements, emulator toggle, unlock toasts toggle |
 | `steam-shortcut-news.mapping` | Shortcut AppID to Steam AppID, with source, confirmation and `verified` |
 | `steam-shortcut-news.open-appid` | Card/side panel to page shortcut selection |
 | `steam-shortcut-news.open-tab` | Card/side panel to page tab selection |

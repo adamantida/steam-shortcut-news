@@ -105,12 +105,11 @@ function api_get(request)
     return encoded
 end
 
----Achievement progress from a local emulator store for one real store AppID.
----Accepts a bare number/string or the table the frontend callable sends
----({ appid = ... }) and always answers with JSON, never an error.
----@param request number|string|{ appid: number|string }
----@return string JSON EmulatorProgress
-function read_emulator_achievements(request)
+---Normalize the AppID a frontend callable sends: a bare number/string or the
+---table form ({ appid = ... }). Returns a decimal string or nil.
+---@param request number|string|{ appid: number|string }|nil
+---@return string|nil
+local function request_appid(request)
     local appid = request
     if type(request) == "table" then
         appid = request.appid
@@ -118,21 +117,30 @@ function read_emulator_achievements(request)
 
     if type(appid) == "number" then
         if appid ~= math.floor(appid) or appid <= 0 or appid > 4294967295 then
-            appid = nil
-        else
-            appid = string.format("%d", appid)
+            return nil
         end
-    elseif type(appid) == "string" then
+        return string.format("%d", appid)
+    end
+
+    if type(appid) == "string" then
         local text = string.gsub(appid, "^%s*(.-)%s*$", "%1")
         local numeric = string.match(text, "^%d+$") and tonumber(text) or nil
         if not numeric or numeric <= 0 or numeric > 4294967295 then
-            appid = nil
-        else
-            appid = string.format("%d", numeric)
+            return nil
         end
-    else
-        appid = nil
+        return string.format("%d", numeric)
     end
+
+    return nil
+end
+
+---Achievement progress from a local emulator store for one real store AppID.
+---Accepts a bare number/string or the table the frontend callable sends
+---({ appid = ... }) and always answers with JSON, never an error.
+---@param request number|string|{ appid: number|string }
+---@return string JSON EmulatorProgress
+function read_emulator_achievements(request)
+    local appid = request_appid(request)
 
     if not appid then
         logger:error("[shortcut-news] read_emulator_achievements rejected an invalid appid")
@@ -149,6 +157,32 @@ function read_emulator_achievements(request)
     if not encoded_ok or type(encoded) ~= "string" then
         logger:error("[shortcut-news] read_emulator_achievements could not encode the response")
         return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
+    end
+
+    return encoded
+end
+
+---Change stamp for the local emulator stores: the newest file time and its store.
+---Cheap enough to poll once a minute; always answers with JSON, never an error.
+---@param request number|string|{ appid: number|string }
+---@return string JSON { mtime = number, source = string, sources = table }
+function emulator_stamp(request)
+    local appid = request_appid(request)
+    local empty = { mtime = 0, source = "", sources = {} }
+    if not appid then
+        return json.encode(empty)
+    end
+
+    local called, response = pcall(emulators.stamp, appid)
+    if not called or type(response) ~= "table" then
+        logger:error("[shortcut-news] emulator_stamp failed")
+        return json.encode(empty)
+    end
+
+    local encoded_ok, encoded = pcall(json.encode, response)
+    if not encoded_ok or type(encoded) ~= "string" then
+        logger:error("[shortcut-news] emulator_stamp could not encode the response")
+        return json.encode(empty)
     end
 
     return encoded
@@ -331,6 +365,7 @@ return {
     api_get = api_get,
     cache_clear = cache_clear,
     read_emulator_achievements = read_emulator_achievements,
+    emulator_stamp = emulator_stamp,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,

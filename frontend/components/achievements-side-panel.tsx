@@ -9,6 +9,7 @@ import { currentAppId, subscribeToRoute } from "../core/router";
 import { getSteamAchievementStyles } from "../core/steam-layout";
 import type { Achievement, Mapping } from "../core/steam";
 import { detectLanguage, detectLanguageAsync } from "../core/store";
+import { useUnlockWatcher } from "../core/unlock-watch";
 import { achievementPanelStrings, sourceLabel, type AchievementPanelStrings } from "../core/strings";
 import { useConfig, useMapping } from "../core/use-store";
 
@@ -303,6 +304,16 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
     // Panel labels follow the Steam client language, not the API language setting.
     const strings = useMemo(() => achievementPanelStrings(language), [language]);
+
+    // Live toasts while this shortcut page is open; the watcher diffs the store file.
+    useUnlockWatcher({
+        appid,
+        steamAppId,
+        gameName: appid !== null ? getAppName(appid) : "",
+        view,
+        enabled: Boolean(config.readEmulatorStores) && Boolean(config.showUnlockToasts),
+        onRefresh: () => setRefresh((value) => value + 1),
+    });
 
     if (appid === null || !isShortcut(appid) || !storedMapping) {
         return null;

@@ -279,6 +279,48 @@ local function build(appid)
     }
 end
 
+---Cheap change detector for the emulator stores: the newest file time and its store.
+---Reads no file contents, so it is safe to poll once a minute.
+---Never throws: unreadable or missing stores simply produce an empty stamp.
+---@param appid number|string
+---@return table { mtime = number, source = string, sources = table }
+function M.stamp(appid)
+    local identifier = normalize_appid(appid)
+    if not identifier then
+        return { mtime = 0, source = "", sources = {} }
+    end
+
+    local candidates = {}
+    for _, store in ipairs(STORES) do
+        local path = store_path(store, identifier)
+        if path then
+            local mtime = last_write_time(path)
+            if mtime > 0 then
+                candidates[#candidates + 1] = { key = store.key, mtime = mtime }
+            end
+        end
+    end
+
+    if #candidates == 0 then
+        return { mtime = 0, source = "", sources = {} }
+    end
+
+    -- Newest file wins; ties keep the higher-priority store, like M.read.
+    table.sort(candidates, function(left, right)
+        if left.mtime ~= right.mtime then
+            return left.mtime > right.mtime
+        end
+        return PRIORITY[left.key] < PRIORITY[right.key]
+    end)
+
+    local sources = {}
+    for index, candidate in ipairs(candidates) do
+        sources[index] = candidate.key
+    end
+
+    return { mtime = candidates[1].mtime, source = candidates[1].key, sources = sources }
+end
+
 ---Local emulator progress for one store AppID.
 ---Never throws: unreadable or malformed stores simply produce no entries.
 ---@param appid number|string

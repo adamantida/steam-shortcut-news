@@ -13,6 +13,8 @@ export type Config = {
     autoResolve: boolean;
     showHiddenAchievements: boolean;
     readEmulatorStores: boolean;
+    /** Show a Steam-style toast when a watched emulator store earns an achievement. */
+    showUnlockToasts: boolean;
 };
 
 export const defaultConfig: Config = {
@@ -21,6 +23,7 @@ export const defaultConfig: Config = {
     autoResolve: true,
     showHiddenAchievements: false,
     readEmulatorStores: true,
+    showUnlockToasts: true,
 };
 
 const MAPPING_SOURCES: MappingSource[] = ["manual", "owned", "store"];
@@ -190,6 +193,7 @@ export function sanitizeConfig(raw: unknown): Config {
         autoResolve: asBoolean(value.autoResolve, defaultConfig.autoResolve),
         showHiddenAchievements: asBoolean(value.showHiddenAchievements, defaultConfig.showHiddenAchievements),
         readEmulatorStores: asBoolean(value.readEmulatorStores, defaultConfig.readEmulatorStores),
+        showUnlockToasts: asBoolean(value.showUnlockToasts, defaultConfig.showUnlockToasts),
     };
 }
 

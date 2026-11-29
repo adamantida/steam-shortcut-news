@@ -65,11 +65,16 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - List-only games (a Steam match without personal progress) show the achievement grid without claiming a "Locked achievements" count the plugin cannot know.
 - Panel labels follow the real Steam client language: the client language API is asynchronous, so the panel now resolves it instead of always falling back to English.
 
-## Next
-
 ### 0.4.0: live unlock toast
 
-Watch the newest emulator file while the game runs (poll the modification time once a minute, re-read only on change) and show a Steam-style toast when a new achievement unlocks. Re-reading on every poll is cheap; the toast needs a small event bus between the card and the page.
+- The backend exposes `emulator_stamp({ appid })`: the newest file time across the five stores plus the store that owns it, without parsing a single file. `emulators.stamp` keeps the same newest-file and priority tie-break as the progress reader.
+- While a shortcut page is open, the panel's watcher polls that stamp once a minute and re-reads the store only when the time changes. Newly earned names are diffed against the previous snapshot, a burst larger than five is treated as an import rather than a session, and unlocks older than fifteen minutes are ignored.
+- New unlocks go through a small event bus (`frontend/core/unlocks.ts`) that drops duplicates and survives a broken listener. The toast host lives in the library document, queues bursts, slides in from the right, auto-dismisses after five seconds and opens the achievements tab when clicked.
+- The toast mirrors the native desktop popup: dark radial gradient, 48px icon, uppercase "achievement unlocked" caption, achievement name and game plus the local store it came from. It is labelled as local, never as Steam.
+- A new setting, "Achievement toasts", defaults to on and can be turned off; the settings panel also has a "Show test toast" preview that does not need a real unlock.
+- Limits: the watcher runs while the shortcut page is open, reads emulator files only, and the toast shows in the Steam client window rather than the in-game overlay.
+
+## Next
 
 ### Store media
 

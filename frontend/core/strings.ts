@@ -94,6 +94,8 @@ export function emulatorBadgeText(source: string): string {
 
 export type AchievementPanelStrings = {
     title: string;
+    /** Toast caption above an unlocked achievement's name. */
+    toastUnlocked: string;
     unlocked: (unlocked: number, total: number, percent: number) => string;
     allUnlocked: (total: number) => string;
     rare: (count: number) => string;
@@ -112,6 +114,7 @@ export type AchievementPanelStrings = {
 
 const PANEL_EN: AchievementPanelStrings = {
     title: "ACHIEVEMENTS",
+    toastUnlocked: "ACHIEVEMENT UNLOCKED",
     unlocked: (unlocked, total, percent) => `You have ${unlocked} of ${total} (${percent}%)`,
     allUnlocked: (total) => `All ${total} achievements unlocked`,
     rare: (count) => `Rare: ${count}`,
@@ -130,6 +133,7 @@ const PANEL_EN: AchievementPanelStrings = {
 
 const PANEL_RU: AchievementPanelStrings = {
     title: "ДОСТИЖЕНИЯ",
+    toastUnlocked: "ДОСТИЖЕНИЕ ПОЛУЧЕНО",
     unlocked: (unlocked, total, percent) => `Вы получили ${unlocked} из ${total} (${percent}%)`,
     allUnlocked: (total) => `Все достижения получены (${total})`,
     rare: (count) => `Редких: ${count}`,

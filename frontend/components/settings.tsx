@@ -5,6 +5,8 @@ import { openNewsPage } from "../core/navigation";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
 import { defaultConfig, detectLanguage, detectLanguageAsync, saveConfig, saveMapping } from "../core/store";
 import { failureText } from "../core/strings";
+import type { UnlockEvent } from "../core/unlocks";
+import { AchievementToastCard } from "./unlock-toast";
 import { ACCENT, DANGER, MUTED, SUCCESS } from "../core/theme";
 import { useConfig } from "../core/use-store";
 
@@ -61,6 +63,7 @@ export function SettingsContent(): JSX.Element {
     const [status, setStatus] = useState<string | null>(null);
     const [confirm, setConfirm] = useState<"mapping" | "settings" | null>(null);
     const [clientLanguage, setClientLanguage] = useState<string>(() => detectLanguage());
+    const [toastPreview, setToastPreview] = useState<UnlockEvent | null>(null);
 
     useEffect(() => {
         setKeyDraft(config.apiKey);
@@ -78,6 +81,17 @@ export function SettingsContent(): JSX.Element {
             alive = false;
         };
     }, []);
+
+    // The preview behaves like the real toast: it disappears after a few seconds.
+    useEffect(() => {
+        if (!toastPreview) {
+            return (): void => undefined;
+        }
+        const timer = setTimeout(() => setToastPreview(null), 5500);
+        return (): void => {
+            clearTimeout(timer);
+        };
+    }, [toastPreview]);
 
     const update = (patch: Partial<typeof config>): void => {
         saveConfig({ ...config, ...patch });
@@ -116,6 +130,27 @@ export function SettingsContent(): JSX.Element {
             return;
         }
         setTest({ kind: "ok", message: "Key works — " + result.games.length + " games visible." });
+    };
+
+    const showTestToast = (): void => {
+        const russian = clientLanguage.startsWith("russian") || clientLanguage.startsWith("ru");
+        setToastPreview({
+            appid: 0,
+            steamAppId: 0,
+            gameName: "Shortcut News",
+            achievement: {
+                apiname: "shortcut-news.test." + Date.now(),
+                displayName: russian ? "Тестовое достижение" : "Test achievement",
+                description: "",
+                icon: "",
+                icongray: "",
+                hidden: false,
+                unlocked: true,
+                unlockTime: Math.floor(Date.now() / 1000),
+                globalPercent: 3,
+            },
+            source: "rune",
+        });
     };
 
     const clearCache = (): void => {
@@ -209,6 +244,20 @@ export function SettingsContent(): JSX.Element {
                 />
             </SettingRow>
 
+            <SettingRow
+                label="Achievement toasts"
+                description="Show a Steam-style toast when a watched local emulator store earns an achievement while the shortcut page is open."
+            >
+                <Toggle value={config.showUnlockToasts} onChange={(value: boolean) => update({ showUnlockToasts: value })} />
+            </SettingRow>
+
+            <SettingRow
+                label="Toast preview"
+                description="Show a sample toast to check the look without waiting for an unlock."
+            >
+                <DialogButton onClick={showTestToast}>Show test toast</DialogButton>
+            </SettingRow>
+
             <div style={actionsStyle}>
                 <DialogButton onClick={() => openNewsPage()}>Open news page</DialogButton>
                 <DialogButton onClick={clearCache}>Clear cache</DialogButton>
@@ -231,6 +280,24 @@ export function SettingsContent(): JSX.Element {
             </div>
 
             {status ? <div style={{ color: ACCENT, fontSize: "12px" }}>{status}</div> : null}
+
+            {toastPreview ? (
+                <div
+                    style={{
+                        position: "fixed",
+                        right: 16,
+                        bottom: 16,
+                        width: 340,
+                        zIndex: 2147483000,
+                    }}
+                >
+                    <AchievementToastCard
+                        event={toastPreview}
+                        language={clientLanguage}
+                        onClick={() => setToastPreview(null)}
+                    />
+                </div>
+            ) : null}
         </div>
     );
 }
