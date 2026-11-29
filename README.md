@@ -11,9 +11,9 @@ A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed 
 - **Achievements**: a right-column panel on the game page shaped like Steam's own (summary, progress, featured unlock, icon rows) plus the full list on the plugin page. The compact strip remains only as a fallback when the right column cannot be found.
 - **Honest states**: a missing API key, a private profile, a rate limit or an empty feed is shown as what it is. The plugin never invents a "0 of N" progress bar when Steam did not give it progress.
 - **Local emulator progress**: when the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It never writes to those files, and it only uses them when the store actually has entries for this game.
-- **Live unlock toasts**: while a shortcut page is open, the plugin checks the newest local emulator file once a minute and shows a Steam-style toast when a new achievement is earned. Read-only, like the progress itself. The toast appears in the Steam client window, not in the in-game overlay.
+- **Live unlock toasts**: while a shortcut page is open, the plugin checks the newest local emulator file once a minute and shows a Steam-style toast when a new achievement is earned. Read-only, like the progress itself. The toast appears in the Steam client window.
 - **Emulator repair, with consent**: when GSE or Goldberg has this game's saves but no achievement list, the panel explains why achievements are not recorded and offers to create `steam_settings\achievements.json` from the Steam schema. It asks first, writes only that file, and never changes the AppID, saves or game binaries.
-- **In-game notifications**: Steam's own overlay never sees emulator unlocks, so the panel can enable the emulator's experimental overlay (GSE/Goldberg `steam_settings\configs.overlay.ini`) after a confirmation that spells out the risk. It then shows achievement popups over the game, like Steam does for owned games. Off until enabled, and reversible by setting the value back to 0.
+- **In-game notifications**: the plugin ships a small Rust overlay that hooks the game's Present call and draws Steam-style achievement popups over the game. It is installed per game from the achievements panel, needs the experimental GSE build (for its `load_dlls` hook) and can be removed at any time. Off until enabled.
 - **Verified matching**: manual AppID first, then an exact match among owned games, then the store search with scoring. A store guess is checked against the store's own app details before it is trusted, and a wrong guess can be corrected per game.
 - **Settings** panel: Web API key with a save-and-test action, language, automatic matching, hidden achievements, emulator progress, cache reset and reset actions. The full page adds a shortcut rescan and per-game AppID overrides.
 
@@ -65,10 +65,10 @@ The API key is kept in the Steam client's localStorage, the same place steam-eas
 - Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files, so they get no personal progress even if the game is in the Steam library.
 - The shortcut's AppID has to match the store copy the emulator wrote for; the plugin does not guess from file names.
 - Automatic matching treats a lone `X`, `V` or `I` as part of the title, not as a sequel number: "Mega Man X" will not auto-match "Mega Man 10", and a title written with a single-letter sequel needs the AppID by hand.
-- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll`. The only files it can create, each after an explicit confirmation in the panel, are `steam_settings\achievements.json` (the achievement list) and `steam_settings\configs.overlay.ini` (only when you turn on the emulator overlay; an existing file is backed up first).
+- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll`. Files it can create, each after an explicit confirmation in the panel, are `steam_settings\achievements.json` (the achievement list) and the overlay files under `steam_settings\load_dlls`. When the old GSE overlay is enabled, installing the new one flips its one key back to 0.
 - Store screenshots and trailers are not shown yet.
 - If Steam changes the app page layout, the block falls back to a floating card in the corner.
-- Live unlock toasts need the shortcut page to be open and the local emulator file to change; they show in the Steam client window, not in the in-game overlay. Steam progress is never polled in real time.
+- Live unlock toasts need the shortcut page to be open and the local emulator file to change; they show in the Steam client window. The in-game toast is drawn by the bundled overlay; without it, the client toast is the fallback. Steam progress is never polled in real time.
 
 ## Development
 

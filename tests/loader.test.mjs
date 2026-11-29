@@ -18,6 +18,7 @@ import * as resolve from "../frontend/core/resolve.ts";
 import * as context from "../frontend/core/context.ts";
 import * as library from "../frontend/core/library.ts";
 import * as emulatorFix from "../frontend/core/emulator-fix.ts";
+import * as overlay from "../frontend/core/overlay.ts";
 import * as router from "../frontend/core/router.ts";
 
 import { callable, setCallable, resetCallables } from "./helpers/steambrew-stub.mjs";
@@ -67,8 +68,11 @@ test("emulator-fix.ts loads through the resolver", () => {
     assertFunctions(emulatorFix, "emulator-fix", [
         "probeEmulatorFix",
         "writeEmulatorSchema",
-        "enableEmulatorOverlay",
     ]);
+});
+
+test("overlay.ts loads through the resolver", () => {
+    assertFunctions(overlay, "overlay", ["overlayStatus", "installOverlay", "removeOverlay", "testOverlay"]);
 });
 
 test("router.ts loads through the resolver", () => {

@@ -97,6 +97,15 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - One EN/RU dictionary drives every user-facing surface, following the Steam client language, with localized dates and plurals.
 - Release and tests: the archive contains a `steam-shortcut-news/` folder with LICENSE and README, the installer stages the new copy and rolls back on failure, CI guards the version/tag consistency, the old contracts doc is historical, and the TypeScript core loads under a plain Node test runner.
 
+### 0.7.0: in-process achievement overlay
+
+- The old GSE overlay offer and the `emulator_overlay` endpoint are gone. The plugin now ships `overlay/ShortcutNewsOverlay.dll`, a Rust in-process renderer loaded through GSE's experimental `steam_settings\load_dlls`.
+- It hooks `IDXGISwapChain::Present`, renders a compact Steam-style toast (icon, name, description, game) into a BGRA texture and blits it with a D3D11 shader, so 10-bit/HDR swapchains work; DirectWrite keeps Cyrillic readable.
+- It watches GSE saves for the shortcut, real and extra AppIDs, primes a baseline, suppresses imports and old unlocks, dedupes, queues up to three toasts and plays a bundled WAV.
+- The achievements panel installs, removes and tests the overlay per game; `overlay_status` reports whether the installed GSE build has the `load_dlls` hook.
+- Broken Steam CDN icons are fixed by rewriting legacy `steamcdn-a...` URLs to `shared.fastly...` and https.
+- Limit: the renderer targets D3D11 swapchains; DX12/Vulkan games fall back to the client-window toast for now.
+
 ## Next
 
 ### Store media

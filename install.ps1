@@ -235,7 +235,7 @@ try {
 }
 
 Write-Step 'Copying the plugin'
-$items = @('plugin.json', 'backend', '.millennium', 'README.md', 'LICENSE')
+$items = @('plugin.json', 'backend', '.millennium', 'overlay', 'README.md', 'LICENSE')
 foreach ($item in $items) {
     $source = Join-Path $SourceRoot $item
     if (-not (Test-Path -LiteralPath $source)) {

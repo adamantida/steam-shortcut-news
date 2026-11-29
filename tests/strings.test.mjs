@@ -36,7 +36,6 @@ const SAMPLES = {
     progressReadFromEmulator: ["GSE"],
     fixConfirmBody: ["C:/tmp/schema.json", 12],
     fixDone: [12],
-    overlayConfirmBody: ["C:/tmp/steam_settings"],
     keyWorks: [42],
     clientReports: ["russian"],
     cardNewsTitle: ["Game"],

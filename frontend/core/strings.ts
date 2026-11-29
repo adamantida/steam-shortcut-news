@@ -139,11 +139,12 @@ export type UiStrings = {
     readonly fixExists: string;
     readonly fixFailed: string;
     readonly fixNoExe: string;
-    readonly overlayOff: string;
-    readonly overlayEnable: string;
-    readonly overlayConfirmBody: (path: string) => string;
-    readonly overlayConfirm: string;
-    readonly overlayDone: string;
+    readonly overlayBody: string;
+    readonly overlayInstalled: string;
+    readonly overlayInstall: string;
+    readonly overlayRemove: string;
+    readonly overlayTest: string;
+    readonly overlayRegularGse: string;
     readonly overlayFailed: string;
 
     // Settings
@@ -520,13 +521,13 @@ const EN: UiStrings = {
     fixExists: "The achievement file already exists, nothing was changed.",
     fixFailed: "Could not create the achievement file.",
     fixNoExe: "Could not find the game folder for this shortcut.",
-    overlayOff: "In-game achievement notifications are off: the emulator overlay is disabled.",
-    overlayEnable: "Turn on",
-    overlayConfirmBody: (path) =>
-        "This enables the emulator's experimental overlay in " + path + ": achievement notifications appear over the game. It can conflict with the Steam overlay and may cause problems. Restart the game afterwards. Set the value back to 0 or delete the file to disable.",
-    overlayConfirm: "Enable the overlay",
-    overlayDone: "Done. Restart the game; unlock notifications will appear in-game.",
-    overlayFailed: "Could not enable the emulator overlay.",
+    overlayBody: "In-game achievement notifications are off. Enable the built-in overlay to see unlocks over the game.",
+    overlayInstalled: "In-game achievement notifications are on.",
+    overlayInstall: "Enable in-game notifications",
+    overlayRemove: "Remove",
+    overlayTest: "Test",
+    overlayRegularGse: "The installed GSE build has no overlay loader. Update GSE to an experimental build, otherwise the overlay cannot load.",
+    overlayFailed: "Could not install the in-game notification overlay.",
 
     apiKeyLabel: "Steam Web API key",
     apiKeyDescription: "Only needed for achievements. News works without it. Create a free key at steamcommunity.com/dev/apikey.",
@@ -698,13 +699,13 @@ const RU: UiStrings = {
     fixExists: "Файл достижений уже есть, ничего не изменено.",
     fixFailed: "Не удалось создать файл достижений.",
     fixNoExe: "Не удалось определить папку игры для этого ярлыка.",
-    overlayOff: "Уведомления в игре выключены: оверлей эмулятора не включён.",
-    overlayEnable: "Включить",
-    overlayConfirmBody: (path) =>
-        "Будет включён экспериментальный оверлей эмулятора в " + path + ": уведомления о достижениях появятся поверх игры. Он может конфликтовать с оверлеем Steam и в редких случаях вызывать сбои. После включения перезапусти игру. Чтобы отключить, верни значение 0 или удали файл.",
-    overlayConfirm: "Включить оверлей",
-    overlayDone: "Готово. Перезапусти игру — уведомления будут появляться в игре.",
-    overlayFailed: "Не удалось включить оверлей эмулятора.",
+    overlayBody: "Уведомления о достижениях в игре выключены. Включите встроенный оверлей, чтобы видеть анлоки поверх игры.",
+    overlayInstalled: "Уведомления о достижениях в игре включены.",
+    overlayInstall: "Включить уведомления в игре",
+    overlayRemove: "Удалить",
+    overlayTest: "Проверить",
+    overlayRegularGse: "Установленная сборка GSE не умеет загружать оверлей. Нужна experimental-сборка GSE, иначе оверлей не загрузится.",
+    overlayFailed: "Не удалось установить оверлей уведомлений.",
 
     apiKeyLabel: "Ключ Steam Web API",
     apiKeyDescription: "Нужен только для достижений. Новости работают и без него. Бесплатный ключ можно создать на steamcommunity.com/dev/apikey.",
@@ -799,12 +800,7 @@ export type AchievementPanelStrings = {
     fixExists: string;
     fixFailed: string;
     fixNoExe: string;
-    overlayOff: string;
-    overlayEnable: string;
-    overlayConfirmBody: (path: string) => string;
-    overlayConfirm: string;
-    overlayDone: string;
-    overlayFailed: string;
+
 };
 
 function panelStrings(table: UiStrings): AchievementPanelStrings {
@@ -836,12 +832,6 @@ function panelStrings(table: UiStrings): AchievementPanelStrings {
         fixExists: table.fixExists,
         fixFailed: table.fixFailed,
         fixNoExe: table.fixNoExe,
-        overlayOff: table.overlayOff,
-        overlayEnable: table.overlayEnable,
-        overlayConfirmBody: table.overlayConfirmBody,
-        overlayConfirm: table.overlayConfirm,
-        overlayDone: table.overlayDone,
-        overlayFailed: table.overlayFailed,
     };
 }
 

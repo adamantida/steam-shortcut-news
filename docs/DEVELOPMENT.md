@@ -139,6 +139,16 @@ scoop install luajit
 
 Without LuaJIT installed, `pnpm test:lua` fails with "command not found"; the Node tests are independent of it.
 
+## In-game overlay
+
+The overlay is a Rust cdylib in [overlay/](overlay/). It is loaded by the experimental GSE build through `steam_settings\load_dlls` and hooks `IDXGISwapChain::Present`; no DLL injection, no proxy `steam_api64.dll`.
+
+    cd overlay
+    cargo test
+    cargo build --release
+
+The DLL must be placed next to the plugin's `overlay/notification.wav` when packaging. For a local test, copy `overlay/target/release/shortcut_news_overlay.dll` to `overlay/shortcut_news_overlay.dll`, then use the achievements panel's install action or copy the DLL, WAV and `overlay.json` into `steam_settings\load_dlls` manually. `overlay.log` next to the DLL records hook, D2D and watcher errors.
+
 ## Install into Steam
 
 ```

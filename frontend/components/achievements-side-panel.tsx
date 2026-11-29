@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { debugLog, info } from "../core/debug";
 import { EMULATOR_FIXES_EVENT, getEmulatorFixDecision } from "../core/emulator-schema";
 import {
-    enableEmulatorOverlay,
     probeEmulatorFix,
     rememberEmulatorFix,
     writeEmulatorSchema,
@@ -18,7 +17,8 @@ import { getSteamAchievementStyles } from "../core/steam-layout";
 import type { Achievement, Mapping } from "../core/steam";
 import { useUnlockWatcher } from "../core/unlock-watch";
 import type { AchievementPanelStrings, UiStrings } from "../core/strings";
-import { useAchievementPanelStrings, useUiStrings } from "../core/use-language";
+import { useAchievementPanelStrings, useClientLanguage, useUiStrings } from "../core/use-language";
+import { installOverlay, overlayStatus, removeOverlay, testOverlay, type OverlayStatus } from "../core/overlay";
 import { useConfig, useMapping } from "../core/use-store";
 
 /** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
@@ -262,8 +262,8 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [fixProbe, setFixProbe] = useState<EmulatorProbe | null>(null);
     const [fixStage, setFixStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
     const [fixMessage, setFixMessage] = useState("");
-    const [overlayProbe, setOverlayProbe] = useState<EmulatorProbe | null>(null);
-    const [overlayStage, setOverlayStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
+    const [overlayState, setOverlayState] = useState<OverlayStatus | null>(null);
+    const [overlayBusy, setOverlayBusy] = useState(false);
     const [overlayMessage, setOverlayMessage] = useState("");
     const [fixDismissed, setFixDismissed] = useState(false);
     const fixStageRef = useRef(fixStage);
@@ -276,6 +276,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     // Panel and shared labels follow the Steam client language, not the API setting.
     const strings = useAchievementPanelStrings();
     const ui = useUiStrings();
+    const language = useClientLanguage();
 
     const storedMapping: Mapping | null = appid !== null ? mappingTable[String(appid)] ?? null : null;
     const steamAppId = storedMapping ? storedMapping.steamAppId : null;
@@ -343,19 +344,47 @@ export function AchievementsSidePanel(): JSX.Element | null {
         }
     };
 
-    const enableOverlay = async (): Promise<void> => {
-        if (!overlayProbe?.exePath) {
+    const overlayExe = appid !== null ? getShortcutExe(appid) : "";
+
+    const installInGame = async (): Promise<void> => {
+        if (!overlayExe || appid === null || steamAppId === null) {
             return;
         }
-        setOverlayStage("working");
-        const result = await enableEmulatorOverlay(overlayProbe.exePath);
+        setOverlayBusy(true);
+        const result = await installOverlay({
+            exePath: overlayExe,
+            appid,
+            steamAppId,
+            gameName: getAppName(appid),
+            language,
+            sound: true,
+        });
+        setOverlayBusy(false);
         if (result.ok) {
-            setOverlayStage("done");
-            setOverlayMessage(strings.overlayDone);
+            setOverlayMessage(result.gseExperimental ? ui.overlayInstalled : ui.overlayRegularGse);
+            setOverlayState(await overlayStatus(overlayExe));
         } else {
-            setOverlayStage("error");
-            setOverlayMessage(strings.overlayFailed);
+            setOverlayMessage(ui.overlayFailed);
         }
+    };
+
+    const removeInGame = async (): Promise<void> => {
+        if (!overlayExe) {
+            return;
+        }
+        setOverlayBusy(true);
+        const removed = await removeOverlay(overlayExe);
+        setOverlayBusy(false);
+        setOverlayMessage(removed ? "" : ui.overlayFailed);
+        setOverlayState(await overlayStatus(overlayExe));
+    };
+
+    const testInGame = async (): Promise<void> => {
+        if (!overlayExe) {
+            return;
+        }
+        const ok = await testOverlay(overlayExe);
+        setOverlayMessage(ok ? ui.overlayTest : ui.overlayFailed);
     };
 
     const confirmFix = async (): Promise<void> => {
@@ -395,19 +424,27 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setFixProbe(null);
         setFixStage("idle");
         setFixMessage("");
-        setOverlayProbe(null);
-        setOverlayStage("idle");
         setOverlayMessage("");
         setFixDismissed(false);
         fixProbedRef.current = "";
     }, [appid]);
 
-    // The overlay offer only makes sense while local emulator progress is shown.
+    // The in-game overlay state depends only on the game folder, not on progress.
     useEffect(() => {
-        if (progressSource !== "emulator") {
-            setOverlayProbe(null);
+        if (!overlayExe) {
+            setOverlayState(null);
+            return (): void => undefined;
         }
-    }, [progressSource]);
+        let cancelled = false;
+        void overlayStatus(overlayExe).then((state) => {
+            if (!cancelled) {
+                setOverlayState(state);
+            }
+        });
+        return (): void => {
+            cancelled = true;
+        };
+    }, [overlayExe, probeTick]);
 
     // The settings panel can clear the decisions; re-probe immediately when that happens.
     useEffect(() => {
@@ -477,10 +514,6 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 // The schema exists now (written by hand or by an earlier fix): drop the offer.
                 // The "done" message of an accepted write must stay visible.
                 setFixProbe(null);
-            }
-            // With working local progress, offer the emulator's in-game overlay.
-            if (progressSource === "emulator" && !result.overlayEnabled && Boolean(result.exePath)) {
-                setOverlayProbe(result);
             }
         });
         return (): void => {
@@ -667,62 +700,45 @@ export function AchievementsSidePanel(): JSX.Element | null {
                     </div>
                 )}
 
-                {overlayProbe && progressSource === "emulator" ? (
-                    overlayStage === "idle" ? (
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                            <span style={{ flex: 1, color: "#8f98a0", fontSize: 11, lineHeight: "15px" }}>
-                                {strings.overlayOff}
+                {overlayExe ? (
+                    <div style={{ marginBottom: 8, color: "#8f98a0", fontSize: 11, lineHeight: "16px" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span style={{ flex: 1 }}>
+                                {overlayState?.installed ? ui.overlayInstalled : ui.overlayBody}
                             </span>
-                            <Focusable
-                                onActivate={() => setOverlayStage("confirm")}
-                                onClick={() => setOverlayStage("confirm")}
+                            {overlayBusy ? (
+                                <Spinner style={{ width: 14, height: 14 }} />
+                            ) : overlayState?.installed ? (
+                                <>
+                                    <Focusable onActivate={() => void testInGame()} onClick={() => void testInGame()}>
+                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayTest}</span>
+                                    </Focusable>
+                                    <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
+                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
+                                    </Focusable>
+                                </>
+                            ) : (
+                                <Focusable onActivate={() => void installInGame()} onClick={() => void installInGame()}>
+                                    <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayInstall}</span>
+                                </Focusable>
+                            )}
+                        </div>
+                        {overlayState?.installed && !overlayState.gseExperimental ? (
+                            <div style={{ color: "#e4a74a", marginTop: 4 }}>{ui.overlayRegularGse}</div>
+                        ) : null}
+                        {overlayMessage ? (
+                            <div
+                                style={{
+                                    color: overlayState?.installed ? "#a4d007" : "#d94126",
+                                    marginTop: 4,
+                                }}
                             >
-                                <span style={{ color: "#66c0f4", fontSize: 12 }}>{strings.overlayEnable}</span>
-                            </Focusable>
-                        </div>
-                    ) : overlayStage === "confirm" ? (
-                        <div
-                            style={{
-                                border: "1px solid rgba(228,167,74,0.35)",
-                                background: "rgba(228,167,74,0.08)",
-                                borderRadius: 2,
-                                padding: 10,
-                                marginBottom: 10,
-                            }}
-                        >
-                            <div style={{ color: "#ccc", fontSize: 11, lineHeight: "16px", marginBottom: 8 }}>
-                                {strings.overlayConfirmBody(overlayProbe.overlayPath || "")}
+                                {overlayMessage}
                             </div>
-                            <div style={{ display: "flex", gap: 8 }}>
-                                <DialogButton onClick={() => void enableOverlay()}>{strings.overlayConfirm}</DialogButton>
-                                <DialogButton onClick={() => setOverlayStage("idle")}>{strings.fixCancel}</DialogButton>
-                            </div>
-                        </div>
-                    ) : overlayStage === "working" ? (
-                        <div
-                            style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 8,
-                                color: "#8f98a0",
-                                fontSize: 12,
-                                marginBottom: 8,
-                            }}
-                        >
-                            <Spinner style={{ width: 16, height: 16 }} /> {strings.loading}
-                        </div>
-                    ) : (
-                        <div
-                            style={{
-                                color: overlayStage === "done" ? "#a4d007" : "#d94126",
-                                fontSize: 12,
-                                marginBottom: 8,
-                            }}
-                        >
-                            {overlayMessage}
-                        </div>
-                    )
+                        ) : null}
+                    </div>
                 ) : null}
+
 
                 {featured.map((achievement) => (
                     <Focusable

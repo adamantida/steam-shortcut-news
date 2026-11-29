@@ -15,7 +15,7 @@ Lua backend (millennium.luavm64.exe)
   main.lua             api_get, get_context, cache_clear, log_frontend,
                        read_emulator_achievements, emulator_stamp,
                        emulator_probe, emulator_write_schema,
-                       emulator_overlay
+                       overlay_status, overlay_install, overlay_remove, overlay_test
   steam.lua            endpoint whitelist, TTL cache, negative cache, http.get
   emulator_formats.lua pure INI / GSE parsers, no filesystem access
   emulators.lua        fixed store paths, newest-file choice, 10 s cache
@@ -63,7 +63,7 @@ Lua backend (millennium.luavm64.exe)
 
 | Path | Responsibility |
 |---|---|
-| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `emulator_probe`, `emulator_write_schema`, `emulator_overlay`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
+| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `emulator_probe`, `emulator_write_schema`, `overlay_status`, `overlay_install`, `overlay_remove`, `overlay_test`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
 | `backend/steam.lua` | Whitelist, cache, negative cache and HTTP. The only place that builds requests. |
 | `backend/emulator_formats.lua` | Pure parsers for the emulator formats: INI with BOM/CRLF/comments/quotes, GSE JSON rows, the RUNE time-only rule. No filesystem, network or Steam globals, so the file is unit tested directly. |
 | `backend/emulators.lua` | Read-only access to the five fixed Windows store locations, AppID validation, newest-file choice, a 10 second per-AppID cache, and `stamp` (file times only, no parsing). Never writes. |
@@ -112,7 +112,7 @@ The panel probes this read-only: it takes the shortcut's launch path from `appDe
 
 Nothing is written before an explicit confirmation that names the target file and what stays untouched. The write itself creates only `steam_settings\achievements.json` from the Steam schema already loaded for the game; an existing file is never overwritten, and the AppID, saves and binaries are not touched. Deleting the file undoes the change. The choice (done or declined) is stored per shortcut so the panel does not ask again; the settings panel can clear those decisions.
 
-The probe and the two writes are the only backend methods that touch a file outside the plugin's own storage: one JSON schema file and, when the user asks for in-game notifications, one INI key in `steam_settings\configs.overlay.ini`. The INI edit preserves every other line, backs the original up once and only flips `enable_experimental_overlay`.
+The probe, the schema write and the overlay installer are the only backend methods that touch a file outside the plugin's own storage. The installer copies the built Rust DLL, its WAV and `overlay.json` into `steam_settings\load_dlls`, and flips `enable_experimental_overlay=0` in `configs.overlay.ini` when that legacy file exists.
 
 Steam's overlay cannot show these unlocks: the emulator intercepts the Steamworks calls, so Steam never hears about them. GSE and Goldberg have their own experimental overlay that draws across the game and already supports achievement notifications; it is off by default (`enable_experimental_overlay=0`). The panel offers to flip that one key once local emulator progress is visible, after a confirmation that explains the experimental nature and the possible conflict with the Steam overlay.
 

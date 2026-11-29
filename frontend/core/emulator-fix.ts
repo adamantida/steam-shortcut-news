@@ -1,4 +1,4 @@
-import { emulator_overlay, emulator_probe, emulator_write_schema } from "./backend";
+import { emulator_probe, emulator_write_schema } from "./backend";
 import { debugLog } from "./debug";
 import { schemaFromAchievements, type SchemaAchievement } from "./emulator-schema";
 import type { Achievement } from "./steam";
@@ -32,8 +32,6 @@ export type EmulatorProbe = {
     appidState?: string;
     shortcutStores?: EmulatorStorePath[];
     realStores?: EmulatorStorePath[];
-    overlayPath?: string;
-    overlayEnabled?: boolean;
     /** True when the folder or a local store proves an emulator setup owns this game. */
     evidence?: boolean;
     suggested?: boolean;
@@ -99,8 +97,6 @@ function normalizeProbe(value: unknown): EmulatorProbe | null {
         appidState: asString(raw.appidState),
         shortcutStores: normalizeStores(raw.shortcutStores),
         realStores: normalizeStores(raw.realStores),
-        overlayPath: asString(raw.overlayPath),
-        overlayEnabled: asBool(raw.overlayEnabled),
         evidence: raw.evidence === true,
         suggested: asBool(raw.suggested),
         detail: asString(raw.detail),
@@ -153,40 +149,6 @@ export async function writeEmulatorSchema(
             reason: asString(value.reason),
             path: asString(value.path),
             count: typeof value.count === "number" && Number.isFinite(value.count) ? value.count : schema.length,
-        };
-    } catch {
-        return { ok: false, reason: "call-failed" };
-    }
-}
-
-export type OverlayResult = {
-    ok: boolean;
-    enabled?: boolean;
-    created?: boolean;
-    path?: string;
-    reason?: string;
-};
-
-/** Enable the emulator's in-game overlay. Only configs.overlay.ini is touched. */
-export async function enableEmulatorOverlay(exePath: string): Promise<OverlayResult> {
-    if (!exePath) {
-        return { ok: false, reason: "nothing-to-write" };
-    }
-    try {
-        const raw = await Promise.resolve(
-            emulator_overlay({ payload: JSON.stringify({ exePath, enabled: true }) }),
-        );
-        const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
-        if (!parsed || typeof parsed !== "object") {
-            return { ok: false, reason: "invalid-answer" };
-        }
-        const value = parsed as Record<string, unknown>;
-        return {
-            ok: value.ok === true,
-            enabled: value.enabled === true,
-            created: value.created === true,
-            path: asString(value.path),
-            reason: asString(value.reason),
         };
     } catch {
         return { ok: false, reason: "call-failed" };

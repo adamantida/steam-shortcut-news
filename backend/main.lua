@@ -541,15 +541,6 @@ function emulator_probe(payload)
         or schema_exists
         or appid_state ~= "missing"
 
-    local overlay_path = path_join(settings_dir, "configs.overlay.ini")
-    local overlay_enabled = false
-    if path_exists(overlay_path) then
-        local overlay_contents = read_text(overlay_path)
-        if overlay_contents then
-            overlay_enabled = ini_get(overlay_contents, "overlay::general", "enable_experimental_overlay") == "1"
-        end
-    end
-
     return json.encode({
         ok = true,
         exePath = exe_path,
@@ -566,8 +557,6 @@ function emulator_probe(payload)
         appidState = appid_state,
         shortcutStores = shortcut_stores,
         realStores = real_stores,
-        overlayPath = overlay_path,
-        overlayEnabled = overlay_enabled,
         evidence = evidence,
         suggested = dll_exists and not schema_exists and evidence,
     })
@@ -652,65 +641,264 @@ function emulator_write_schema(payload)
     return json.encode({ ok = true, wrote = true, path = schema_path, count = #normalized })
 end
 
----Enable or disable the emulator's in-game overlay after consent.
----Creates or edits only steam_settings/configs.overlay.ini and keeps every other setting.
----@param payload string JSON { exePath: string, enabled: boolean }
+---Create a directory and every missing parent. Returns true when it exists.
+local function ensure_directory(path)
+    if type(path) ~= "string" or path == "" then
+        return false
+    end
+    if path_exists(path) then
+        return true
+    end
+    if type(fs.create_directories) == "function" then
+        local called, value = pcall(fs.create_directories, path)
+        if called and value ~= false and path_exists(path) then
+            return true
+        end
+    end
+    if type(fs.create_directory) == "function" then
+        local called, value = pcall(fs.create_directory, path)
+        if called and value ~= false and path_exists(path) then
+            return true
+        end
+    end
+    return path_exists(path)
+end
+
+---The 'overlay' folder that ships next to the plugin backend.
+---@return string|nil
+local function overlay_source_dir()
+    if not utils or type(utils.get_backend_path) ~= "function" then
+        return nil
+    end
+    local called, backend = pcall(utils.get_backend_path)
+    if not called or type(backend) ~= "string" or backend == "" then
+        return nil
+    end
+    local root = path_dirname(backend)
+    if not root then
+        return nil
+    end
+    return path_join(root, "overlay")
+end
+
+---Copy one binary/text file through the UTF-8 aware utils layer.
+local function copy_file(source, destination)
+    local data = read_text(source)
+    if not data then
+        return false
+    end
+    return write_text(destination, data)
+end
+
+local function delete_file(path)
+    if not path_exists(path) then
+        return true
+    end
+    if type(fs.remove) == "function" then
+        local called, value = pcall(fs.remove, path)
+        if called and value ~= false then
+            return true
+        end
+    end
+    local called, value = pcall(os.remove, path)
+    return called and value ~= nil
+end
+
+local function overlay_target(request)
+    local exe_path = request_path(request.exePath)
+    if not exe_path or not path_exists(exe_path) then
+        return nil, nil, "exe-missing"
+    end
+    local exe_dir = path_dirname(exe_path)
+    if not exe_dir then
+        return nil, nil, "exe-dir-missing"
+    end
+    local settings_dir = path_join(exe_dir, "steam_settings")
+    local load_dir = path_join(settings_dir, "load_dlls")
+    return exe_dir, load_dir, nil
+end
+
+local function gse_has_load_dlls(exe_dir)
+    local candidates = {
+        path_join(exe_dir, "steam_api64.dll"),
+        path_join(exe_dir, "steam_api.dll"),
+    }
+    for _, dll in ipairs(candidates) do
+        if path_exists(dll) then
+            local contents = read_text(dll)
+            if contents and string.find(contents, "load_dlls", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function overlay_app_ids(request)
+    local ids = {}
+    local seen = {}
+    local function add(value)
+        local text = tostring(value or "")
+        text = string.gsub(text, "^%s*(.-)%s*$", "%1")
+        if text ~= "" and not seen[text] then
+            seen[text] = true
+            ids[#ids + 1] = text
+        end
+    end
+    add(request.appid)
+    add(request.steamAppId)
+    if type(request.appids) == "table" then
+        for _, value in ipairs(request.appids) do
+            add(value)
+        end
+    end
+    return ids
+end
+
+---Report whether the in-process overlay is installed for one game.
+---@param payload string JSON { exePath: string }
 ---@return string JSON
-function emulator_overlay(payload)
+function overlay_status(payload)
     local request = decode_payload(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-
-    local exe_path = request_path(request.exePath)
-    if not exe_path or not path_exists(exe_path) then
-        return json.encode({ ok = false, reason = "exe-missing" })
-    end
-    local exe_dir = path_dirname(exe_path)
+    local exe_dir, load_dir, reason = overlay_target(request)
     if not exe_dir then
-        return json.encode({ ok = false, reason = "exe-dir-missing" })
+        return json.encode({ ok = false, reason = reason })
     end
+    local dll_path = path_join(load_dir, "shortcut_news_overlay.dll")
+    local config_path = path_join(load_dir, "overlay.json")
+    return json.encode({
+        ok = true,
+        installed = path_exists(dll_path) and path_exists(config_path),
+        dllPresent = path_exists(dll_path),
+        configPresent = path_exists(config_path),
+        gseExperimental = gse_has_load_dlls(exe_dir),
+        loadDir = load_dir,
+    })
+end
 
-    if type(request.enabled) ~= "boolean" then
+---Install the Rust overlay DLL, its WAV and its per-game config into
+---steam_settings/load_dlls, and disable the old GSE overlay so the two do not
+---show duplicate notifications.
+---@param payload string JSON { exePath, appid, steamAppId, appids, gameName, language, sound, position }
+---@return string JSON
+function overlay_install(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    if not path_exists(path_join(exe_dir, "steam_api64.dll"))
-        and not path_exists(path_join(exe_dir, "steam_api.dll")) then
-        return json.encode({ ok = false, reason = "no-emulator" })
+    local exe_dir, load_dir, reason = overlay_target(request)
+    if not exe_dir then
+        return json.encode({ ok = false, reason = reason })
     end
 
-    local settings_dir = path_join(exe_dir, "steam_settings")
-    if not path_exists(settings_dir) then
-        local created = false
-        if type(fs.create_directories) == "function" then
-            local called, value = pcall(fs.create_directories, settings_dir)
-            created = called and value ~= false
+    local source_dir = overlay_source_dir()
+    if not source_dir then
+        return json.encode({ ok = false, reason = "plugin-overlay-missing" })
+    end
+    local source_dll = path_join(source_dir, "shortcut_news_overlay.dll")
+    local source_wav = path_join(source_dir, "notification.wav")
+    if not path_exists(source_dll) or not path_exists(source_wav) then
+        return json.encode({ ok = false, reason = "plugin-overlay-missing", path = source_dir })
+    end
+
+    if not ensure_directory(load_dir) then
+        return json.encode({ ok = false, reason = "mkdir-failed", path = load_dir })
+    end
+
+    local destination_dll = path_join(load_dir, "shortcut_news_overlay.dll")
+    local destination_wav = path_join(load_dir, "notification.wav")
+    if not copy_file(source_dll, destination_dll) then
+        return json.encode({ ok = false, reason = "copy-failed", path = destination_dll })
+    end
+    if not copy_file(source_wav, destination_wav) then
+        return json.encode({ ok = false, reason = "copy-failed", path = destination_wav })
+    end
+
+    local config = {
+        enabled = true,
+        language = tostring(request.language or "english"),
+        appid = tostring(request.appid or ""),
+        steamAppid = tostring(request.steamAppId or ""),
+        appids = overlay_app_ids(request),
+        gameName = tostring(request.gameName or ""),
+        sound = request.sound ~= false,
+        volume = tonumber(request.volume) or 0.8,
+        position = tostring(request.position or "bottom-right"),
+        demo = false,
+    }
+    local config_path = path_join(load_dir, "overlay.json")
+    if not write_text(config_path, json.encode(config)) then
+        return json.encode({ ok = false, reason = "write-failed", path = config_path })
+    end
+
+    -- The old GSE overlay must not appear next to the new one.
+    local old_ini = path_join(path_join(exe_dir, "steam_settings"), "configs.overlay.ini")
+    if path_exists(old_ini) then
+        local original = read_text(old_ini) or ""
+        local updated = ini_set(original, "overlay::general", "enable_experimental_overlay", "0")
+        if updated ~= original then
+            write_text(old_ini, updated)
         end
-        if not created and not path_exists(settings_dir) then
-            return json.encode({ ok = false, reason = "mkdir-failed" })
-        end
     end
 
-    local enabled = request.enabled
-    local overlay_path = path_join(settings_dir, "configs.overlay.ini")
-    local existed = path_exists(overlay_path)
-    local original = ""
-    if existed then
-        original = read_text(overlay_path) or ""
-    end
+    return json.encode({
+        ok = true,
+        dll = destination_dll,
+        config = config_path,
+        gseExperimental = gse_has_load_dlls(exe_dir),
+    })
+end
 
-    local updated = ini_set(original, "overlay::general", "enable_experimental_overlay", enabled and "1" or "0")
-    if existed and original ~= updated then
-        local backup = overlay_path .. ".shortcut-news.bak"
-        if not path_exists(backup) then
-            write_text(backup, original)
-        end
+---Remove the overlay DLL, WAV and config from one game.
+---@param payload string JSON { exePath: string }
+---@return string JSON
+function overlay_remove(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
     end
-    if not write_text(overlay_path, updated) then
-        return json.encode({ ok = false, reason = "write-failed", path = overlay_path })
+    local _, load_dir, reason = overlay_target(request)
+    if not load_dir then
+        return json.encode({ ok = false, reason = reason })
     end
+    delete_file(path_join(load_dir, "shortcut_news_overlay.dll"))
+    delete_file(path_join(load_dir, "notification.wav"))
+    delete_file(path_join(load_dir, "overlay.json"))
+    return json.encode({ ok = true })
+end
 
-    return json.encode({ ok = true, path = overlay_path, enabled = enabled, created = not existed })
+---Ask a running overlay to show a test toast by flipping demo=true in its config.
+---@param payload string JSON { exePath: string }
+---@return string JSON
+function overlay_test(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local _, load_dir, reason = overlay_target(request)
+    if not load_dir then
+        return json.encode({ ok = false, reason = reason })
+    end
+    local config_path = path_join(load_dir, "overlay.json")
+    if not path_exists(config_path) then
+        return json.encode({ ok = false, reason = "not-installed" })
+    end
+    local contents = read_text(config_path)
+    if not contents then
+        return json.encode({ ok = false, reason = "read-failed" })
+    end
+    local decoded_ok, config = pcall(json.decode, contents)
+    if not decoded_ok or type(config) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-config" })
+    end
+    config.demo = true
+    if not write_text(config_path, json.encode(config)) then
+        return json.encode({ ok = false, reason = "write-failed" })
+    end
+    return json.encode({ ok = true })
 end
 
 ---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.
@@ -909,7 +1097,10 @@ return {
     emulator_stamp = emulator_stamp,
     emulator_probe = emulator_probe,
     emulator_write_schema = emulator_write_schema,
-    emulator_overlay = emulator_overlay,
+    overlay_status = overlay_status,
+    overlay_install = overlay_install,
+    overlay_remove = overlay_remove,
+    overlay_test = overlay_test,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,
