@@ -54,7 +54,16 @@ Runs without Millennium:
 
 - byte-compiles every `backend/*.lua`, so a syntax error fails before Steam ever loads the plugin;
 - loads `backend/steam.lua` with stub `http`, `json`, `logger`, `fs` and `millennium` modules;
-- checks that plain HTTP URLs and hosts outside the whitelist are refused before `http.get` is called, and that a whitelisted endpoint is allowed.
+- checks that plain HTTP URLs and hosts outside the whitelist are refused before `http.get` is called, and that a whitelisted endpoint is allowed;
+- runs the emulator parser suite, `tests/lua/emulator_formats_test.lua`, which covers `backend/emulator_formats.lua` (BOM/CRLF INI, comments, quoted values, metadata sections, locked rows, the RUNE time-only rule, OnlineFix keys) and the read-only contract of `backend/emulators.lua` (invalid AppIDs, the empty result shape, a stubbed `os.getenv` so the answer never depends on the machine running the suite);
+- reads realistic store files from `tests/lua/fixtures/`, so a format change shows up as a failing fixture rather than a silent empty result.
+
+```sh
+pnpm test:lua                                  # everything above
+luajit tests/lua/emulator_formats_test.lua     # only the emulator parser suite
+```
+
+The emulator test file can also be required by the runner (`require("emulator_formats_test").run(report)`), which is how `run.lua` wires it in; the standalone mode is only a shortcut while iterating on a parser.
 
 ```sh
 # Ubuntu / CI
@@ -115,6 +124,8 @@ frontend/components/     UI
 frontend/index.tsx       plugin entry point
 docs/                    architecture, development, roadmap, contracts
 tests/core.test.mjs      frontend core behaviour under Node
-tests/lua/run.lua        backend syntax and whitelist checks under LuaJIT
+tests/lua/run.lua        backend syntax, whitelist and emulator checks under LuaJIT
+tests/lua/emulator_formats_test.lua  pure emulator parsers and reader contract
+tests/lua/fixtures/      realistic INI store files for the parser tests
 install.ps1, install.cmd installer
 ```

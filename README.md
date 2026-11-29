@@ -10,6 +10,7 @@ A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed 
 - **Updates** that keeps only patch notes, hotfixes and changelogs. Ordinary announcements stay in the News tab.
 - **Achievements**: the full list, unlock state, worldwide rarity and hidden entries, in a compact strip inside the news block and in full on the plugin page.
 - **Honest states**: a missing API key, a private profile, a rate limit or an empty feed is shown as what it is. The plugin never invents a "0 of N" progress bar when Steam did not give it progress.
+- **Local emulator progress**: when the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It never writes to those files, and it only uses them when the store actually has entries for this game.
 - **Verified matching**: manual AppID first, then an exact match among owned games, then the store search with scoring. A store guess is checked against the store's own app details before it is trusted, and a wrong guess can be corrected per game.
 - **Settings** panel: Web API key with a save-and-test action, language, automatic matching, hidden achievements, cache reset, a shortcut rescan and per-game AppID overrides.
 
@@ -18,6 +19,8 @@ A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed 
 News are public. Any game that exists on Steam has them, and a registered Steam account is enough. The game does not have to be owned or even in the library.
 
 Ownership only matters for achievements. Steam stores your unlocks only for games in your library, so owned games show your progress and everything else shows the achievement list with its worldwide rarity and an explanation of why there is no progress bar.
+
+A local emulator store can supply that same progress for a game that is not in your library at all, because those files live next to the game rather than in your Steam account.
 
 ## Requirements
 
@@ -42,7 +45,7 @@ The installer runs `pnpm install`, `pnpm run build`, copies the plugin into `mil
 | Language | Language for news, achievement text and store search. | client language, else English |
 | Automatic matching | Resolve a shortcut name to an AppID without asking. | on |
 | Hidden achievements | Show achievements Steam hides behind a spoiler. | off |
-| Read local emulator stores | Reserved for 0.3.0; the switch is stored but has no effect in 0.2.0. | on |
+| Read local emulator stores | Read achievement progress from GSE, Goldberg, RUNE, CODEX and OnlineFix files. Read-only; never writes to them. | on |
 | Clear cache | Drops the backend HTTP cache and the resolver's in-memory caches. | - |
 | Reset game matches | Forgets every stored shortcut to AppID mapping. | - |
 | Reset settings | Restores the defaults above. | - |
@@ -53,17 +56,19 @@ The API key is kept in the Steam client's localStorage, the same place steam-eas
 
 ## Limitations
 
-- Achievements need the Web API key. Personal progress additionally needs the game in the Steam library.
-- 0.2.0 reads achievements from Steam only. Local emulator stores (GSE, Goldberg, RUNE, CODEX, OnlineFix) are the 0.3.0 milestone, see the [roadmap](docs/ROADMAP.md).
+- Achievements need the Web API key. Steam progress additionally needs the game in the Steam library; local emulator progress does not.
+- Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files, so they get no personal progress even if the game is in the Steam library.
+- The shortcut's AppID has to match the store copy the emulator wrote for; the plugin does not guess from file names.
+- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll`.
 - Store screenshots and trailers are not shown yet.
 - If Steam changes the app page layout, the block falls back to a floating card in the corner.
-- Progress is read when the card or the achievements tab appears. There is no live unlock toast yet, and emulator files are not watched (0.3.0).
+- Progress is read when the card or the achievements tab appears. There is no live unlock toast yet and emulator files are not watched.
 
 ## Development
 
     pnpm install
     pnpm test          # pure frontend core under Node 24
-    pnpm test:lua      # backend modules under LuaJIT
+    pnpm test:lua      # Lua backend: syntax, whitelist and emulator parsers
     pnpm run typecheck
     pnpm run build
 

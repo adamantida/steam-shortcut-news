@@ -12,8 +12,11 @@ Steam UI (CEF)
                     MILLENNIUM_API.callable | IPC
                                             v
 Lua backend (millennium.luavm64.exe)
-  main.lua    api_get, get_context, cache_clear, log_frontend
-  steam.lua   endpoint whitelist, TTL cache, negative cache, http.get
+  main.lua             api_get, get_context, cache_clear,
+                       read_emulator_achievements, log_frontend
+  steam.lua            endpoint whitelist, TTL cache, negative cache, http.get
+  emulator_formats.lua pure INI / GSE parsers, no filesystem access
+  emulators.lua        fixed store paths, newest-file choice, 10 s cache
                                             |
                                         HTTPS
                                             v
@@ -32,12 +35,12 @@ Lua backend (millennium.luavm64.exe)
 | `frontend/components/achievements-strip.tsx` | Compact achievements panel used inside the game page block. |
 | `frontend/components/achievements-view.tsx` | Full achievements tab with empty, loading and error states. |
 | `frontend/components/settings.tsx` | Settings panel. |
-| `frontend/core/api.ts` | Steam endpoints, payload types and `ApiResult`. The only module that touches URLs. Deduplicates in-flight requests and falls back to the legacy backend format. |
+| `frontend/core/api.ts` | Steam endpoints, payload types and `ApiResult`. The only module that touches URLs. Deduplicates in-flight requests, falls back to the legacy backend format and normalises the emulator payload (an empty source or zero entries means unknown, not 0/N). |
 | `frontend/core/errors.ts` | Failure kinds, `classifyFailure`, secret redaction. Pure. |
-| `frontend/core/backend.ts` | `callable` wrappers around the Lua methods. |
+| `frontend/core/backend.ts` | `callable` wrappers around the Lua methods, including `read_emulator_achievements`. |
 | `frontend/core/context.ts` | Cached `getContext`: SteamID64 and the Steam paths. Retries after a failure. |
-| `frontend/core/resolve.ts` | Shortcut to AppID matching, owned games cache, achievements loader. |
-| `frontend/core/achievements-model.ts` | Merges schema, player progress, worldwide rarity and (0.3.0) emulator progress into one list. |
+| `frontend/core/resolve.ts` | Shortcut to AppID matching, owned games cache, achievements loader. Reads local emulator stores only when the setting is on. |
+| `frontend/core/achievements-model.ts` | Merges schema, player progress, worldwide rarity and local emulator progress into one list, with Steam first. |
 | `frontend/core/steam.ts` | Types and pure helpers: name normalisation, noise, scoring, text cleanup, first image, AppID parsing. |
 | `frontend/core/store.ts` | localStorage: config and mappings, sanitising, subscriptions. |
 | `frontend/core/use-store.ts` | React bindings for the config and mapping stores. |
@@ -53,6 +56,8 @@ Lua backend (millennium.luavm64.exe)
 |---|---|
 | `backend/main.lua` | Plugin lifecycle, the methods the frontend calls, SteamID lookup through `loginusers.vdf`. |
 | `backend/steam.lua` | Whitelist, cache, negative cache and HTTP. The only place that builds requests. |
+| `backend/emulator_formats.lua` | Pure parsers for the emulator formats: INI with BOM/CRLF/comments/quotes, GSE JSON rows, the RUNE time-only rule. No filesystem, network or Steam globals, so the file is unit tested directly. |
+| `backend/emulators.lua` | Read-only access to the five fixed Windows store locations, AppID validation, newest-file choice, a 10 second per-AppID cache. Never writes. |
 
 Allowed endpoints; everything else is refused before a request is made:
 
@@ -69,6 +74,25 @@ Allowed endpoints; everything else is refused before a request is made:
 {"ok":false,"status":403,"error":"forbidden","body":"...","cached":false}
 ```
 
+## Local emulator stores
+
+`read_emulator_achievements({ appid })` answers with `EmulatorProgress` as JSON. Invalid AppIDs and missing stores answer `{"source":"","entries":0,"earned":{},"sources":[]}`; the call never throws and never turns "no store" into an error. The frontend treats an empty source or `entries = 0` as unknown.
+
+| Store | Path | Parser |
+|---|---|---|
+| GSE (Goldberg fork) | `%APPDATA%\GSE Saves\<appid>\achievements.json` | GSE JSON |
+| Goldberg | `%APPDATA%\Goldberg SteamEmu Saves\<appid>\achievements.json` | GSE JSON |
+| OnlineFix | `%PUBLIC%\Documents\OnlineFix\<appid>\Stats\Achievements.ini` | INI, `achieved` + `timestamp` |
+| RUNE | `%PUBLIC%\Documents\Steam\RUNE\<appid>\achievements.ini` | INI, `Achieved` + `UnlockTime` |
+| CODEX | `%PUBLIC%\Documents\Steam\CODEX\<appid>\achievements.ini` | INI, `Achieved` + `UnlockTime` |
+
+Rules:
+
+- `entries` counts every row in the file, locked ones included, so a store with only locked rows is a real 0 of N.
+- The newest file by modification time wins; equal timestamps break in the order GSE, Goldberg, OnlineFix, RUNE, CODEX. `sources` lists every store that had data, newest first.
+- Only the AppID is read from the request. The paths are built from `%APPDATA%`/`%PUBLIC%`, so no free-form path and no account name ever reaches the reader or comes back out.
+- The plugin is read-only. No store file is created, changed or deleted, and `steam_api64.dll` is never touched or shipped.
+
 ## Caches
 
 Backend, keyed by host plus path with the API key stripped:
@@ -82,8 +106,9 @@ Backend, keyed by host plus path with the API key stripped:
 | Owned games (`GetOwnedGames`) | 1 hour |
 | Store search (`api/storesearch`) | 24 hours |
 | App details (`api/appdetails`) | 24 hours |
+| Emulator stores (one answer per AppID) | 10 seconds |
 
-Failures are cached too, so a broken key or a rate limit does not turn into a request storm: 401/403 and 429 for 60 seconds, 5xx and network errors for 30 seconds. The HTTP cache is capped at 256 entries and evicts the oldest. A 15 second timeout applies to every request, and `cache_clear` empties both the HTTP and the (0.3.0) emulator caches.
+Failures are cached too, so a broken key or a rate limit does not turn into a request storm: 401/403 and 429 for 60 seconds, 5xx and network errors for 30 seconds. The HTTP cache is capped at 256 entries and evicts the oldest. A 15 second timeout applies to every request, and `cache_clear` empties the HTTP cache and the emulator cache together.
 
 Frontend: in-flight requests are deduplicated by URL with a 20 second timeout. The owned-games list is cached for 1 hour, keyed by `apiKey + steamid64`, and `invalidateOwnedGames()` drops it after the key changes or the user asks for a test.
 
@@ -108,7 +133,7 @@ Frontend: in-flight requests are deduplicated by URL with a 20 second timeout. T
 
 1. The router reports a page change; `core/router.ts` turns the path into an AppID.
 2. `resolve.ts` maps the shortcut to a Steam AppID: manual override, exact name among owned games, then store search with scoring. A store guess is verified against `appdetails` (name and type) before it is trusted and marked `verified`.
-3. `api.ts` asks the backend for `GetNewsForApp`, the achievement schema, player progress, worldwide rarity and, from 0.3.0, local emulator progress.
+3. `api.ts` asks the backend for `GetNewsForApp`, the achievement schema, player progress, worldwide rarity and local emulator progress (only when the setting is on).
 4. The backend serves from cache or fetches, and returns the envelope.
 5. `achievements-model.ts` merges the payloads; components render. The page and the game page block share the same leaves, so they always look the same.
 

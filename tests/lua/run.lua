@@ -47,7 +47,13 @@ local function backend_files()
         files = read_command("dir /b backend\\*.lua 2>nul")
     end
     if #files == 0 then
-        files = { "backend/main.lua", "backend/steam.lua" }
+        -- Every backend module, so a build without io.popen still compiles them all.
+        files = {
+            "backend/main.lua",
+            "backend/steam.lua",
+            "backend/emulator_formats.lua",
+            "backend/emulators.lua",
+        }
     end
     return files
 end
@@ -120,6 +126,15 @@ if loaded and type(transport) == "table" then
         pcall(transport.get, "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=10")
         report("allows the news endpoint", http_calls == before + 1, "requests made: " .. (http_calls - before))
     end
+end
+
+-- 3. pure emulator parsers, the store reader and the backend method's answer shape.
+package.path = "tests/lua/?.lua;" .. package.path
+local parser_loaded, parser_tests = pcall(require, "emulator_formats_test")
+if parser_loaded and type(parser_tests) == "table" and type(parser_tests.run) == "function" then
+    parser_tests.run(report)
+else
+    report("loads: tests/lua/emulator_formats_test.lua", false, parser_tests)
 end
 
 print(string.format("-- %d checks, %d failed", total, failures))

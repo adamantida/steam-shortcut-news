@@ -14,45 +14,48 @@
 
 - Typed API failures (`auth`, `privacy`, `rate`, `server`, `network`, `http`, `parse`, `no-context`) instead of silent empty lists, plus a negative cache so a broken key cannot cause a request storm. The HTTP cache is capped at 256 entries, every request has a 15 second timeout and the API key is redacted from cache keys, log lines and error strings.
 - Store guesses are verified against the store's `appdetails` (name and type) before they are trusted; a DLC or a soundtrack is no longer accepted as the game, and old mappings stay readable as unverified.
-- An honest achievements model: Steam progress is used only when Steam actually answered, a local emulator store can supply it once 0.3.0 lands, and otherwise the list and the worldwide rarity are shown without a bar. A missing key, a private profile and an empty list are separate states.
+- An honest achievements model: Steam progress is used only when Steam actually answered, a matching local emulator store can supply it, and otherwise the list and the worldwide rarity are shown without a bar. A missing key, a private profile and an empty list are separate states.
 - Placement: one watcher for the client, a pure candidate predicate based on layout metrics rather than Steam's hashed class names, a borrowed, CSS-marked host that is given back to Steam on dismount, and a floating card after three misses without a placeholder.
 - Settings: language, save-and-test for the API key, cache reset, rescan of the shortcut list and per-game AppID overrides. Config and mappings are sanitised on read and subscribe the UI to changes.
 - Tests and CI: `tests/core.test.mjs` for the pure frontend core under Node 24, `tests/lua/run.lua` for backend syntax and whitelist rules under LuaJIT, and a workflow that runs both, type checks and builds the package.
 
-## 0.3.0: achievements from local emulator stores
+### 0.3.0: achievements from local emulator stores
 
-Steam keeps achievements per AppID on its own servers and a non-Steam shortcut has none, so the plugin can only read them from somewhere else. This is the same approach Hydra Launcher and Achievement Watcher use: they do not push anything into Steam, they read the files that a Steam API emulator writes while the game runs.
+Steam keeps achievements per AppID on its own servers and a non-Steam shortcut has none, so the plugin reads them from the files a Steam API emulator writes while the game runs. This is the same approach Hydra Launcher and Achievement Watcher use: nothing is pushed into Steam and nothing is written back.
 
-The emulator sits next to the game as `steam_api64.dll` and records every `SetAchievement` call. The plugin reads that record and shows it in the Steam UI. Nothing is written back.
+The emulator sits next to the game as `steam_api64.dll` and records every `SetAchievement` call. The plugin reads that record and shows it in the Steam UI.
 
-Stores worth reading, with the formats checked on a real machine:
+Stores read, in priority order for equal timestamps:
 
 | Store | Path | Format |
 |---|---|---|
 | GSE (Goldberg fork) | `%APPDATA%\GSE Saves\<appid>\achievements.json` | `{"<apiname>": {"earned": true, "earned_time": 1700000000}}` |
 | Goldberg | `%APPDATA%\Goldberg SteamEmu Saves\<appid>\achievements.json` | same |
-| CODEX | `%PUBLIC%\Documents\Steam\CODEX\<appid>\achievements.ini` | ini section per achievement |
-| RUNE | `%PUBLIC%\Documents\Steam\RUNE\<appid>\achievements.ini` | ini section per achievement |
-| OnlineFix | `%PUBLIC%\Documents\OnlineFix\<appid>\Stats` | proprietary stats file |
+| OnlineFix | `%PUBLIC%\Documents\OnlineFix\<appid>\Stats\Achievements.ini` | ini section per achievement, `achieved` + `timestamp` |
+| RUNE | `%PUBLIC%\Documents\Steam\RUNE\<appid>\achievements.ini` | ini section per achievement, `Achieved` + `UnlockTime` |
+| CODEX | `%PUBLIC%\Documents\Steam\CODEX\<appid>\achievements.ini` | ini section per achievement, `Achieved` + `UnlockTime` |
 
-Design:
+Implementation:
 
-1. The backend gains `read_emulator_achievements({ appid })`. It looks at every store above, picks the newest file per AppID, caches the answer for 10 seconds, and returns `EmulatorProgress` as JSON: `{"source": "gse", "entries": 12, "earned": {"<apiname>": {"earned": true, "time": 1700000000}}}`. Missing stores return `{"source": null, ...}`, never an error.
-2. The frontend merges that with the schema from the Steam Web API, so names, descriptions and icons still come from Steam and `unlocked` and `unlockTime` can come from the emulator. `buildAchievements` only needs its optional fourth argument.
-3. Rarity is unchanged: it already comes from `GetGlobalAchievementPercentagesForApp`.
-4. Later in the wave: watch the file while the game runs (poll the modification time once a minute) and show a Steam-style toast on a new unlock.
+- `backend/emulator_formats.lua` holds the pure parsers: INI with a BOM/CRLF/comments/quoted values, GSE JSON rows, and the RUNE trick where `UnlockTime > 0` means earned even without `Achieved`. Locked rows are counted as entries, so a store with only locked rows is a real 0 of N.
+- `backend/emulators.lua` builds the five fixed Windows paths from `%APPDATA%`/`%PUBLIC%`, checks the AppID is a positive decimal number, reads only, picks the newest file by modification time (priority order breaks ties), caches one answer per AppID for 10 seconds and only returns the first source as `source`, with every store that had data in `sources`.
+- `read_emulator_achievements({ appid })` returns `EmulatorProgress` as JSON and never throws: invalid AppIDs and missing stores answer `{"source":"","entries":0,"earned":{},"sources":[]}`. `cache_clear` empties the emulator cache together with the HTTP cache.
+- The frontend calls it only when the "Read local emulator stores" setting is on, normalises the payload (empty source or `entries = 0` means unknown, not 0/N) and passes it to `buildAchievements`. Steam progress always wins; the local store is used only when the store has at least one of this game's achievement API names.
+- The UI marks that progress with a "Local — GSE, not Steam" badge, says it is read-only and lists the other stores that had data. The progress bar appears only when a source exists.
 
-The "Read local emulator stores" setting already exists in 0.2.0 and is stored but inactive; 0.3.0 wires it up.
-
-Limits to state in the UI:
+Limits, stated in the UI and the readme:
 
 - Works only when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write these files, so a GOG build gets no personal progress even if the game is in the Steam library.
+- The shortcut's AppID has to match the store copy; the plugin does not guess from file names.
 - The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll`. Deploying an emulator is the user's business, and it is also where anti-cheat and antivirus problems come from.
-- The AppID still has to match the store copy, which the existing matching already provides.
 
-Rough effort: reading the stores is a day, the merge is a couple of hours, the toast watcher is another day, plus one adapter per new store family.
+Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` covers BOM/CRLF, comments, quoted values, metadata sections, locked entries, the RUNE time-only row, the OnlineFix keys, invalid AppIDs and the empty-result shape; `tests/core.test.mjs` covers the merge matrix (Steam wins, matching store with locked rows is an honest 0/N, a store for another game is not progress, `entries = 0` is unknown).
 
-## Later
+## Next
+
+### 0.4.0: live unlock toast
+
+Watch the newest emulator file while the game runs (poll the modification time once a minute, re-read only on change) and show a Steam-style toast when a new achievement unlocks. Re-reading on every poll is cheap; the toast needs a small event bus between the card and the page.
 
 ### Store media
 
