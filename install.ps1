@@ -235,7 +235,7 @@ try {
 }
 
 Write-Step 'Copying the plugin'
-$items = @('plugin.json', 'backend', '.millennium', 'overlay', 'README.md', 'LICENSE')
+$items = @('plugin.json', 'backend', '.millennium', 'README.md', 'LICENSE')
 foreach ($item in $items) {
     $source = Join-Path $SourceRoot $item
     if (-not (Test-Path -LiteralPath $source)) {
@@ -252,6 +252,21 @@ foreach ($item in $items) {
         Remove-StagedCopy
         Fail "Could not copy '$item': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator. The previous install was left untouched."
     }
+}
+
+# The overlay folder ships only the built DLL and its WAV; the Rust source and
+# cargo target directory must not be copied into the Steam plugin.
+$overlaySource = Join-Path $SourceRoot 'overlay'
+$overlayDll = Join-Path $overlaySource 'shortcut_news_overlay.dll'
+$overlayWav = Join-Path $overlaySource 'notification.wav'
+if ((Test-Path -LiteralPath $overlayDll -PathType Leaf) -and (Test-Path -LiteralPath $overlayWav -PathType Leaf)) {
+    $overlayStage = Join-Path $stageDir 'overlay'
+    New-Item -ItemType Directory -Path $overlayStage -Force | Out-Null
+    Copy-Item -LiteralPath $overlayDll -Destination $overlayStage -Force
+    Copy-Item -LiteralPath $overlayWav -Destination $overlayStage -Force
+    Write-Host '  copied overlay (DLL and WAV)'
+} else {
+    Write-Host '  skip overlay (build it first with: cargo build --manifest-path overlay/Cargo.toml --release; copy the DLL to overlay/)' -ForegroundColor DarkGray
 }
 
 Write-Step 'Checking the staged files'
