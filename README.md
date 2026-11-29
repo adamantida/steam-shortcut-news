@@ -8,7 +8,7 @@ A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed 
 
 - **News** on the game page of a shortcut, with dates, feed labels and a thumbnail when the feed provides one, placed inside the dashed placeholder Steam leaves for a missing game page.
 - **Updates** that keeps only patch notes, hotfixes and changelogs. Ordinary announcements stay in the News tab.
-- **Achievements**: the full list, unlock state, worldwide rarity and hidden entries, in a compact strip inside the news block and in full on the plugin page.
+- **Achievements**: a right-column panel on the game page shaped like Steam's own (summary, progress, featured unlock, icon rows) plus the full list on the plugin page. The compact strip remains only as a fallback when the right column cannot be found.
 - **Honest states**: a missing API key, a private profile, a rate limit or an empty feed is shown as what it is. The plugin never invents a "0 of N" progress bar when Steam did not give it progress.
 - **Local emulator progress**: when the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It never writes to those files, and it only uses them when the store actually has entries for this game.
 - **Verified matching**: manual AppID first, then an exact match among owned games, then the store search with scoring. A store guess is checked against the store's own app details before it is trusted, and a wrong guess can be corrected per game.

@@ -34,6 +34,7 @@ Lua backend (millennium.luavm64.exe)
 | `frontend/components/news-list.tsx` | News list and the updates filter. |
 | `frontend/components/achievements-strip.tsx` | Compact achievements panel used inside the game page block. |
 | `frontend/components/achievements-view.tsx` | Full achievements tab with empty, loading and error states. |
+| `frontend/components/achievements-side-panel.tsx` | Right-column achievements panel on the game page: summary, progress, featured unlock, icon rows and the "My achievements" link. Uses Steam's own CSS modules. |
 | `frontend/components/settings.tsx` | Settings panel. |
 | `frontend/core/api.ts` | Steam endpoints, payload types and `ApiResult`. The only module that touches URLs. Deduplicates in-flight requests, falls back to the legacy backend format and normalises the emulator payload (an empty source or zero entries means unknown, not 0/N). |
 | `frontend/core/errors.ts` | Failure kinds, `classifyFailure`, secret redaction. Pure. |
@@ -46,6 +47,7 @@ Lua backend (millennium.luavm64.exe)
 | `frontend/core/use-store.ts` | React bindings for the config and mapping stores. |
 | `frontend/core/library.ts` | Thin wrappers over `appStore` and `collectionStore`. |
 | `frontend/core/router.ts` | Current AppID and route subscriptions. |
+| `frontend/core/steam-layout.ts` | Looks up Steam's hashed right-column/achievement CSS modules and finds the right-column anchor, with a text fallback. |
 | `frontend/core/dom.ts` | Finding, marking and restoring the placeholder box, plus the pure `isPlaceholderCandidate` predicate. |
 | `frontend/core/theme.ts`, `format.ts`, `navigation.ts`, `strings.ts`, `selection.ts` | Colours, formatting, opening links, UI strings, card to page selection. |
 | `frontend/core/debug.ts` | Debug switch and prefixed logging. |
@@ -170,6 +172,8 @@ Steam's class names are hashes and change between releases, so the block is not 
 
 Candidates are scored by a pure predicate, `isPlaceholderCandidate(metrics)`: a dashed border, at least 240 by 60 pixels, actually displayed, not fixed and with less than 600 characters of its own text; the largest match wins. The box is borrowed, not rebuilt: it gets a `data-shortcut-news-host` attribute and the document gets one shared `<style>` element that clears its border and padding and hides its children with CSS. Nothing is written inline on Steam's nodes and nothing is removed, so Steam's React tree stays intact and removing the attribute gives the box back exactly as it was. The plugin's own mount point inside the box carries `data-shortcut-news-card`.
 
+The achievements panel is mounted separately into the game page's right column, above Notes and Screenshots. It finds the column through Steam's `RightColumnSection` CSS module, inserts a root before the first section, and reuses `AppDetailsSection`, `SectionHeader`, `RightColumnSection` and the achievement classes for native spacing and typography. If the right column or its classes are missing, the panel is not mounted and the compact strip inside the news block remains as a fallback.
+
 One timer for the whole client re-checks every two seconds, moves to a new library document when Steam replaces it, and re-inserts the block if Steam re-rendered the page. After three consecutive misses without a placeholder the plugin falls back to a floating card; when a placeholder appears again the card goes back inline. The React root is created and rendered before the box is marked, so a failed mount leaves Steam's box untouched, and a `beforeunload`/`pagehide` guard stops the timer and restores the box when the webview reloads without a dismount.
 
 ## Storage
@@ -180,7 +184,8 @@ localStorage keys:
 |---|---|
 | `steam-shortcut-news.config` | API key, language, matching toggle, hidden achievements, emulator toggle |
 | `steam-shortcut-news.mapping` | Shortcut AppID to Steam AppID, with source, confirmation and `verified` |
-| `steam-shortcut-news.open-appid` | Card to page selection only |
+| `steam-shortcut-news.open-appid` | Card/side panel to page shortcut selection |
+| `steam-shortcut-news.open-tab` | Card/side panel to page tab selection |
 | `steam-shortcut-news.card-collapsed` | Floating card state |
 | `steam-shortcut-news.debug` | `1` turns on debug logging |
 

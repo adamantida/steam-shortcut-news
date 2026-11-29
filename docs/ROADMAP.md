@@ -51,6 +51,12 @@ Limits, stated in the UI and the readme:
 
 Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` covers BOM/CRLF, comments, quoted values, metadata sections, locked entries, the RUNE time-only row, the OnlineFix keys, invalid AppIDs and the empty-result shape; `tests/core.test.mjs` covers the merge matrix (Steam wins, matching store with locked rows is an honest 0/N, a store for another game is not progress, `entries = 0` is unknown).
 
+### 0.3.1: achievements in the right column
+
+- The game page now shows Steam's own right-column achievements section instead of only the strip in the news block: summary with unlock percentage and rare count, a progress bar when a real source exists, a featured unlock, unlocked and locked icon rows, and a "My achievements" link.
+- The panel uses Steam's `AppDetailsSection`/`RightColumnSection` and achievement CSS modules, so spacing, typography and icon treatment match the client; if Steam changes the class hashes the layout falls back to a plain panel and the compact news-block strip remains as a fallback.
+- The full page opens directly on the Achievements tab when the panel's link is used.
+
 ## Next
 
 ### 0.4.0: live unlock toast
@@ -69,6 +75,5 @@ The plugin UI is English only. Strings to a small dictionary, Russian first.
 
 - Unread marker for news that appeared since the last visit.
 - A shelf on the Home page with the latest news across every shortcut.
-- Achievements panel in the right column of the game page, where a real game has it, instead of the strip inside the news block.
 - Cover the case where the store search picks the wrong game: the block already allows a manual AppID, it deserves a nicer confirmation prompt.
 - Fake-document tests for the DOM placement helpers (finding, marking, restoring the placeholder).
