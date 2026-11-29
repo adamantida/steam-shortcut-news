@@ -1,0 +1,1419 @@
+---Contract tests for the backend modules that carry real state (0.6.0).
+---
+---Every check runs on stubbed modules, so no Steam install or user folder is
+---touched. Covered here:
+---* steam.lua: negative TTL for 401 (60 s, no HTTP call inside it), ?key=
+---  redaction in logs/cache keys/failure bodies, eviction at MAX_ENTRIES and the
+---  cache-generation guard from #11.
+---* emulators.lua: newest store wins, priority tie-break, unknown file times
+---  (missing fs.last_write_time, errors, zero/negative), paths with mtimeKnown
+---  and the change stamp (#15, #17, #19).
+---* main.lua: get_context only reports a proven account (#16), emulator_probe
+---  names a store only from parsed entries (#17), and the utils/io layer keeps
+---  non-ASCII paths working with an old-Millennium fallback (#15).
+---
+---Run through the main suite:   lua tests/lua/run.lua
+---Run alone from the repo root: lua tests/lua/backend_test.lua
+
+package.path = "backend/?.lua;" .. package.path
+
+local M = {}
+
+---Backend dependencies each test world replaces.
+local MODULES = {
+    "main",
+    "steam",
+    "emulators",
+    "fs",
+    "json",
+    "logger",
+    "millennium",
+    "http",
+    "utils",
+}
+
+local function snapshot()
+    local saved = { loaded = {}, preload = {} }
+    for _, name in ipairs(MODULES) do
+        saved.loaded[name] = package.loaded[name]
+        saved.preload[name] = package.preload[name]
+    end
+    return saved
+end
+
+local function restore(saved)
+    for _, name in ipairs(MODULES) do
+        package.loaded[name] = saved.loaded[name]
+        package.preload[name] = saved.preload[name]
+    end
+end
+
+---Fresh world: every backend dependency is unloaded, only the given stubs are
+---visible, and run.lua's package.preload entries are shadowed. Returns the
+---snapshot that restore() needs.
+local function world(stubs)
+    local saved = snapshot()
+    for _, name in ipairs(MODULES) do
+        package.loaded[name] = nil
+        package.preload[name] = nil
+    end
+    for name, value in pairs(stubs or {}) do
+        package.loaded[name] = value
+    end
+    return saved
+end
+
+local function contains(text, needle)
+    return type(text) == "string" and string.find(text, needle, 1, true) ~= nil
+end
+
+local function quiet_logger(sink)
+    local function push(_, ...)
+        if not sink then
+            return
+        end
+        local parts = {}
+        for index = 1, select("#", ...) do
+            parts[index] = tostring(select(index, ...))
+        end
+        sink[#sink + 1] = table.concat(parts, " ")
+    end
+    return { info = push, error = push, warn = push, debug = push }
+end
+
+---Small JSON encoder so wire-shape assertions read real JSON text. Only the
+---types the backend emits are supported.
+local function json_stub(options)
+    options = options or {}
+    local function encode(value)
+        local kind = type(value)
+        if kind == "nil" then
+            return "null"
+        end
+        if kind == "boolean" then
+            return value and "true" or "false"
+        end
+        if kind == "number" then
+            return tostring(value)
+        end
+        if kind == "string" then
+            local text = string.gsub(value, "\\", "\\\\")
+            text = string.gsub(text, '"', '\\"')
+            return '"' .. text .. '"'
+        end
+        if kind ~= "table" then
+            return "null"
+        end
+
+        local count = #value
+        local is_array = count > 0
+        if is_array then
+            local seen = 0
+            for key in pairs(value) do
+                if type(key) ~= "number" or key < 1 or key > count or key ~= math.floor(key) then
+                    is_array = false
+                    break
+                end
+                seen = seen + 1
+            end
+            if seen ~= count then
+                is_array = false
+            end
+        end
+        if is_array then
+            local parts = {}
+            for index = 1, count do
+                parts[index] = encode(value[index])
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+
+        local keys = {}
+        for key in pairs(value) do
+            keys[#keys + 1] = key
+        end
+        table.sort(keys, function(left, right)
+            return tostring(left) < tostring(right)
+        end)
+        local parts = {}
+        for _, key in ipairs(keys) do
+            parts[#parts + 1] = encode(tostring(key)) .. ":" .. encode(value[key])
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+
+    return {
+        encode = encode,
+        decode = options.decode or function()
+            return nil
+        end,
+    }
+end
+
+local function join_forward(...)
+    local parts = {}
+    for index = 1, select("#", ...) do
+        parts[index] = tostring(select(index, ...))
+    end
+    return table.concat(parts, "/")
+end
+
+local function fs_stub(options)
+    options = options or {}
+    return {
+        join = options.join or join_forward,
+        exists = options.exists or function()
+            return false
+        end,
+        is_directory = options.is_directory or function()
+            return false
+        end,
+        list = options.list or function()
+            return {}
+        end,
+        last_write_time = options.last_write_time or function()
+            return nil
+        end,
+        create_directories = options.create_directories or function()
+            return true
+        end,
+    }
+end
+
+local function utils_stub(options)
+    options = options or {}
+    return {
+        read_file = function(path)
+            if type(options.read_file) == "function" then
+                return options.read_file(path)
+            end
+            return nil
+        end,
+        write_file = function(path, contents)
+            if type(options.write_file) == "function" then
+                return options.write_file(path, contents)
+            end
+            return true
+        end,
+        getenv = function(name)
+            if type(options.getenv) == "function" then
+                return options.getenv(name)
+            end
+            return os.getenv(name)
+        end,
+    }
+end
+
+local function new_http_stub()
+    local stub = { calls = 0, urls = {} }
+    stub.get = function(url, options)
+        stub.calls = stub.calls + 1
+        stub.urls[#stub.urls + 1] = url
+        stub.options = options
+        if type(stub.handler) == "function" then
+            return stub.handler(url, options)
+        end
+        return { status = 200, body = "{}" }
+    end
+    return stub
+end
+
+local function make_store_paths(appdata, public, appid)
+    return {
+        gse = appdata .. "\\GSE Saves\\" .. appid .. "\\achievements.json",
+        goldberg = appdata .. "\\Goldberg SteamEmu Saves\\" .. appid .. "\\achievements.json",
+        onlinefix = public .. "\\Documents\\OnlineFix\\" .. appid .. "\\Stats\\Achievements.ini",
+        rune = public .. "\\Documents\\Steam\\RUNE\\" .. appid .. "\\achievements.ini",
+        codex = public .. "\\Documents\\Steam\\CODEX\\" .. appid .. "\\achievements.ini",
+    }
+end
+
+local function env_stub(appdata, public)
+    return function(name)
+        if name == "APPDATA" then
+            return appdata
+        end
+        if name == "PUBLIC" then
+            return public
+        end
+        return nil
+    end
+end
+
+-- 1. Steam negative cache: 401 is remembered for exactly 60 s, keyless cache
+-- keys and redacted logs / bodies (#19, #11-adjacent).
+local function test_steam_negative_ttl(report, support)
+    support.use_clock(1000)
+    local clock = support.clock
+    local http = new_http_stub()
+    local logs = {}
+    local saved = world({ http = http, json = json_stub(), logger = quiet_logger(logs) })
+    local loaded, steam = pcall(require, "steam")
+    if not loaded then
+        restore(saved)
+        support.restore_clock()
+        report("loads: backend/steam.lua for the negative-cache test", false, steam)
+        return
+    end
+
+    local url = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=730&key=FIRSTSECRET"
+    http.handler = function()
+        return { status = 401, body = '{"error":"bad key=SECRETBODY"}' }
+    end
+
+    report("a 401 is reported as unauthorized", steam.negative_ttl(401) == 60, tostring(steam.negative_ttl(401)))
+    report("the news TTL stays 10 minutes", steam.ttl_for("/ISteamNews/GetNewsForApp/v2/") == 600, tostring(steam.ttl_for("/ISteamNews/GetNewsForApp/v2/")))
+
+    local first = steam.request(url)
+    report(
+        "the first request surfaces the 401",
+        first.ok == false and first.status == 401 and first.error == "unauthorized",
+        tostring(first.error)
+    )
+    report("the 401 is fetched exactly once", http.calls == 1, "calls=" .. tostring(http.calls))
+    report(
+        "a failure body is redacted before it is returned",
+        type(first.body) == "string" and not string.find(first.body, "SECRETBODY", 1, true),
+        first.body
+    )
+
+    local second = steam.request(url)
+    report(
+        "a second request inside the negative TTL makes no HTTP call",
+        http.calls == 1 and second.cached == true and second.status == 401,
+        "calls=" .. tostring(http.calls)
+    )
+
+    local other_key = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=730&key=OTHERSECRET"
+    local third = steam.request(other_key)
+    report(
+        "the cache key ignores ?key=, so another key hits the same 401 entry",
+        http.calls == 1 and third.cached == true,
+        "calls=" .. tostring(http.calls)
+    )
+
+    clock.now = 1060
+    local fourth = steam.request(url)
+    report(
+        "a 401 entry expires after exactly 60 s",
+        http.calls == 2 and fourth.cached == false,
+        "calls=" .. tostring(http.calls) .. " cached=" .. tostring(fourth.cached)
+    )
+
+    local leaked = false
+    for _, line in ipairs(logs) do
+        if string.find(line, "SECRET", 1, true) then
+            leaked = true
+        end
+    end
+    report("logs never contain an API key", not leaked, "a log line contains SECRET")
+    report(
+        "redact() covers query, token and JSON forms",
+        steam.redact("x?key=ABC&a=1") == "x?key=REDACTED&a=1"
+            and steam.redact("x?access_token=ABC&a=1") == "x?access_token=REDACTED&a=1"
+            and steam.redact('{"token": "ABC"}') == '{"token": "REDACTED"}',
+        steam.redact("x?key=ABC&a=1")
+    )
+
+    restore(saved)
+    support.restore_clock()
+end
+
+-- 2. Eviction: at most MAX_ENTRIES cached answers, oldest insertion leaves first.
+local function test_steam_eviction(report, support)
+    support.use_clock(2000)
+    local clock = support.clock
+    local http = new_http_stub()
+    local saved = world({ http = http, json = json_stub(), logger = quiet_logger() })
+    local loaded, steam = pcall(require, "steam")
+    if not loaded then
+        restore(saved)
+        support.restore_clock()
+        report("loads: backend/steam.lua for the eviction test", false, steam)
+        return
+    end
+
+    local function news(index)
+        return "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=" .. tostring(index)
+    end
+
+    report("the cache ceiling is 256 entries", steam.MAX_ENTRIES == 256, tostring(steam.MAX_ENTRIES))
+    for index = 1, 257 do
+        clock.now = clock.now + 1
+        steam.request(news(index))
+    end
+    report("257 distinct answers are fetched and stored", http.calls == 257, "calls=" .. tostring(http.calls))
+
+    local before = http.calls
+    steam.request(news(2))
+    report("the second entry is still cached after the eviction", http.calls == before, "calls=" .. tostring(http.calls - before))
+
+    before = http.calls
+    local refetched = steam.request(news(1))
+    report(
+        "the oldest entry was evicted",
+        http.calls == before + 1 and refetched.cached == false,
+        "calls=" .. tostring(http.calls - before)
+    )
+
+    restore(saved)
+    support.restore_clock()
+end
+
+-- 3. #11 backend half: a response started before cache_clear() never refills it.
+local function test_steam_generation(report, support)
+    support.use_clock(3000)
+    local clock = support.clock
+    local http = new_http_stub()
+    local saved = world({ http = http, json = json_stub(), logger = quiet_logger() })
+    local loaded, steam = pcall(require, "steam")
+    if not loaded then
+        restore(saved)
+        support.restore_clock()
+        report("loads: backend/steam.lua for the generation test", false, steam)
+        return
+    end
+
+    local url = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=730"
+    local cleared = false
+    http.handler = function()
+        if not cleared then
+            cleared = true
+            steam.clear_cache()
+        end
+        return { status = 200, body = '{"ok":true}' }
+    end
+
+    local first = steam.request(url)
+    report(
+        "a success started before cache_clear is still returned",
+        first.ok == true and first.cached == false,
+        tostring(first.error)
+    )
+    report("cache_clear during the request keeps the answer out of the cache", http.calls == 1, "calls=" .. tostring(http.calls))
+
+    steam.request(url)
+    report("the next request after the clear fetches again", http.calls == 2, "calls=" .. tostring(http.calls))
+
+    local cached_again = steam.request(url)
+    report(
+        "once the clear is over the answer is cached again",
+        http.calls == 2 and cached_again.cached == true,
+        "calls=" .. tostring(http.calls) .. " cached=" .. tostring(cached_again.cached)
+    )
+
+    clock.now = clock.now + 5
+    local fail_url = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=731"
+    local cleared_failure = false
+    http.handler = function()
+        if not cleared_failure then
+            cleared_failure = true
+            steam.clear_cache()
+        end
+        return { status = 503, body = "unavailable" }
+    end
+
+    local failed = steam.request(fail_url)
+    report(
+        "a 503 started before cache_clear is still reported",
+        failed.ok == false and failed.status == 503 and failed.error == "server_error",
+        tostring(failed.error)
+    )
+    local before = http.calls
+    steam.request(fail_url)
+    report("a 503 started before cache_clear is not remembered", http.calls == before + 1, "calls=" .. tostring(http.calls - before))
+
+    restore(saved)
+    support.restore_clock()
+end
+
+-- 4. Store choice: newest wins, ties keep priority, unknown times never crash (#15, #17).
+local function test_emulator_read(report)
+    local APPID = "730"
+    local APPDATA = "C:/Users/Test/AppData/Roaming"
+    local PUBLIC = "C:/Users/Public"
+    local paths = make_store_paths(APPDATA, PUBLIC, APPID)
+    local contents = {
+        [paths.gse] = "GSE-JSON",
+        [paths.goldberg] = "GOLDBERG-JSON",
+        [paths.onlinefix] = "[ACH_ONLINE]\nachieved=1\ntimestamp=20\n",
+        [paths.rune] = "[ACH_RUNE_A]\nAchieved=1\nUnlockTime=30\n[ACH_RUNE_B]\nAchieved=0\nUnlockTime=0\n",
+        [paths.codex] = "[ACH_CODEX_A]\nAchieved=1\nUnlockTime=10\n[ACH_CODEX_B]\nAchieved=0\nUnlockTime=0\n[ACH_CODEX_C]\nAchieved=1\nUnlockTime=40\n",
+    }
+    local decode_map = {
+        ["GSE-JSON"] = { ACH_GSE = { earned = true, earned_time = 10 } },
+        ["GOLDBERG-JSON"] = { ACH_GOLDBERG = { earned = false } },
+    }
+    local mtimes = {}
+    local saved = world({
+        fs = fs_stub({
+            last_write_time = function(path)
+                return mtimes[path]
+            end,
+        }),
+        json = json_stub({
+            decode = function(text)
+                return decode_map[text]
+            end,
+        }),
+        logger = quiet_logger(),
+        utils = utils_stub({
+            getenv = env_stub(APPDATA, PUBLIC),
+            read_file = function(path)
+                return contents[path]
+            end,
+        }),
+    })
+    local loaded, emulators = pcall(require, "emulators")
+    if not loaded then
+        restore(saved)
+        report("loads: backend/emulators.lua for the store tests", false, emulators)
+        return
+    end
+
+    local function reset(times)
+        mtimes = times
+        emulators.clear_cache()
+    end
+
+    reset({
+        [paths.gse] = 100,
+        [paths.goldberg] = 150,
+        [paths.onlinefix] = 50,
+        [paths.rune] = 200,
+        [paths.codex] = 300,
+    })
+    local newest = emulators.read(APPID)
+    report("the newest store wins", newest.source == "codex" and newest.entries == 3, newest.source .. "/" .. tostring(newest.entries))
+    report(
+        "sources are ordered newest first",
+        table.concat(newest.sources, ",") == "codex,rune,goldberg,gse,onlinefix",
+        table.concat(newest.sources, ",")
+    )
+    report("the winner's own entries are returned", newest.earned["ACH_CODEX_A"] ~= nil and newest.earned["ACH_CODEX_B"].earned == false)
+
+    reset({
+        [paths.gse] = 500,
+        [paths.goldberg] = 500,
+        [paths.onlinefix] = 500,
+        [paths.rune] = 500,
+        [paths.codex] = 500,
+    })
+    local tie = emulators.read(APPID)
+    report("equal file times keep the fixed priority", tie.source == "gse", tie.source)
+    report(
+        "tie-break order is gse>goldberg>onlinefix>rune>codex",
+        table.concat(tie.sources, ",") == "gse,goldberg,onlinefix,rune,codex",
+        table.concat(tie.sources, ",")
+    )
+
+    reset({})
+    local unknown = emulators.read(APPID)
+    report("unknown file times fall back to priority without crashing", unknown.source == "gse" and unknown.entries == 1, unknown.source)
+    report(
+        "unknown-time sources keep the priority order",
+        table.concat(unknown.sources, ",") == "gse,goldberg,onlinefix,rune,codex",
+        table.concat(unknown.sources, ",")
+    )
+
+    reset({ [paths.rune] = 200, [paths.goldberg] = 100, [paths.onlinefix] = 100 })
+    local mixed = emulators.read(APPID)
+    report("a known time outranks an unknown higher-priority store", mixed.source == "rune", mixed.source)
+    report(
+        "known times sort before unknown ones",
+        table.concat(mixed.sources, ",") == "rune,goldberg,onlinefix,gse,codex",
+        table.concat(mixed.sources, ",")
+    )
+
+    restore(saved)
+end
+
+-- 5. paths()/stamp() with known and unknown file times, including a build where
+-- fs.last_write_time is missing, throws or returns a non-positive value (#15).
+local function test_emulator_paths_and_stamp(report)
+    local APPDATA = "C:/Users/Test/AppData/Roaming"
+    local PUBLIC = "C:/Users/Public"
+    local paths = make_store_paths(APPDATA, PUBLIC, "730")
+    local mtimes = {}
+    local existing = {}
+    local directories = {}
+    local saved = world({
+        fs = fs_stub({
+            exists = function(path)
+                return existing[path] == true
+            end,
+            is_directory = function(path)
+                return directories[path] == true
+            end,
+            last_write_time = function(path)
+                return mtimes[path]
+            end,
+        }),
+        json = json_stub(),
+        logger = quiet_logger(),
+        utils = utils_stub({ getenv = env_stub(APPDATA, PUBLIC) }),
+    })
+    local loaded, emulators = pcall(require, "emulators")
+    if not loaded then
+        restore(saved)
+        report("loads: backend/emulators.lua for the paths test", false, emulators)
+        return
+    end
+
+    local function by_key(list, key)
+        for _, item in ipairs(list) do
+            if item.key == key then
+                return item
+            end
+        end
+        return nil
+    end
+
+    local listed = emulators.paths(730)
+    report("paths lists every fixed store", #listed == 5, tostring(#listed))
+    local gse = by_key(listed, "gse")
+    report(
+        "an unknown file time is reported as mtime 0 with mtimeKnown false",
+        gse.mtime == 0 and gse.mtimeKnown == false and gse.exists == false,
+        "mtime=" .. tostring(gse.mtime) .. " known=" .. tostring(gse.mtimeKnown)
+    )
+
+    existing[paths.gse] = true
+    local by_exists = by_key(emulators.paths(730), "gse")
+    report(
+        "fs.exists marks a store as existing without claiming a file time",
+        by_exists.exists == true and by_exists.mtimeKnown == false,
+        tostring(by_exists.exists)
+    )
+
+    mtimes[paths.rune] = 500
+    local by_time = by_key(emulators.paths(730), "rune")
+    report(
+        "a known file time marks the store as existing and known",
+        by_time.exists == true and by_time.mtime == 500 and by_time.mtimeKnown == true,
+        "mtime=" .. tostring(by_time.mtime) .. " known=" .. tostring(by_time.mtimeKnown)
+    )
+
+    directories[paths.codex] = true
+    local by_dir = by_key(emulators.paths(730), "codex")
+    report("fs.is_directory marks a store as existing", by_dir.exists == true and by_dir.mtimeKnown == false, tostring(by_dir.exists))
+
+    report("paths returns no entry for an invalid AppID", #emulators.paths("nope") == 0)
+
+    mtimes = {}
+    local empty_stamp = emulators.stamp(730)
+    report(
+        "stamp is empty when no file time is known",
+        empty_stamp.mtime == 0 and empty_stamp.source == "" and #empty_stamp.sources == 0,
+        tostring(empty_stamp.mtime) .. "/" .. tostring(empty_stamp.source)
+    )
+
+    mtimes[paths.gse] = 100
+    mtimes[paths.rune] = 300
+    mtimes[paths.codex] = 250
+    local stamp = emulators.stamp(730)
+    report("stamp reports the newest store", stamp.mtime == 300 and stamp.source == "rune", tostring(stamp.mtime) .. "/" .. tostring(stamp.source))
+    report("stamp sources are newest first", table.concat(stamp.sources, ",") == "rune,codex,gse", table.concat(stamp.sources, ","))
+
+    mtimes[paths.gse] = 400
+    mtimes[paths.rune] = 400
+    mtimes[paths.codex] = 400
+    local stamp_tie = emulators.stamp(730)
+    report("stamp ties keep the fixed priority", stamp_tie.source == "gse" and stamp_tie.mtime == 400, stamp_tie.source)
+
+    restore(saved)
+
+    -- A build without fs.last_write_time: paths/stamp stay honest, read keeps priority.
+    local variants = {
+        { name = "without fs.last_write_time", fs = { join = join_forward, exists = function() return false end } },
+        {
+            name = "when fs.last_write_time throws",
+            fs = fs_stub({
+                last_write_time = function()
+                    error("no file times here")
+                end,
+            }),
+        },
+        {
+            name = "when fs.last_write_time is zero or negative",
+            fs = fs_stub({
+                last_write_time = function()
+                    return 0
+                end,
+            }),
+        },
+    }
+    for _, variant in ipairs(variants) do
+        local variant_saved = world({
+            fs = variant.fs,
+            json = json_stub({
+                decode = function()
+                    return { ACH = { earned = true, earned_time = 1 } }
+                end,
+            }),
+            logger = quiet_logger(),
+            utils = utils_stub({
+                getenv = env_stub(APPDATA, PUBLIC),
+                read_file = function(path)
+                    return "GSE"
+                end,
+            }),
+        })
+        local variant_loaded, variant_emulators = pcall(require, "emulators")
+        if variant_loaded then
+            local stamp_nil = variant_emulators.stamp(730)
+            local paths_nil = variant_emulators.paths(730)
+            local read_nil = variant_emulators.read(730)
+            report(
+                "no file time is reported as unknown " .. variant.name,
+                stamp_nil.mtime == 0 and stamp_nil.source == "" and paths_nil[1].mtimeKnown == false and paths_nil[1].mtime == 0,
+                tostring(stamp_nil.mtime)
+            )
+            report(
+                "stores are still ranked by priority " .. variant.name,
+                read_nil.source == "gse" and read_nil.entries == 1,
+                tostring(read_nil.source)
+            )
+        else
+            report("loads: backend/emulators.lua " .. variant.name, false, variant_emulators)
+        end
+        restore(variant_saved)
+    end
+
+    -- A negative file time is clamped to unknown, not rounded to 0.
+    local negative_saved = world({
+        fs = fs_stub({
+            last_write_time = function()
+                return -42
+            end,
+        }),
+        json = json_stub(),
+        logger = quiet_logger(),
+        utils = utils_stub({ getenv = env_stub(APPDATA, PUBLIC) }),
+    })
+    local negative_loaded, negative_emulators = pcall(require, "emulators")
+    if negative_loaded then
+        report("a negative file time is unknown", negative_emulators.paths(730)[1].mtimeKnown == false)
+        report("stamp ignores a negative file time", negative_emulators.stamp(730).mtime == 0)
+    else
+        report("loads: backend/emulators.lua with a negative file time", false, negative_emulators)
+    end
+    restore(negative_saved)
+end
+
+-- 6. #16: get_context reports a proven account or an explicit unknown.
+local function test_get_context(report)
+    local STEAM = "C:/Игры/Steam"
+    local LOGINUSERS = STEAM .. "/config/loginusers.vdf"
+    local logs = {}
+    local files = {}
+    local steam_path = STEAM
+
+    local millennium = {
+        ready = function() end,
+        steam_path = function()
+            return steam_path
+        end,
+    }
+    local saved_io_open = io.open
+    io.open = function()
+        return nil
+    end
+    local saved = world({
+        fs = fs_stub({ join = join_forward }),
+        json = json_stub(),
+        logger = quiet_logger(logs),
+        millennium = millennium,
+        steam = {
+            request = function()
+                return {}
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        emulators = {
+            read = function()
+                return { source = "", entries = 0, earned = {}, sources = {} }
+            end,
+            paths = function()
+                return {}
+            end,
+            stamp = function()
+                return { mtime = 0, source = "", sources = {} }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        utils = utils_stub({
+            read_file = function(path)
+                return files[path]
+            end,
+        }),
+    })
+    local loaded, main = pcall(require, "main")
+    if not loaded then
+        io.open = saved_io_open
+        restore(saved)
+        report("loads: backend/main.lua for the context test", false, main)
+        return
+    end
+
+    files[LOGINUSERS] = table.concat({
+        '"users"',
+        "{",
+        '\t"76561198000000001"',
+        "\t{",
+        '\t\t"AccountName"\t\t"first"',
+        '\t\t"MostRecent"\t\t"0"',
+        "\t}",
+        '\t"76561198000000002"',
+        "\t{",
+        '\t\t"AccountName"\t\t"second"',
+        '\t\t"MostRecent"\t\t"1"',
+        "\t}",
+        "}",
+    }, "\n")
+
+    local proven = main.get_context()
+    report(
+        "get_context reports the account whose block has MostRecent 1",
+        contains(proven, '"steamid64":"76561198000000002"')
+            and contains(proven, '"steamid_known":true')
+            and contains(proven, '"steam_path":"C:/Игры/Steam"')
+            and contains(proven, '"userdata_path":"C:/Игры/Steam/userdata"'),
+        proven
+    )
+
+    files[LOGINUSERS] = table.concat({
+        '"users"',
+        "{",
+        '\t"76561198000000001"',
+        "\t{",
+        '\t\t"MostRecent"\t\t"0"',
+        "\t}",
+        '\t"76561198000000002"',
+        "\t{",
+        '\t\t"AccountName"\t\t"second"',
+        "\t}",
+        "}",
+    }, "\n")
+    local unknown = main.get_context()
+    report(
+        "without MostRecent 1 the SteamID is not guessed from the last block",
+        contains(unknown, '"steamid64":""') and contains(unknown, '"steamid_known":false'),
+        unknown
+    )
+    report("userdata_path is still reported when the account is unknown", contains(unknown, '"userdata_path":"C:/Игры/Steam/userdata"'), unknown)
+
+    files[LOGINUSERS] = '"users"\n{\n\t"76561198000000009"\n}\n'
+    local numeric_only = main.get_context()
+    report("a numeric line alone is not proof of the current account", contains(numeric_only, '"steamid_known":false'), numeric_only)
+
+    files[LOGINUSERS] = table.concat({
+        '"users"',
+        "{",
+        '\t"MostRecent"\t\t"1"',
+        '\t"76561198000000001"',
+        "\t{",
+        '\t\t"AccountName"\t\t"x"',
+        "\t}",
+        "}",
+    }, "\n")
+    local outside = main.get_context()
+    report('MostRecent "1" outside an account block is not proof', contains(outside, '"steamid_known":false'), outside)
+
+    files[LOGINUSERS] = nil
+    local missing = main.get_context()
+    report(
+        "a missing loginusers.vdf answers unknown instead of erroring",
+        contains(missing, '"steamid64":""') and contains(missing, '"steamid_known":false'),
+        missing
+    )
+    local grieved = false
+    for _, line in ipairs(logs) do
+        if string.find(line, "get_context failed", 1, true) then
+            grieved = true
+        end
+    end
+    report("an unknown account is logged without an error and without secrets", not grieved, table.concat(logs, " | "))
+
+    steam_path = ""
+    local no_steam = main.get_context()
+    report(
+        "no Steam path answers the documented empty payload",
+        contains(no_steam, '"steamid64":""') and contains(no_steam, '"steamid_known":false') and contains(no_steam, '"steam_path":""'),
+        no_steam
+    )
+
+    steam_path = STEAM
+    io.open = saved_io_open
+    restore(saved)
+end
+
+-- 7. #17: only a store with parsed entries names the emulator; evidence is data,
+-- not file existence.
+local function test_emulator_probe(report)
+    local STEAM_ID = "730"
+    local SHORTCUT_ID = "123456"
+    local EXE = "C:/Games/Game/game.exe"
+    local DLL = "C:/Games/Game\\steam_api64.dll"
+    local SETTINGS = "C:/Games/Game\\steam_settings"
+    local SCHEMA = SETTINGS .. "\\achievements.json"
+    local APPID_FILE = SETTINGS .. "\\steam_appid.txt"
+    local SCHEMA_JSON = '[{"name":"A"},{"name":"B"}]'
+
+    local state = {
+        exists = { [EXE] = true, [DLL] = true },
+        files = {},
+        reads = {},
+        read_calls = {},
+        store_paths = {},
+    }
+    local saved = world({
+        fs = fs_stub({
+            exists = function(path)
+                return state.exists[path] == true
+            end,
+        }),
+        json = json_stub({
+            decode = function(text)
+                if text == SCHEMA_JSON then
+                    return { { name = "A" }, { name = "B" } }
+                end
+                return nil
+            end,
+        }),
+        logger = quiet_logger(),
+        millennium = {
+            ready = function() end,
+            steam_path = function()
+                return "C:/Steam"
+            end,
+        },
+        steam = {
+            request = function()
+                return {}
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        emulators = {
+            read = function(appid)
+                state.read_calls[#state.read_calls + 1] = tostring(appid)
+                local value = state.reads[tostring(appid)]
+                if value then
+                    return value
+                end
+                return { source = "", entries = 0, earned = {}, sources = {} }
+            end,
+            paths = function(appid)
+                return state.store_paths[tostring(appid)] or {}
+            end,
+            stamp = function()
+                return { mtime = 0, source = "", sources = {} }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        utils = utils_stub({
+            getenv = env_stub("C:/App", "C:/Pub"),
+            read_file = function(path)
+                return state.files[path]
+            end,
+        }),
+    })
+    local loaded, main = pcall(require, "main")
+    if not loaded then
+        restore(saved)
+        report("loads: backend/main.lua for the probe test", false, main)
+        return
+    end
+
+    local function probe(shortcut_appid, steam_appid, exe_path)
+        return main.emulator_probe({
+            shortcutAppId = shortcut_appid,
+            steamAppId = steam_appid,
+            exePath = exe_path,
+        })
+    end
+
+    local stale_store = {
+        { key = "gse", path = "C:/App\\GSE Saves\\730\\achievements.json", exists = true, mtime = 0, mtimeKnown = false },
+    }
+
+    -- A stale, empty store file exists; no progress anywhere.
+    state.store_paths = { [STEAM_ID] = stale_store, [SHORTCUT_ID] = {} }
+    state.reads = {
+        [STEAM_ID] = { source = "", entries = 0, earned = {}, sources = {} },
+        [SHORTCUT_ID] = { source = "", entries = 0, earned = {}, sources = {} },
+    }
+    state.read_calls = {}
+    local stale = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report("a store that only exists does not name the emulator", contains(stale, '"emulator":""'), stale)
+    report("a store that only exists is not evidence", contains(stale, '"evidence":false'), stale)
+    report("no evidence never suggests a fix", contains(stale, '"suggested":false'), stale)
+    report(
+        "existing stores stay in the payload for the UI",
+        contains(stale, '"realStores":[{') and contains(stale, '"key":"gse"') and contains(stale, '"exists":true'),
+        stale
+    )
+
+    -- A store with parsed entries names itself.
+    state.reads = {
+        [STEAM_ID] = { source = "goldberg", entries = 5, earned = {}, sources = { "goldberg", "gse" } },
+    }
+    state.read_calls = {}
+    local data = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report("a store with entries names the emulator", contains(data, '"emulator":"goldberg"'), data)
+    report("real progress is evidence", contains(data, '"evidence":true'), data)
+    report("a missing schema is suggested when evidence exists", contains(data, '"suggested":true'), data)
+    report(
+        "the real AppID is probed first and alone",
+        #state.read_calls == 1 and state.read_calls[1] == STEAM_ID,
+        table.concat(state.read_calls, ",")
+    )
+
+    -- An empty real store falls back to the shortcut AppID.
+    state.reads = {
+        [STEAM_ID] = { source = "", entries = 0, earned = {}, sources = {} },
+        [SHORTCUT_ID] = { source = "rune", entries = 2, earned = {}, sources = { "rune" } },
+    }
+    state.read_calls = {}
+    local by_shortcut = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report(
+        "an empty real store falls back to the shortcut AppID",
+        contains(by_shortcut, '"emulator":"rune"') and contains(by_shortcut, '"evidence":true'),
+        by_shortcut
+    )
+    report(
+        "both AppIDs are probed when the real store is empty",
+        #state.read_calls == 2 and state.read_calls[1] == STEAM_ID and state.read_calls[2] == SHORTCUT_ID,
+        table.concat(state.read_calls, ",")
+    )
+
+    -- steam_settings alone is evidence but must not name a store.
+    state.reads = {}
+    state.store_paths = {}
+    state.exists[SETTINGS] = true
+    local settings_only = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report(
+        "steam_settings is evidence but names no emulator",
+        contains(settings_only, '"evidence":true') and contains(settings_only, '"emulator":""'),
+        settings_only
+    )
+
+    -- An existing schema is evidence and is never suggested again.
+    state.exists[SCHEMA] = true
+    state.files[SCHEMA] = SCHEMA_JSON
+    local with_schema = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report("an existing schema is evidence", contains(with_schema, '"evidence":true'), with_schema)
+    report("an existing schema is never suggested again", contains(with_schema, '"suggested":false'), with_schema)
+    report("schemaCount counts the decoded achievements", contains(with_schema, '"schemaCount":2'), with_schema)
+    state.exists[SCHEMA] = nil
+    state.files[SCHEMA] = nil
+
+    -- steam_appid.txt states stay visible and count as evidence.
+    state.exists[APPID_FILE] = true
+    state.files[APPID_FILE] = "999"
+    local other_appid = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report(
+        "a steam_appid.txt for another game is evidence and stays visible",
+        contains(other_appid, '"appidState":"other:999"') and contains(other_appid, '"evidence":true'),
+        other_appid
+    )
+    state.files[APPID_FILE] = "730"
+    local correct_appid = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report("a matching steam_appid.txt is reported as correct", contains(correct_appid, '"appidState":"correct"'), correct_appid)
+    state.exists[APPID_FILE] = nil
+    state.exists[SETTINGS] = nil
+
+    local same = probe(STEAM_ID, STEAM_ID, EXE)
+    report("the probe still refuses the same AppID", contains(same, '"reason":"same-appid"'), same)
+    local missing = probe(SHORTCUT_ID, STEAM_ID, "C:/Games/Missing/game.exe")
+    report("the probe still refuses a missing exe", contains(missing, '"reason":"exe-missing"'), missing)
+
+    restore(saved)
+end
+
+-- 8. #15: utils first, CRT io/os fallback for old builds and non-ASCII paths.
+local function test_io_fallback(report)
+    local STEAM = "C:/Игры/Steam"
+    local LOGINUSERS = STEAM .. "/config/loginusers.vdf"
+    local PROVEN = table.concat({
+        '"users"',
+        "{",
+        '\t"76561198000000007"',
+        "\t{",
+        '\t\t"MostRecent"\t\t"1"',
+        "\t}",
+        "}",
+    }, "\n")
+    local real_io_open = io.open
+    local real_getenv = os.getenv
+    local opened = {}
+
+    local function fake_read_open(path, mode)
+        opened[#opened + 1] = tostring(path) .. ":" .. tostring(mode)
+        if tostring(path) == LOGINUSERS and tostring(mode) == "rb" then
+            return {
+                read = function()
+                    return PROVEN
+                end,
+                close = function()
+                    return true
+                end,
+            }
+        end
+        return nil
+    end
+
+    local function main_stubs(options)
+        options = options or {}
+        return {
+            fs = fs_stub({ join = join_forward }),
+            json = json_stub(),
+            logger = quiet_logger(),
+            millennium = {
+                ready = function() end,
+                steam_path = function()
+                    return STEAM
+                end,
+            },
+            steam = {
+                request = function()
+                    return {}
+                end,
+                clear_cache = function()
+                    return 0
+                end,
+            },
+            emulators = {
+                read = function()
+                    return { source = "", entries = 0, earned = {}, sources = {} }
+                end,
+                paths = function()
+                    return {}
+                end,
+                stamp = function()
+                    return { mtime = 0, source = "", sources = {} }
+                end,
+                clear_cache = function()
+                    return 0
+                end,
+            },
+            utils = options.utils,
+        }
+    end
+
+    -- 8a. No utils module: io.open carries a non-ASCII path.
+    local saved = world(main_stubs())
+    io.open = fake_read_open
+    local loaded, main = pcall(require, "main")
+    report("loads: backend/main.lua without a utils module", loaded, main)
+    if loaded then
+        local context = main.get_context()
+        report(
+            "the io fallback reads loginusers.vdf on a non-ASCII path",
+            contains(context, '"steamid64":"76561198000000007"') and contains(context, '"steamid_known":true'),
+            context
+        )
+        report("the io fallback actually opened the UTF-8 path", #opened > 0, table.concat(opened, ","))
+    end
+    io.open = real_io_open
+    restore(saved)
+
+    -- 8b. utils exists but throws: io.open still serves the file.
+    opened = {}
+    saved = world(main_stubs({
+        utils = utils_stub({
+            read_file = function()
+                error("no utf8 reader")
+            end,
+        }),
+    }))
+    io.open = fake_read_open
+    local fallback_loaded, fallback_main = pcall(require, "main")
+    if fallback_loaded then
+        local context = fallback_main.get_context()
+        report(
+            "a throwing utils.read_file falls back to io.open",
+            contains(context, '"steamid64":"76561198000000007"') and #opened > 0,
+            context
+        )
+    else
+        report("loads: backend/main.lua with a throwing utils", false, fallback_main)
+    end
+    io.open = real_io_open
+    restore(saved)
+
+    -- 8c. emulators without utils: os.getenv + io.open carry the store.
+    local APPDATA = "C:/App"
+    local STORE = APPDATA .. "\\GSE Saves\\730\\achievements.json"
+    opened = {}
+    saved = world({
+        fs = fs_stub({
+            last_write_time = function(path)
+                if path == STORE then
+                    return 700
+                end
+                return nil
+            end,
+        }),
+        json = json_stub({
+            decode = function()
+                return { ACH = { earned = true, earned_time = 1 } }
+            end,
+        }),
+        logger = quiet_logger(),
+    })
+    os.getenv = function(name)
+        if name == "APPDATA" then
+            return APPDATA
+        end
+        return nil
+    end
+    io.open = function(path, mode)
+        opened[#opened + 1] = tostring(path)
+        if tostring(path) == STORE and tostring(mode) == "rb" then
+            return {
+                read = function()
+                    return "GSE"
+                end,
+                close = function()
+                    return true
+                end,
+            }
+        end
+        return nil
+    end
+    local emu_loaded, emulators = pcall(require, "emulators")
+    report("loads: backend/emulators.lua without a utils module", emu_loaded, emulators)
+    if emu_loaded then
+        local result = emulators.read(730)
+        report(
+            "emulators reads a store through os.getenv + io.open when utils is missing",
+            result.source == "gse" and result.entries == 1,
+            tostring(result.source) .. "/" .. tostring(result.entries)
+        )
+    end
+    io.open = real_io_open
+    os.getenv = real_getenv
+    restore(saved)
+
+    -- 8d. utils.getenv is preferred over os.getenv.
+    opened = {}
+    saved = world({
+        fs = fs_stub(),
+        json = json_stub(),
+        logger = quiet_logger(),
+        utils = utils_stub({ getenv = env_stub("C:/Utf8 App", "C:/Utf8 Pub") }),
+    })
+    os.getenv = function()
+        error("os.getenv must not be used when utils.getenv works")
+    end
+    local prefer_loaded, prefer_emulators = pcall(require, "emulators")
+    report("loads: backend/emulators.lua with utils.getenv", prefer_loaded, prefer_emulators)
+    if prefer_loaded then
+        local prefer_paths = prefer_emulators.paths(730)
+        report(
+            "utils.getenv builds every store path without os.getenv",
+            #prefer_paths == 5 and prefer_paths[1].path == "C:/Utf8 App\\GSE Saves\\730\\achievements.json",
+            tostring(#prefer_paths)
+        )
+    end
+    os.getenv = real_getenv
+    restore(saved)
+
+    -- 8e. main writes the overlay through utils.write_file.
+    local EXE = "C:/Games/Game/game.exe"
+    local DLL = "C:/Games/Game\\steam_api64.dll"
+    local SETTINGS = "C:/Games/Game\\steam_settings"
+    local OVERLAY = SETTINGS .. "\\configs.overlay.ini"
+    local writes = {}
+    local exists = { [EXE] = true, [DLL] = true, [SETTINGS] = true }
+    saved = world(main_stubs({
+        utils = utils_stub({
+            getenv = env_stub("C:/App", "C:/Pub"),
+            read_file = function()
+                return nil
+            end,
+            write_file = function(path, contents)
+                writes[#writes + 1] = { path = path, contents = contents }
+                exists[path] = true
+                return nil
+            end,
+        }),
+    }))
+    -- The overlay test needs the file table from above, not the default one.
+    package.loaded["fs"] = fs_stub({
+        join = join_forward,
+        exists = function(path)
+            return exists[path] == true
+        end,
+    })
+    local write_loaded, write_main = pcall(require, "main")
+    if write_loaded then
+        local answer = write_main.emulator_overlay({ exePath = EXE, enabled = true })
+        report(
+            "the overlay write goes through utils.write_file",
+            contains(answer, '"ok":true')
+                and #writes == 1
+                and writes[1].path == OVERLAY
+                and string.find(writes[1].contents, "enable_experimental_overlay=1", 1, true) ~= nil,
+            answer
+        )
+        report("the overlay answer reports the file was created", contains(answer, '"created":true'), answer)
+    else
+        report("loads: backend/main.lua for the overlay write", false, write_main)
+    end
+    restore(saved)
+
+    -- 8f. utils.write_file refuses: io.open is the fallback.
+    writes = {}
+    exists[OVERLAY] = nil
+    local io_writes = 0
+    saved = world(main_stubs({
+        utils = utils_stub({
+            getenv = env_stub("C:/App", "C:/Pub"),
+            write_file = function()
+                return false
+            end,
+        }),
+    }))
+    package.loaded["fs"] = fs_stub({
+        join = join_forward,
+        exists = function(path)
+            return exists[path] == true
+        end,
+    })
+    io.open = function(path, mode)
+        if tostring(mode) == "wb" then
+            io_writes = io_writes + 1
+            return {
+                write = function()
+                    return true
+                end,
+                close = function()
+                    return true
+                end,
+            }
+        end
+        return nil
+    end
+    local fallback_write_loaded, fallback_write_main = pcall(require, "main")
+    if fallback_write_loaded then
+        local answer = fallback_write_main.emulator_overlay({ exePath = EXE, enabled = false })
+        report(
+            "a refused utils.write_file falls back to io.open",
+            contains(answer, '"ok":true') and io_writes == 1,
+            answer
+        )
+    else
+        report("loads: backend/main.lua for the io write fallback", false, fallback_write_main)
+    end
+    io.open = real_io_open
+    restore(saved)
+
+    -- 8g. A write that reaches neither layer is an honest failure.
+    saved = world(main_stubs({
+        utils = utils_stub({
+            getenv = env_stub("C:/App", "C:/Pub"),
+            write_file = function()
+                return false
+            end,
+        }),
+    }))
+    package.loaded["fs"] = fs_stub({
+        join = join_forward,
+        exists = function(path)
+            return exists[path] == true
+        end,
+    })
+    io.open = function()
+        return nil
+    end
+    local failed_loaded, failed_main = pcall(require, "main")
+    if failed_loaded then
+        local answer = failed_main.emulator_overlay({ exePath = EXE, enabled = false })
+        report(
+            "a write that reaches neither layer is reported as a failure",
+            contains(answer, '"ok":false') and contains(answer, '"reason":"write-failed"'),
+            answer
+        )
+    else
+        report("loads: backend/main.lua for the failed write", false, failed_main)
+    end
+    io.open = real_io_open
+    restore(saved)
+end
+
+function M.make_support()
+    local support = {
+        clock = { now = 1700000000 },
+        real_os_time = os.time,
+    }
+    function support.use_clock(now)
+        if now ~= nil then
+            support.clock.now = now
+        end
+        os.time = function()
+            return support.clock.now
+        end
+    end
+    function support.restore_clock()
+        os.time = support.real_os_time
+    end
+    return support
+end
+
+---@param report fun(name: string, passed: boolean, detail: any)
+---@param support table|nil shared clock/http support from tests/lua/run.lua
+function M.run(report, support)
+    support = support or M.make_support()
+    local cases = {
+        { name = "steam negative cache", body = test_steam_negative_ttl },
+        { name = "steam cache eviction", body = test_steam_eviction },
+        { name = "steam cache generation", body = test_steam_generation },
+        { name = "emulator store choice", body = test_emulator_read },
+        { name = "emulator paths and stamp", body = test_emulator_paths_and_stamp },
+        { name = "account context", body = test_get_context },
+        { name = "emulator probe", body = test_emulator_probe },
+        { name = "utils/io fallback", body = test_io_fallback },
+    }
+
+    for _, case in ipairs(cases) do
+        local ok, problem = pcall(case.body, report, support)
+        support.restore_clock()
+        if not ok then
+            report(case.name .. " runs without an unexpected error", false, problem)
+        end
+    end
+end
+
+---Standalone mode: lua tests/lua/backend_test.lua
+if arg and arg[0] and string.match(arg[0], "backend_test") then
+    local failures = 0
+    local total = 0
+    local function report(name, passed, detail)
+        total = total + 1
+        if passed then
+            print("ok - " .. name)
+        else
+            failures = failures + 1
+            local suffix = ""
+            if detail ~= nil and tostring(detail) ~= "" then
+                suffix = " (" .. tostring(detail) .. ")"
+            end
+            print("not ok - " .. name .. suffix)
+        end
+    end
+    M.run(report)
+    print(string.format("-- %d checks, %d failed", total, failures))
+    os.exit(failures == 0 and 0 or 1)
+end
+
+return M

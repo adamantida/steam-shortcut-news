@@ -6,6 +6,16 @@ local logger = require("logger")
 
 local formats = require("emulator_formats")
 
+---Millennium's UTF-8-aware helpers (newer builds). Every call is guarded, so an
+---older Millennium without a `utils` module still runs on the CRT fallback.
+local utils = nil
+do
+    local called, module = pcall(require, "utils")
+    if called and type(module) == "table" then
+        utils = module
+    end
+end
+
 local M = {}
 
 ---How long one AppID answer is reused before the stores are read again.
@@ -91,9 +101,25 @@ local function normalize_appid(appid)
     return string.format("%d", number)
 end
 
+---Environment value for one variable. `utils.getenv` is UTF-8-aware and is
+---preferred; `os.getenv` (ANSI on Windows) keeps old builds working.
+---@param name string
+---@return string|nil
 local function environment_path(name)
-    local called, value = pcall(os.getenv, name)
-    if not called or type(value) ~= "string" then
+    local value = nil
+    if utils and type(utils.getenv) == "function" then
+        local called, result = pcall(utils.getenv, name)
+        if called and type(result) == "string" and result ~= "" then
+            value = result
+        end
+    end
+    if not value then
+        local called, result = pcall(os.getenv, name)
+        if called and type(result) == "string" and result ~= "" then
+            value = result
+        end
+    end
+    if type(value) ~= "string" then
         return nil
     end
     value = string.gsub(value, "[\\/]+$", "")
@@ -120,7 +146,22 @@ local function store_path(store, appid)
     return path
 end
 
+---Read a whole store file. `utils.read_file` is UTF-8-aware; CRT `io.open`
+---is the fallback for old builds and refused paths.
+---@param path string
+---@return string|nil
 local function read_file(path)
+    if type(path) ~= "string" or path == "" then
+        return nil
+    end
+
+    if utils and type(utils.read_file) == "function" then
+        local called, contents = pcall(utils.read_file, path)
+        if called and type(contents) == "string" then
+            return contents
+        end
+    end
+
     local called, handle = pcall(io.open, path, "rb")
     if not called or not handle then
         return nil
@@ -135,17 +176,25 @@ local function read_file(path)
     return contents
 end
 
+---File time of one store, or nil when the build cannot tell: no
+---`fs.last_write_time`, a thrown error, or a non-positive value. nil means
+---"unknown" and must never be reported as 0.
+---@param path string
+---@return number|nil
 local function last_write_time(path)
+    if type(path) ~= "string" or path == "" then
+        return nil
+    end
     if type(fs.last_write_time) ~= "function" then
-        return 0
+        return nil
     end
     local called, value = pcall(fs.last_write_time, path)
     if not called then
-        return 0
+        return nil
     end
     local number = tonumber(value)
-    if not number or number < 0 then
-        return 0
+    if not number or number <= 0 then
+        return nil
     end
     return number
 end
@@ -231,6 +280,25 @@ local function copy_result(result)
     }
 end
 
+---Newest known file wins; ties and unknown file times fall back to the fixed
+---store priority. An unknown time is never compared as a number, so a build
+---without `fs.last_write_time` keeps a deterministic answer instead of crashing.
+---@param left table
+---@param right table
+---@return boolean
+local function candidate_before(left, right)
+    local left_known = type(left.mtime) == "number"
+    local right_known = type(right.mtime) == "number"
+    if left_known and right_known then
+        if left.mtime ~= right.mtime then
+            return left.mtime > right.mtime
+        end
+    elseif left_known ~= right_known then
+        return left_known
+    end
+    return PRIORITY[left.key] < PRIORITY[right.key]
+end
+
 local function build(appid)
     local candidates = {}
     for _, store in ipairs(STORES) do
@@ -246,28 +314,13 @@ local function build(appid)
         return empty_result()
     end
 
-    -- Candidates are in priority order, so a strictly newer mtime replaces the
-    -- current winner and ties keep the higher-priority store.
+    -- Known file times sort first (newest wins); unknown times fall back to the
+    -- fixed store priority, so the winner stays deterministic.
+    table.sort(candidates, candidate_before)
+
     local best = candidates[1]
-    for index = 2, #candidates do
-        if candidates[index].mtime > best.mtime then
-            best = candidates[index]
-        end
-    end
-
-    local ordered = {}
-    for index, candidate in ipairs(candidates) do
-        ordered[index] = candidate
-    end
-    table.sort(ordered, function(left, right)
-        if left.mtime ~= right.mtime then
-            return left.mtime > right.mtime
-        end
-        return PRIORITY[left.key] < PRIORITY[right.key]
-    end)
-
     local sources = {}
-    for index, candidate in ipairs(ordered) do
+    for index, candidate in ipairs(candidates) do
         sources[index] = candidate.key
     end
 
@@ -280,8 +333,10 @@ local function build(appid)
 end
 
 ---Fixed store paths for one AppID, without reading or parsing any file.
+---`mtime` stays 0 for wire compatibility; `mtimeKnown` says whether the build
+---could actually read a file time, so the UI never presents unknown as 0.
 ---@param appid number|string
----@return table[] { key = string, path = string, exists = boolean, mtime = number }
+---@return table[] { key = string, path = string, exists = boolean, mtime = number, mtimeKnown = boolean }
 function M.paths(appid)
     local identifier = normalize_appid(appid)
     local result = {}
@@ -292,21 +347,26 @@ function M.paths(appid)
     for _, store in ipairs(STORES) do
         local path = store_path(store, identifier)
         if path then
-            local exists = false
+            local mtime = last_write_time(path)
+            local exists = mtime ~= nil
             if type(fs.exists) == "function" then
                 local called, value = pcall(fs.exists, path)
-                exists = called and value == true
+                if called and value == true then
+                    exists = true
+                end
             end
-            local mtime = last_write_time(path)
-            -- A directory with a write time exists even if fs.exists misses it.
-            if not exists and mtime > 0 then
-                exists = true
+            if not exists and type(fs.is_directory) == "function" then
+                local called, value = pcall(fs.is_directory, path)
+                if called and value == true then
+                    exists = true
+                end
             end
             result[#result + 1] = {
                 key = store.key,
                 path = path,
                 exists = exists,
-                mtime = mtime,
+                mtime = mtime or 0,
+                mtimeKnown = mtime ~= nil,
             }
         end
     end
@@ -330,7 +390,7 @@ function M.stamp(appid)
         local path = store_path(store, identifier)
         if path then
             local mtime = last_write_time(path)
-            if mtime > 0 then
+            if mtime then
                 candidates[#candidates + 1] = { key = store.key, mtime = mtime }
             end
         end

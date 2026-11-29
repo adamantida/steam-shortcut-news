@@ -53,6 +53,9 @@ local SECRET_NAMES = { "key", "access_token", "token" }
 
 ---Cache of responses: key -> { ok, status, body, error, expires, created }.
 local cache = {}
+---Incremented by clear_cache(). A request that started before a clear must not
+---write its (now stale) answer back into the fresh cache.
+local generation = 0
 
 local function now()
     return os.time()
@@ -172,6 +175,19 @@ local function store(key, entry)
     end
 end
 
+---Store one answer only when no cache_clear() happened while it was in flight.
+---@param started_generation number
+---@param key string
+---@param entry table
+---@return boolean stored
+local function store_if_current(started_generation, key, entry)
+    if started_generation ~= generation then
+        return false
+    end
+    store(key, entry)
+    return true
+end
+
 local function success_envelope(status, body)
     return { ok = true, status = status, body = body, cached = false }
 end
@@ -237,13 +253,15 @@ function M.request(url)
         cache[key] = nil
     end
 
+    -- A response started before cache_clear() must not refill the cache.
+    local started_generation = generation
     logger:info("[shortcut-news] fetch " .. redact(host .. path))
 
     local called, response, err = pcall(http.get, url, request_options())
     if not called then
         local message = redact(response)
         logger:error("[shortcut-news] request failed: " .. message)
-        store(key, {
+        store_if_current(started_generation, key, {
             ok = false,
             status = 0,
             error = "network",
@@ -258,7 +276,7 @@ function M.request(url)
         if response == nil then
             local message = redact(err or "no response")
             logger:error("[shortcut-news] request failed: " .. message)
-            store(key, {
+            store_if_current(started_generation, key, {
                 ok = false,
                 status = 0,
                 error = "network",
@@ -279,7 +297,7 @@ function M.request(url)
     end
 
     if status >= 200 and status < 300 then
-        store(key, {
+        store_if_current(started_generation, key, {
             ok = true,
             status = status,
             body = body,
@@ -300,7 +318,7 @@ function M.request(url)
 
     local ttl = negative_ttl(status)
     if ttl > 0 then
-        store(key, {
+        store_if_current(started_generation, key, {
             ok = false,
             status = status,
             error = reason,
@@ -325,6 +343,7 @@ end
 function M.clear_cache()
     local count = cache_size()
     cache = {}
+    generation = generation + 1
     logger:info(string.format("[shortcut-news] cache cleared (%d entries)", count))
     return count
 end

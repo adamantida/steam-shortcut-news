@@ -6,6 +6,16 @@ local json = require("json")
 local steam = require("steam")
 local emulators = require("emulators")
 
+---Millennium's UTF-8-aware helpers (newer builds). Every call is guarded, so an
+---older Millennium without a `utils` module still runs on the CRT fallback.
+local utils = nil
+do
+    local called, module = pcall(require, "utils")
+    if called and type(module) == "table" then
+        utils = module
+    end
+end
+
 local SECRET_NAMES = { "key", "access_token", "token" }
 
 ---Remove secret values from anything that reaches the plugin log.
@@ -264,22 +274,23 @@ local function path_join(dir, name)
     return dir .. "\\" .. name
 end
 
----Read at most `limit` bytes, nil when the file cannot be opened.
-local function read_prefix(path, limit)
-    local called, handle = pcall(io.open, path, "rb")
-    if not called or not handle then
-        return nil
-    end
-    local read_ok, contents = pcall(handle.read, handle, limit)
-    pcall(handle.close, handle)
-    if not read_ok or type(contents) ~= "string" then
-        return nil
-    end
-    return contents
-end
-
----Read a whole file, nil when it cannot be opened.
+---Read a whole file, nil when it cannot be read. The UTF-8-aware
+---`utils.read_file` is preferred; CRT `io.open` is the fallback for old builds
+---and for paths the `utils` layer refuses.
+---@param path string|nil
+---@return string|nil
 local function read_text(path)
+    if type(path) ~= "string" or path == "" then
+        return nil
+    end
+
+    if utils and type(utils.read_file) == "function" then
+        local called, contents = pcall(utils.read_file, path)
+        if called and type(contents) == "string" then
+            return contents
+        end
+    end
+
     local called, handle = pcall(io.open, path, "rb")
     if not called or not handle then
         return nil
@@ -382,8 +393,29 @@ local function ini_set(contents, section, key, value)
     return table.concat(lines, "\n")
 end
 
----Write a text file; returns true on success.
+---Write a text file; returns true only when the bytes reached the filesystem.
+---`utils.write_file` is UTF-8-aware; CRT `io.open` keeps old builds working.
+---@param path string
+---@param contents string
+---@return boolean
 local function write_text(path, contents)
+    if type(path) ~= "string" or path == "" or type(contents) ~= "string" then
+        return false
+    end
+
+    if utils and type(utils.write_file) == "function" then
+        local called, value = pcall(utils.write_file, path, contents)
+        if called then
+            if value == true then
+                return true
+            end
+            -- Some builds return nothing on success; confirm before claiming it.
+            if value == nil and path_exists(path) then
+                return true
+            end
+        end
+    end
+
     local opened, handle = pcall(io.open, path, "wb")
     if not opened or not handle then
         return false
@@ -391,6 +423,21 @@ local function write_text(path, contents)
     local wrote = pcall(handle.write, handle, contents)
     pcall(handle.close, handle)
     return wrote
+end
+
+---Parsed emulator progress for one AppID: only a store that produced real
+---achievement entries counts. A store file that merely exists proves nothing.
+---@param appid string
+---@return table { source = string, entries = number }
+local function read_emulator_progress(appid)
+    local called, result = pcall(emulators.read, appid)
+    if not called or type(result) ~= "table" then
+        return { source = "", entries = 0 }
+    end
+    return {
+        source = type(result.source) == "string" and result.source or "",
+        entries = tonumber(result.entries) or 0,
+    }
 end
 
 ---Explain how a shortcut's game talks to the local emulator and what is missing
@@ -475,32 +522,21 @@ function emulator_probe(payload)
 
     local shortcut_stores = emulators.paths(shortcut_appid)
     local real_stores = emulators.paths(steam_appid)
-    local shortcut_any = false
-    local real_any = false
-    local emulator = ""
-    -- The store that already holds data names the emulator the user runs.
-    for _, item in ipairs(shortcut_stores) do
-        if item.exists then
-            shortcut_any = true
-            if emulator == "" then
-                emulator = item.key
-            end
-        end
-    end
-    for _, item in ipairs(real_stores) do
-        if item.exists then
-            real_any = true
-            if emulator == "" then
-                emulator = item.key
-            end
-        end
-    end
 
-    -- Evidence that this folder belongs to an emulator setup: a store with data,
-    -- a steam_settings folder or a steam_appid.txt. Without it the offer stays
-    -- hidden: a legit Steam game can also report no progress (private profile).
-    local evidence = shortcut_any
-        or real_any
+    -- Only a store that already parsed real achievement entries may name the
+    -- emulator. A leftover OnlineFix/RUNE file with no data used to label the
+    -- setup while the progress itself came from another store.
+    local progress = read_emulator_progress(steam_appid)
+    if progress.entries == 0 and shortcut_appid ~= steam_appid then
+        progress = read_emulator_progress(shortcut_appid)
+    end
+    local emulator = progress.entries > 0 and progress.source or ""
+
+    -- Evidence that this folder belongs to an emulator setup: real progress, a
+    -- steam_settings folder or a steam_appid.txt. A store that merely exists is
+    -- not evidence. Without it the offer stays hidden: a legit Steam game can
+    -- also report no progress (private profile).
+    local evidence = progress.entries > 0
         or settings_exists
         or schema_exists
         or appid_state ~= "missing"
@@ -533,7 +569,7 @@ function emulator_probe(payload)
         overlayPath = overlay_path,
         overlayEnabled = overlay_enabled,
         evidence = evidence,
-        suggested = dll_exists and not schema_exists and (shortcut_any or real_any),
+        suggested = dll_exists and not schema_exists and evidence,
     })
 end
 
@@ -609,13 +645,7 @@ function emulator_write_schema(payload)
         return json.encode({ ok = false, reason = "encode-failed" })
     end
 
-    local opened, handle = pcall(io.open, schema_path, "wb")
-    if not opened or not handle then
-        return json.encode({ ok = false, reason = "open-failed", path = schema_path })
-    end
-    local wrote = pcall(handle.write, handle, encoded)
-    pcall(handle.close, handle)
-    if not wrote then
+    if not write_text(schema_path, encoded) then
         return json.encode({ ok = false, reason = "write-failed", path = schema_path })
     end
 
@@ -699,115 +729,113 @@ function cache_clear()
     return tonumber(cleared) or 0
 end
 
-local function read_file(path)
-    if type(path) ~= "string" then
-        return nil
+---VDF tokens: quoted strings, `{` and `}`. A UTF-8 BOM and `//` comment lines
+---are skipped so a stray brace inside a comment cannot bend the block tree.
+---@param contents string
+---@return table[] { kind = "string"|"open"|"close", value = string|nil }
+local function tokenize_vdf(contents)
+    local tokens = {}
+    local position = 1
+    local length = #contents
+    if string.sub(contents, 1, 3) == "\239\187\191" then
+        position = 4
     end
-    local handle = io.open(path, "rb")
-    if not handle then
-        return nil
+
+    while position <= length do
+        local char = string.sub(contents, position, position)
+        if char == "{" then
+            tokens[#tokens + 1] = { kind = "open" }
+            position = position + 1
+        elseif char == "}" then
+            tokens[#tokens + 1] = { kind = "close" }
+            position = position + 1
+        elseif char == '"' then
+            local closing = string.find(contents, '"', position + 1, true)
+            if not closing then
+                break
+            end
+            tokens[#tokens + 1] = { kind = "string", value = string.sub(contents, position + 1, closing - 1) }
+            position = closing + 1
+        elseif char == "/" and string.sub(contents, position + 1, position + 1) == "/" then
+            local newline = string.find(contents, "\n", position, true)
+            position = newline and (newline + 1) or (length + 1)
+        else
+            position = position + 1
+        end
     end
-    local contents = handle:read("*a")
-    handle:close()
-    return contents
+
+    return tokens
 end
 
----SteamID64 of the account Steam is currently logged in with.
+---SteamID64 of the account Steam is currently logged in with, or nil when no
+---account block proves that it is the current one.
+---A numeric account line alone is not proof: picking the last block (or a
+---userdata folder) would report another account on a multi-account machine and
+---fetch its achievements as if they were the user's.
+---@param steam_path string
+---@return string|nil
 local function most_recent_steamid(steam_path)
     if type(steam_path) ~= "string" or steam_path == "" then
         return nil
     end
 
-    local contents = read_text(fs.join(steam_path, "config", "loginusers.vdf"))
+    local joined = fs.join(steam_path, "config", "loginusers.vdf")
+    local contents = read_text(joined)
     if not contents then
         return nil
     end
 
-    local candidate = nil
-    for line in string.gmatch(contents, "[^\r\n]+") do
-        local steamid = string.match(line, '^%s*"(%d+)"%s*$')
-        if steamid then
-            candidate = steamid
-        elseif string.match(line, '^%s*"MostRecent"%s+"1"%s*$') then
-            return candidate
+    local tokens = tokenize_vdf(contents)
+    local stack = {}
+    local depth = 0
+    local pending = nil
+    for index = 1, #tokens do
+        local token = tokens[index]
+        if token.kind == "string" then
+            if #token.value >= 5 and string.match(token.value, "^%d+$") then
+                pending = token.value
+            end
+            local next_token = tokens[index + 1]
+            if token.value == "MostRecent"
+                and next_token
+                and next_token.kind == "string"
+                and next_token.value == "1"
+                and stack[depth]
+            then
+                return stack[depth]
+            end
+        elseif token.kind == "open" then
+            depth = depth + 1
+            stack[depth] = pending
+            pending = nil
+        else
+            stack[depth] = nil
+            depth = math.max(0, depth - 1)
         end
     end
 
-    return candidate
+    return nil
 end
 
----First numeric account folder under <steam>/userdata, used when loginusers.vdf
----cannot be read.
-local function first_userdir(steam_path)
-    if type(steam_path) ~= "string" or steam_path == "" then
-        return nil, nil
-    end
-
-    local userdata = fs.join(steam_path, "userdata")
-    local exists_ok, exists = pcall(fs.exists, userdata)
-    if not exists_ok or not exists then
-        return nil, userdata
-    end
-
-    local listed_ok, entries = pcall(fs.list, userdata)
-    if not listed_ok then
-        return nil, userdata
-    end
-
-    local fallback = nil
-    for _, entry in ipairs(entries or {}) do
-        local name = entry.name
-        if not name and type(entry.path) == "string" then
-            name = string.match(entry.path, "[^/\\]+$")
-        end
-        if entry.is_directory and string.match(name or "", "^%d+$") then
-            fallback = fallback or name
-        end
-    end
-
-    return fallback, userdata
-end
-
-local STEAM_ID_BASE = "76561197960265728"
-
----Exact decimal addition of two non-negative integer strings.
----SteamID64 is larger than the 53 bits a Lua number can hold, so plain
----arithmetic would silently round the account id onto the wrong account.
----@param base string
----@param value string
+---The conventional <steam>/userdata folder. Its listing order is unspecified,
+---so it is only reported as a path and never used to guess the account.
+---@param steam_path string
 ---@return string|nil
-local function add_decimal(base, value)
-    if type(base) ~= "string" or type(value) ~= "string" then
+local function userdata_folder(steam_path)
+    if type(steam_path) ~= "string" or steam_path == "" then
         return nil
     end
-    if not string.match(base, "^%d+$") or not string.match(value, "^%d+$") then
+    local joined = fs.join(steam_path, "userdata")
+    if type(joined) ~= "string" or joined == "" then
         return nil
     end
-
-    local left = #base
-    local right = #value
-    local carry = 0
-    local digits = {}
-
-    while left > 0 or right > 0 or carry > 0 do
-        local sum = carry
-        if left > 0 then
-            sum = sum + tonumber(string.sub(base, left, left))
-            left = left - 1
-        end
-        if right > 0 then
-            sum = sum + tonumber(string.sub(value, right, right))
-            right = right - 1
-        end
-        carry = math.floor(sum / 10)
-        table.insert(digits, 1, tostring(sum % 10))
-    end
-
-    return table.concat(digits)
+    return joined
 end
 
 ---Account and path information the frontend needs.
----Returns empty strings instead of failing when Steam is not detected yet.
+---An unknown account stays unknown: `steamid64` is "" and `steamid_known` is
+---false, so the UI never shows achievements or owned games fetched for a
+---different account. No secret is logged here.
 ---@return table
 local function build_context()
     local steam_path = nil
@@ -821,24 +849,24 @@ local function build_context()
 
     if not steam_path then
         logger:info("[shortcut-news] get_context: Steam path is not available")
-        return json.encode({
+        return {
             steamid64 = "",
+            steamid_known = false,
             steam_path = "",
             userdata_path = "",
-        })
+        }
     end
 
     local steamid = most_recent_steamid(steam_path)
-    local accountid, userdata = first_userdir(steam_path)
-
-    if type(steamid) ~= "string" and accountid then
-        steamid = add_decimal(STEAM_ID_BASE, accountid)
+    if not steamid then
+        logger:info("[shortcut-news] get_context: no account block has MostRecent \"1\"; steamid64 is unknown")
     end
 
     return {
         steamid64 = steamid or "",
+        steamid_known = steamid ~= nil,
         steam_path = steam_path,
-        userdata_path = userdata or "",
+        userdata_path = userdata_folder(steam_path) or "",
     }
 end
 
@@ -849,6 +877,7 @@ function get_context()
         logger:error("[shortcut-news] get_context failed: " .. redact(called and context or "no table"))
         return json.encode({
             steamid64 = "",
+            steamid_known = false,
             steam_path = "",
             userdata_path = "",
         })
