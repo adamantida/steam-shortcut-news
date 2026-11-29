@@ -87,6 +87,7 @@ export function ShortcutNewsPage(): JSX.Element {
     const [newsRefresh, setNewsRefresh] = useState(0);
 
     const [achievementView, setAchievementView] = useState<AchievementView | null>(null);
+    const [achievementGameId, setAchievementGameId] = useState<number | null>(null);
     const [achievementsLoading, setAchievementsLoading] = useState(false);
     const [achievementsRefresh, setAchievementsRefresh] = useState(0);
 
@@ -213,6 +214,7 @@ export function ShortcutNewsPage(): JSX.Element {
         const token = achievementsToken.current;
 
         setAchievementView(null);
+        setAchievementGameId(null);
         setAchievementsLoading(false);
 
         if (tab !== "achievements" || !currentMapping) {
@@ -221,6 +223,9 @@ export function ShortcutNewsPage(): JSX.Element {
             };
         }
 
+        // Claim the slot before the request starts: a render between this effect and
+        // the answer shows a spinner, never the previous game's list or a false error.
+        setAchievementGameId(currentMapping.steamAppId);
         setAchievementsLoading(true);
         void (async () => {
             try {
@@ -262,8 +267,6 @@ export function ShortcutNewsPage(): JSX.Element {
 
     const selectShortcut = useCallback((appid: number) => {
         setSelected(appid);
-        setAchievementView(null);
-        setAchievementsLoading(false);
         setActionNotice(null);
         setEditorOpen(false);
     }, []);
@@ -467,8 +470,11 @@ export function ShortcutNewsPage(): JSX.Element {
                         <div style={panelStyle}>Set a Steam match for this shortcut first, then achievements can load.</div>
                     ) : (
                         <AchievementsView
-                            view={achievementView}
-                            loading={achievementsLoading}
+                            view={achievementGameId === currentMapping.steamAppId ? achievementView : null}
+                            loading={
+                                achievementsLoading
+                                || achievementGameId !== currentMapping.steamAppId
+                            }
                             showHidden={config.showHiddenAchievements}
                             onRefresh={refreshAll}
                         />
