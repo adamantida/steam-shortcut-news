@@ -21,16 +21,15 @@ export type SchemaAchievementInput = {
     hidden: string;
 };
 
-/** 0.5.0: read-only check of how a shortcut's game talks to its emulator. */
-export const emulator_probe = callable<
-    [{ shortcutAppId: number; steamAppId: number; exePath: string }],
-    string
->("emulator_probe");
+/**
+ * 0.5.0: read-only check of how a shortcut's game talks to its emulator.
+ * The bridge spreads object values into positional Lua arguments, so the whole
+ * request travels as one JSON string under a single key.
+ */
+export const emulator_probe = callable<[{ payload: string }], string>("emulator_probe");
 
 /**
  * 0.5.0: create steam_settings/achievements.json next to the game, after consent.
  * The schema travels as a JSON string because the IPC bridge only accepts scalars.
  */
-export const emulator_write_schema = callable<[{ exePath: string; achievements: string }], string>(
-    "emulator_write_schema",
-);
+export const emulator_write_schema = callable<[{ payload: string }], string>("emulator_write_schema");

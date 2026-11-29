@@ -1,6 +1,6 @@
 import { DialogButton, Focusable, Spinner } from "@steambrew/client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { info } from "../core/debug";
+import { debugLog, info } from "../core/debug";
 import { formatDate } from "../core/format";
 import {
     getEmulatorFixDecision,
@@ -354,6 +354,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     });
 
     const achievementCount = view?.achievements.length ?? 0;
+    const progressSource = view?.progressSource ?? null;
 
     // A different shortcut starts with a clean offer.
     useEffect(() => {
@@ -362,6 +363,13 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setFixMessage("");
         fixProbedRef.current = "";
     }, [appid]);
+
+    // Progress that already works needs no offer.
+    useEffect(() => {
+        if (progressSource !== null) {
+            setFixProbe(null);
+        }
+    }, [progressSource]);
 
     // Offer the emulator schema fix once per game. Nothing is written before consent.
     useEffect(() => {
@@ -377,33 +385,25 @@ export function AchievementsSidePanel(): JSX.Element | null {
         }
         const exe = getShortcutExe(appid);
         if (!exe) {
-            info("emulator fix: no launch path for shortcut", appid);
+            debugLog("emulator fix: no launch path", appid);
             return undefined;
         }
         fixProbedRef.current = key;
         let cancelled = false;
         void probeEmulatorFix(appid, steamAppId, exe).then((result) => {
             if (cancelled || !result || !result.ok) {
+                debugLog("emulator fix probe failed", result ? result.reason : "no answer");
                 return;
             }
-            info(
-                "emulator fix probe",
-                JSON.stringify({
-                    appid,
-                    suggested: result.suggested,
-                    emulator: result.emulator,
-                    exe: Boolean(result.exePath),
-                    schema: result.schemaExists,
-                }),
-            );
-            if (result.suggested) {
+            // The offer is about the missing achievement schema; AppID and saves stay untouched.
+            if (!result.schemaExists && progressSource === null && Boolean(result.exePath)) {
                 setFixProbe(result);
             }
         });
         return (): void => {
             cancelled = true;
         };
-    }, [appid, steamAppId, achievementCount, config.readEmulatorStores]);
+    }, [appid, steamAppId, achievementCount, progressSource, config.readEmulatorStores]);
 
     if (appid === null || !isShortcut(appid) || !storedMapping) {
         return null;
@@ -474,7 +474,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     return (
         <Section strings={strings}>
             <>
-                {fixProbe ? (
+                {fixProbe && progressSource === null ? (
                     <div
                         style={{
                             border: "1px solid rgba(228,167,74,0.35)",

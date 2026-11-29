@@ -197,7 +197,9 @@ local function path_exists(path)
     end
     if type(fs.exists) == "function" then
         local called, value = pcall(fs.exists, path)
-        return called and value == true
+        if called and value == true then
+            return true
+        end
     end
     local called, handle = pcall(io.open, path, "rb")
     if called and handle then
@@ -290,20 +292,55 @@ local function read_text(path)
     return contents
 end
 
+---The bridge spreads object values into positional arguments, so requests that
+---need several fields arrive as one JSON string payload.
+---@param payload string|table|nil
+---@return table|nil
+local function decode_payload(payload)
+    if type(payload) ~= "string" then
+        return type(payload) == "table" and payload or nil
+    end
+    local decoded_ok, decoded = pcall(json.decode, payload)
+    if decoded_ok and type(decoded) == "table" then
+        return decoded
+    end
+    return nil
+end
+
 ---Explain how a shortcut's game talks to the local emulator and what is missing
 ---for achievements. Read-only: nothing is created or changed here.
----@param request { shortcutAppId: number, steamAppId: number, exePath: string }
+---@param payload string JSON { shortcutAppId, steamAppId, exePath }
 ---@return string JSON
-function emulator_probe(request)
+function emulator_probe(payload)
+    local request = decode_payload(payload)
     if type(request) ~= "table" then
-        return json.encode({ ok = false, reason = "invalid-request" })
+        return json.encode({
+            ok = false,
+            reason = "invalid-request",
+            detail = "payload=" .. type(payload) .. ":" .. tostring(payload),
+        })
     end
 
     local shortcut_appid = request_appid({ appid = request.shortcutAppId })
     local steam_appid = request_appid({ appid = request.steamAppId })
     local exe_path = request_path(request.exePath)
     if not shortcut_appid or not steam_appid or not exe_path then
-        return json.encode({ ok = false, reason = "invalid-request" })
+        return json.encode({
+            ok = false,
+            reason = "invalid-request",
+            detail = "shortcut="
+                .. type(request.shortcutAppId)
+                .. ":"
+                .. tostring(request.shortcutAppId)
+                .. "; steam="
+                .. type(request.steamAppId)
+                .. ":"
+                .. tostring(request.steamAppId)
+                .. "; exe="
+                .. type(request.exePath)
+                .. ":"
+                .. tostring(request.exePath),
+        })
     end
     if shortcut_appid == steam_appid then
         return json.encode({ ok = false, reason = "same-appid" })
@@ -392,9 +429,10 @@ end
 ---Write the Steam achievement schema next to the game so the emulator can answer
 ---GetAchievement. Creates only steam_settings/achievements.json and never
 ---overwrites an existing schema.
----@param request { exePath: string, achievements: table[] }
+---@param payload string JSON { exePath: string, achievements: table[] }
 ---@return string JSON
-function emulator_write_schema(request)
+function emulator_write_schema(payload)
+    local request = decode_payload(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end

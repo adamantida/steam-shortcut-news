@@ -1,4 +1,5 @@
 import { emulator_probe, emulator_write_schema } from "./backend";
+import { debugLog } from "./debug";
 import { schemaFromAchievements, type SchemaAchievement } from "./emulator-schema";
 import type { Achievement } from "./steam";
 
@@ -29,6 +30,8 @@ export type EmulatorProbe = {
     shortcutStores?: EmulatorStorePath[];
     realStores?: EmulatorStorePath[];
     suggested?: boolean;
+    /** Extra diagnostics from the backend when the probe refused the request. */
+    detail?: string;
 };
 
 export type SchemaWriteResult = {
@@ -87,6 +90,7 @@ function normalizeProbe(value: unknown): EmulatorProbe | null {
         shortcutStores: normalizeStores(raw.shortcutStores),
         realStores: normalizeStores(raw.realStores),
         suggested: asBool(raw.suggested),
+        detail: asString(raw.detail),
     };
 }
 
@@ -100,10 +104,13 @@ export async function probeEmulatorFix(
         return null;
     }
     try {
-        const raw = await Promise.resolve(emulator_probe({ shortcutAppId, steamAppId, exePath }));
+        const raw = await Promise.resolve(
+            emulator_probe({ payload: JSON.stringify({ shortcutAppId, steamAppId, exePath }) }),
+        );
         const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
         return normalizeProbe(parsed);
-    } catch {
+    } catch (error) {
+        debugLog("emulator probe threw", String(error));
         return null;
     }
 }
@@ -120,7 +127,7 @@ export async function writeEmulatorSchema(
 
     try {
         const raw = await Promise.resolve(
-            emulator_write_schema({ exePath, achievements: JSON.stringify(schema) }),
+            emulator_write_schema({ payload: JSON.stringify({ exePath, achievements: schema }) }),
         );
         const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
         if (!parsed || typeof parsed !== "object") {

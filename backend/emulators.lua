@@ -297,11 +297,16 @@ function M.paths(appid)
                 local called, value = pcall(fs.exists, path)
                 exists = called and value == true
             end
+            local mtime = last_write_time(path)
+            -- A directory with a write time exists even if fs.exists misses it.
+            if not exists and mtime > 0 then
+                exists = true
+            end
             result[#result + 1] = {
                 key = store.key,
                 path = path,
                 exists = exists,
-                mtime = last_write_time(path),
+                mtime = mtime,
             }
         end
     end
