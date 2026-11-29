@@ -119,6 +119,15 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - While the loader is missing the panel hides Enable/Test and keeps Remove for an installed-but-unloadable overlay; the docs explain why the regular build cannot load an external DLL.
 - The panel and docs state that the in-process renderer is D3D11-only, so DX12/Vulkan games keep the Steam-client toast.
 
+### 0.7.3: DX12 safety and emulator migration
+
+- The overlay probes `d3d12.dll`/`D3D12Core.dll` for up to 15 s before touching D3D. A DX12 game gets no D3D11 device and no Present hook, which removes the DD2 stack overflow where REFramework hooked the same Present vtable. The Present hook also has a thread-local re-entrancy guard and deactivates when the swapchain is not D3D11.
+- `overlay_status` reports `renderer`, `saves` and `achievements`; the panel explains that a DX12 game stays on the Steam-client toast instead of offering a hook that cannot draw.
+- **Copy saves** moves a RUNE/CODEX/GSE `remote` tree into `%APPDATA%\Goldberg SteamEmu Saves\<appid>\remote`, with a backup of every overwritten file and no change to the source.
+- **Migrate achievements** merges the old RUNE/CODEX/GSE unlocks into Goldberg's `achievements.json`. DD2's achievement API names are numeric (`"1"`, `"2"`, ...), so the RUNE INI keys map directly.
+- The overlay watcher reads both `GSE Saves` and `Goldberg SteamEmu Saves` and picks the newest `achievements.json`, so gbe_fork and the original Goldberg both work.
+- The docs record why gbe_fork is not used for the overlay: no `load_dlls` in its regular build and saves in `%APPDATA%\GSE Saves`.
+
 ## Next
 
 ### Store media

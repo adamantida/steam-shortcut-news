@@ -18,7 +18,17 @@ import type { Achievement, Mapping } from "../core/steam";
 import { useUnlockWatcher } from "../core/unlock-watch";
 import type { AchievementPanelStrings, UiStrings } from "../core/strings";
 import { useAchievementPanelStrings, useClientLanguage, useUiStrings } from "../core/use-language";
-import { installOverlay, overlayNeedsExperimental, overlayStatus, removeOverlay, testOverlay, type OverlayStatus } from "../core/overlay";
+import {
+    installOverlay,
+    migrateOverlayAchievements,
+    migrateOverlaySaves,
+    overlayIsDx12,
+    overlayNeedsExperimental,
+    overlayStatus,
+    removeOverlay,
+    testOverlay,
+    type OverlayStatus,
+} from "../core/overlay";
 import { useConfig, useMapping } from "../core/use-store";
 
 /** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
@@ -266,6 +276,14 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [overlayBusy, setOverlayBusy] = useState(false);
     const [overlayMessage, setOverlayMessage] = useState("");
     const [overlayMessageError, setOverlayMessageError] = useState(false);
+    const [savesDismissed, setSavesDismissed] = useState(false);
+    const [savesBusy, setSavesBusy] = useState(false);
+    const [savesMessage, setSavesMessage] = useState("");
+    const [savesMessageError, setSavesMessageError] = useState(false);
+    const [achievementsDismissed, setAchievementsDismissed] = useState(false);
+    const [achievementsBusy, setAchievementsBusy] = useState(false);
+    const [achievementsMessage, setAchievementsMessage] = useState("");
+    const [achievementsMessageError, setAchievementsMessageError] = useState(false);
     const [fixDismissed, setFixDismissed] = useState(false);
     const fixStageRef = useRef(fixStage);
     fixStageRef.current = fixStage;
@@ -347,6 +365,18 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
     const overlayExe = appid !== null ? getShortcutExe(appid) : "";
     const needsExperimental = overlayNeedsExperimental(overlayState);
+    const dx12 = overlayIsDx12(overlayState);
+    const saves = overlayState?.saves;
+    const sourceStore = saves?.sources.find((store) => store.files > 0) ?? null;
+    const showSaveOffer =
+        !dx12 && sourceStore !== null && !savesDismissed && (saves?.target?.files ?? 0) < sourceStore.files;
+    const achievementStore = overlayState?.achievements;
+    const showAchievementOffer =
+        !dx12 &&
+        achievementStore !== undefined &&
+        achievementStore.entries > 0 &&
+        ["rune", "codex", "gse"].includes(achievementStore.source) &&
+        !achievementsDismissed;
 
     const installInGame = async (): Promise<void> => {
         if (!overlayExe || appid === null || steamAppId === null) {
@@ -367,7 +397,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
             // copying it here would show the same sentence twice.
             setOverlayMessageError(false);
             setOverlayMessage(result.gseExperimental ? ui.overlayInstalled : "");
-            setOverlayState(await overlayStatus(overlayExe));
+            setOverlayState(await overlayStatus(overlayExe, steamAppId));
         } else {
             setOverlayMessageError(true);
             setOverlayMessage(ui.overlayFailed);
@@ -383,7 +413,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setOverlayBusy(false);
         setOverlayMessageError(!removed);
         setOverlayMessage(removed ? "" : ui.overlayFailed);
-        setOverlayState(await overlayStatus(overlayExe));
+        setOverlayState(await overlayStatus(overlayExe, steamAppId));
     };
 
     const testInGame = async (): Promise<void> => {
@@ -399,6 +429,40 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setOverlayMessage("");
         setOverlayMessageError(false);
         setProbeTick((value) => value + 1);
+    };
+
+    const copySaves = async (): Promise<void> => {
+        if (!overlayExe || steamAppId === null || !sourceStore) {
+            return;
+        }
+        setSavesBusy(true);
+        const result = await migrateOverlaySaves(overlayExe, steamAppId, sourceStore.key);
+        setSavesBusy(false);
+        if (result.ok) {
+            setSavesMessageError(false);
+            setSavesMessage(ui.overlaySavesCopied(result.copied ?? 0));
+            setOverlayState(await overlayStatus(overlayExe, steamAppId));
+        } else {
+            setSavesMessageError(true);
+            setSavesMessage(ui.overlaySavesFailed);
+        }
+    };
+
+    const migrateAchievements = async (): Promise<void> => {
+        if (!overlayExe || steamAppId === null || !achievementStore) {
+            return;
+        }
+        setAchievementsBusy(true);
+        const result = await migrateOverlayAchievements(overlayExe, steamAppId, achievementStore.source);
+        setAchievementsBusy(false);
+        if (result.ok) {
+            setAchievementsMessageError(false);
+            setAchievementsMessage(ui.overlayAchievementsCopied(result.migrated ?? 0));
+            setOverlayState(await overlayStatus(overlayExe, steamAppId));
+        } else {
+            setAchievementsMessageError(true);
+            setAchievementsMessage(ui.overlayAchievementsFailed);
+        }
     };
 
     const confirmFix = async (): Promise<void> => {
@@ -440,6 +504,12 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setFixMessage("");
         setOverlayMessage("");
         setOverlayMessageError(false);
+        setSavesDismissed(false);
+        setSavesMessage("");
+        setSavesMessageError(false);
+        setAchievementsDismissed(false);
+        setAchievementsMessage("");
+        setAchievementsMessageError(false);
         setFixDismissed(false);
         fixProbedRef.current = "";
     }, [appid]);
@@ -451,7 +521,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
             return (): void => undefined;
         }
         let cancelled = false;
-        void overlayStatus(overlayExe).then((state) => {
+        void overlayStatus(overlayExe, steamAppId).then((state) => {
             if (!cancelled) {
                 setOverlayState(state);
             }
@@ -459,7 +529,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         return (): void => {
             cancelled = true;
         };
-    }, [overlayExe, probeTick]);
+    }, [overlayExe, steamAppId, probeTick]);
 
     // The settings panel can clear the decisions; re-probe immediately when that happens.
     useEffect(() => {
@@ -717,7 +787,23 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
                 {overlayExe ? (
                     <div style={{ marginBottom: 8, color: "#8f98a0", fontSize: 11, lineHeight: "16px" }}>
-                        {needsExperimental ? (
+                        {dx12 ? (
+                            <>
+                                <div style={{ color: "#e4a74a" }}>
+                                    {overlayState?.installed ? ui.overlayDx12Installed : ui.overlayDx12Body}
+                                </div>
+                                {overlayState?.installed ? (
+                                    <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
+                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
+                                    </Focusable>
+                                ) : null}
+                                {overlayMessage ? (
+                                    <div style={{ color: overlayMessageError ? "#d94126" : "#a4d007", marginTop: 4 }}>
+                                        {overlayMessage}
+                                    </div>
+                                ) : null}
+                            </>
+                        ) : needsExperimental ? (
                             <>
                                 <div style={{ color: "#e4a74a" }}>
                                     {overlayState?.installed ? ui.overlayInstalledBlocked : ui.overlayRegularGse}
@@ -779,9 +865,95 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                         {overlayMessage}
                                     </div>
                                 ) : null}
+                                {showSaveOffer && sourceStore ? (
+                                    <div
+                                        style={{
+                                            border: "1px solid rgba(228,167,74,0.35)",
+                                            background: "rgba(228,167,74,0.08)",
+                                            borderRadius: 2,
+                                            padding: 8,
+                                            marginTop: 8,
+                                        }}
+                                    >
+                                        <div style={{ color: "#e4a74a", fontSize: 11, lineHeight: "15px" }}>
+                                            {ui.overlaySavesFound(ui.sourceLabel(sourceStore.key), sourceStore.files)}
+                                        </div>
+                                        <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 6 }}>
+                                            {savesBusy ? (
+                                                <Spinner style={{ width: 14, height: 14 }} />
+                                            ) : (
+                                                <>
+                                                    <Focusable onActivate={() => void copySaves()} onClick={() => void copySaves()}>
+                                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlaySavesCopy}</span>
+                                                    </Focusable>
+                                                    <Focusable onActivate={() => setSavesDismissed(true)} onClick={() => setSavesDismissed(true)}>
+                                                        <span style={{ color: "#8f98a0", fontSize: 12 }}>{ui.overlaySavesDismiss}</span>
+                                                    </Focusable>
+                                                </>
+                                            )}
+                                        </div>
+                                        {savesMessage ? (
+                                            <div style={{ color: savesMessageError ? "#d94126" : "#a4d007", marginTop: 4 }}>
+                                                {savesMessage}
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                ) : null}
+                                {showAchievementOffer && achievementStore ? (
+                                    <div
+                                        style={{
+                                            border: "1px solid rgba(228,167,74,0.35)",
+                                            background: "rgba(228,167,74,0.08)",
+                                            borderRadius: 2,
+                                            padding: 8,
+                                            marginTop: 8,
+                                        }}
+                                    >
+                                        <div style={{ color: "#e4a74a", fontSize: 11, lineHeight: "15px" }}>
+                                            {ui.overlayAchievementsFound(
+                                                ui.sourceLabel(achievementStore.source),
+                                                achievementStore.entries,
+                                            )}
+                                        </div>
+                                        <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 6 }}>
+                                            {achievementsBusy ? (
+                                                <Spinner style={{ width: 14, height: 14 }} />
+                                            ) : (
+                                                <>
+                                                    <Focusable
+                                                        onActivate={() => void migrateAchievements()}
+                                                        onClick={() => void migrateAchievements()}
+                                                    >
+                                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>
+                                                            {ui.overlayAchievementsCopy}
+                                                        </span>
+                                                    </Focusable>
+                                                    <Focusable
+                                                        onActivate={() => setAchievementsDismissed(true)}
+                                                        onClick={() => setAchievementsDismissed(true)}
+                                                    >
+                                                        <span style={{ color: "#8f98a0", fontSize: 12 }}>
+                                                            {ui.overlaySavesDismiss}
+                                                        </span>
+                                                    </Focusable>
+                                                </>
+                                            )}
+                                        </div>
+                                        {achievementsMessage ? (
+                                            <div
+                                                style={{
+                                                    color: achievementsMessageError ? "#d94126" : "#a4d007",
+                                                    marginTop: 4,
+                                                }}
+                                            >
+                                                {achievementsMessage}
+                                            </div>
+                                        ) : null}
+                                    </div>
+                                ) : null}
                             </>
                         )}
-                        <div style={{ color: "#6f7880", marginTop: 6 }}>{ui.overlayRendererLimit}</div>
+                        {!dx12 ? <div style={{ color: "#6f7880", marginTop: 6 }}>{ui.overlayRendererLimit}</div> : null}
                     </div>
                 ) : null}
 

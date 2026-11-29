@@ -64,6 +64,16 @@ local STORES = {
 
 local PRIORITY = { gse = 0, goldberg = 1, onlinefix = 2, rune = 3, codex = 4 }
 
+---Save roots (the `remote` folder) for each emulator family. The overlay only
+---needs the Goldberg target, but the panel offers the old RUNE/CODEX/GSE saves
+---before the game starts and cannot see them anymore.
+local SAVE_STORES = {
+    { key = "gse", env = "APPDATA", segments = { "GSE Saves", "%d", "remote" } },
+    { key = "goldberg", env = "APPDATA", segments = { "Goldberg SteamEmu Saves", "%d", "remote" } },
+    { key = "rune", env = "PUBLIC", segments = { "Documents", "Steam", "RUNE", "%d", "remote" } },
+    { key = "codex", env = "PUBLIC", segments = { "Documents", "Steam", "CODEX", "%d", "remote" } },
+}
+
 local cache = {}
 
 local function debug_log(message)
@@ -440,6 +450,298 @@ function M.read(appid)
 
     cache[identifier] = { value = value, expires = current + CACHE_TTL }
     return copy_result(value)
+end
+
+local function join_path(dir, name)
+    local last = string.sub(dir, -1)
+    if last == "\\" or last == "/" then
+        return dir .. name
+    end
+    return dir .. "\\" .. name
+end
+
+local function dirname(path)
+    return string.match(path, "^(.*)[\\/][^\\/]*$")
+end
+
+---Every file below `root`, as absolute paths. Missing `fs.list_recursive` (old
+---Millennium) simply yields no files instead of failing the whole panel.
+local function list_files(root)
+    local files = {}
+    if type(fs.list_recursive) ~= "function" then
+        return files
+    end
+    local called, entries = pcall(fs.list_recursive, root)
+    if not called or type(entries) ~= "table" then
+        return files
+    end
+    for _, entry in ipairs(entries) do
+        if type(entry) == "table" and entry.is_file == true and type(entry.path) == "string" then
+            files[#files + 1] = entry.path
+        end
+    end
+    return files
+end
+
+local function copy_binary(source, destination)
+    local input = io.open(source, "rb")
+    if not input then
+        return false
+    end
+    local data = input:read("*a")
+    input:close()
+    if type(data) ~= "string" then
+        return false
+    end
+    local output = io.open(destination, "wb")
+    if not output then
+        return false
+    end
+    local written = output:write(data)
+    output:close()
+    return written ~= nil
+end
+
+local function file_size(path)
+    local handle = io.open(path, "rb")
+    if not handle then
+        return 0
+    end
+    local length = handle:seek("end") or 0
+    handle:close()
+    return length
+end
+
+---Fixed save roots for one AppID. `files`/`bytes` are read-only hints for the UI.
+---@param appid number|string
+---@return table[] { key = string, path = string, exists = boolean, files = number, bytes = number }
+function M.save_dirs(appid)
+    local identifier = normalize_appid(appid)
+    local result = {}
+    if not identifier then
+        return result
+    end
+
+    for _, store in ipairs(SAVE_STORES) do
+        local path = store_path(store, identifier)
+        if path then
+            local files = list_files(path)
+            local bytes = 0
+            for _, file in ipairs(files) do
+                bytes = bytes + file_size(file)
+            end
+            local exists = #files > 0
+            if not exists and type(fs.is_directory) == "function" then
+                local called, value = pcall(fs.is_directory, path)
+                exists = called and value == true
+            end
+            if not exists and type(fs.exists) == "function" then
+                local called, value = pcall(fs.exists, path)
+                exists = called and value == true
+            end
+            result[#result + 1] = {
+                key = store.key,
+                path = path,
+                exists = exists,
+                files = #files,
+                bytes = bytes,
+            }
+        end
+    end
+
+    return result
+end
+
+---Copy every save file from one emulator store into another (default Goldberg).
+---Existing target files are backed up next to themselves; the source is never
+---deleted. Never throws.
+---@param appid number|string
+---@param from string one of gse/goldberg/rune/codex
+---@param target string|nil default "goldberg"
+---@return table { ok = boolean, reason = string|nil, from = string, target = string, copied = number, backups = number, targetPath = string }
+function M.migrate_saves(appid, from, target)
+    local identifier = normalize_appid(appid)
+    if not identifier then
+        return { ok = false, reason = "invalid-appid" }
+    end
+
+    local source_store = nil
+    local target_store = nil
+    local wanted_target = target or "goldberg"
+    for _, store in ipairs(SAVE_STORES) do
+        if store.key == from then
+            source_store = store
+        end
+        if store.key == wanted_target then
+            target_store = store
+        end
+    end
+    if not source_store or not target_store then
+        return { ok = false, reason = "unknown-store" }
+    end
+    if source_store.key == target_store.key then
+        return { ok = false, reason = "same-store" }
+    end
+
+    local source_path = store_path(source_store, identifier)
+    local target_path = store_path(target_store, identifier)
+    if not source_path or not target_path then
+        return { ok = false, reason = "no-path" }
+    end
+
+    local files = list_files(source_path)
+    if #files == 0 then
+        return { ok = false, reason = "no-files", from = source_store.key, target = target_store.key }
+    end
+
+    if type(fs.create_directories) == "function" then
+        pcall(fs.create_directories, target_path)
+    end
+
+    local copied = 0
+    local backups = 0
+    for _, source_file in ipairs(files) do
+        local relative = string.gsub(string.sub(source_file, #source_path + 1), "^[\\/]+", "")
+        if relative ~= "" then
+            local destination = join_path(target_path, relative)
+            local parent = dirname(destination)
+            if parent and type(fs.create_directories) == "function" then
+                pcall(fs.create_directories, parent)
+            end
+            if last_write_time(destination) ~= nil then
+                if copy_binary(destination, destination .. ".bak-" .. tostring(os.time())) then
+                    backups = backups + 1
+                end
+            end
+            if copy_binary(source_file, destination) then
+                copied = copied + 1
+            end
+        end
+    end
+
+    return {
+        ok = copied > 0,
+        reason = copied > 0 and nil or "copy-failed",
+        from = source_store.key,
+        target = target_store.key,
+        copied = copied,
+        backups = backups,
+        targetPath = target_path,
+    }
+end
+
+---Merge the unlocked entries of one emulator store into another (default
+---Goldberg). Existing target entries are kept and backed up; the source file is
+---never changed. DD2 uses numeric API names ("1", "2", ...), so the RUNE INI
+---keys map straight onto Goldberg's achievements.json keys.
+---@param appid number|string
+---@param from string one of gse/goldberg/onlinefix/rune/codex
+---@param target string|nil default "goldberg"
+---@return table { ok = boolean, reason = string|nil, from = string, target = string, migrated = number, targetPath = string, backup = string|nil }
+function M.migrate_achievements(appid, from, target)
+    local identifier = normalize_appid(appid)
+    if not identifier then
+        return { ok = false, reason = "invalid-appid" }
+    end
+
+    local source_store = nil
+    local target_store = nil
+    local wanted_target = target or "goldberg"
+    for _, store in ipairs(STORES) do
+        if store.key == from then
+            source_store = store
+        end
+        if store.key == wanted_target then
+            target_store = store
+        end
+    end
+    if not source_store or not target_store then
+        return { ok = false, reason = "unknown-store" }
+    end
+    if source_store.key == target_store.key then
+        return { ok = false, reason = "same-store" }
+    end
+
+    local source = read_store(source_store, identifier)
+    if not source or source.entries == 0 then
+        return { ok = false, reason = "no-achievements", from = source_store.key, target = target_store.key }
+    end
+
+    local target_path = store_path(target_store, identifier)
+    if not target_path then
+        return { ok = false, reason = "no-path" }
+    end
+
+    local merged = {}
+    local existing = read_file(target_path)
+    if existing and existing ~= "" then
+        local decoded = decode_json(existing)
+        if type(decoded) == "table" then
+            for name, entry in pairs(decoded) do
+                if type(name) == "string" and type(entry) == "table" then
+                    merged[name] = {
+                        earned = entry.earned == true,
+                        earned_time = tonumber(entry.earned_time or entry.time) or 0,
+                    }
+                end
+            end
+        end
+    end
+
+    local migrated = 0
+    for name, entry in pairs(source.earned) do
+        if entry.earned == true then
+            local current = merged[name]
+            if not current or current.earned ~= true then
+                migrated = migrated + 1
+            end
+            merged[name] = { earned = true, earned_time = tonumber(entry.time) or 0 }
+        end
+    end
+
+    if migrated == 0 then
+        return {
+            ok = true,
+            from = source_store.key,
+            target = target_store.key,
+            migrated = 0,
+            targetPath = target_path,
+        }
+    end
+
+    local backup = nil
+    if existing and existing ~= "" then
+        backup = target_path .. ".bak-" .. tostring(os.time())
+        copy_binary(target_path, backup)
+    end
+
+    local parent = dirname(target_path)
+    if parent and type(fs.create_directories) == "function" then
+        pcall(fs.create_directories, parent)
+    end
+
+    local encoded_ok, encoded = pcall(json.encode, merged)
+    if not encoded_ok or type(encoded) ~= "string" then
+        return { ok = false, reason = "encode-failed" }
+    end
+    local output = io.open(target_path, "wb")
+    if not output then
+        return { ok = false, reason = "write-failed", path = target_path }
+    end
+    local wrote = output:write(encoded)
+    output:close()
+    if wrote == nil then
+        return { ok = false, reason = "write-failed", path = target_path }
+    end
+
+    return {
+        ok = true,
+        from = source_store.key,
+        target = target_store.key,
+        migrated = migrated,
+        targetPath = target_path,
+        backup = backup,
+    }
 end
 
 ---Drop every cached AppID answer. Returns the number of entries removed.

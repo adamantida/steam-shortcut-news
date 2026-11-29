@@ -141,7 +141,7 @@ Without LuaJIT installed, `pnpm test:lua` fails with "command not found"; the No
 
 ## In-game overlay
 
-The overlay is a Rust cdylib in [overlay/](overlay/). It is loaded by the experimental GSE build through `steam_settings\load_dlls` and hooks `IDXGISwapChain::Present`; no DLL injection, no proxy `steam_api64.dll`.
+The overlay is a Rust cdylib in [overlay/](overlay/). It is loaded by the experimental GSE build through `steam_settings\load_dlls`. Before touching D3D it probes `d3d12.dll`/`D3D12Core.dll` for up to 15 seconds; a DX12 game never gets a D3D11 device or a Present hook. On D3D11 it patches `IDXGISwapChain::Present`; the hook has a thread-local re-entrancy guard and a `deactivate()` path that restores the slot and turns the hook into a pass-through when the swapchain is not D3D11. No DLL injection, no proxy `steam_api64.dll`.
 
     cd overlay
     cargo test
@@ -160,6 +160,24 @@ The overlay is a separate DLL loaded by the emulator from `steam_settings\\load_
 5. The experimental build also blocks non-LAN connections. If the game needs them, follow its `experimental/Readme.txt` and create `disable_lan_only.txt` beside the DLL (or set the equivalent option in the fork's `configs.main.ini`).
 
 The in-process renderer is D3D11-only. DX12 and Vulkan games (for example Dragon's Dogma 2) keep the Steam-client toast; the overlay log will show that the D3D11 device could not be obtained.
+
+### DX12 games stay client-only
+
+DD2 loads `D3D12\D3D12Core.dll` and `amd_fidelityfx_*_dx12.dll` and renders through DX12, while its exe still imports `d3d11.dll`. Detecting the renderer from imports is therefore wrong, and a D3D11 device plus a Present hook inside a DX12 process crashed DD2: REFramework (`dinput8.dll`) hooks the same Present vtable, the first Present after the hook was a stack overflow (`c00000fd`, RSP at the bottom of the stack) and WER recorded `c0000005` in `ntdll`. The overlay now waits up to 15 s for `d3d12.dll` and, when it appears, logs `dx12 detected, overlay disabled` and never installs. The `present_hook` re-entrancy guard and the `on_present` deactivate path cover a late DX12 load. A D3D11 game logs `present hook installed` and keeps working.
+
+### Switching emulators: saves and achievements
+
+Replacing a RUNE/CODEX `steam_api64.dll` with the experimental Goldberg one moves the game to a different save and achievement store:
+
+| Emulator | Saves and achievements |
+|---|---|
+| RUNE / CODEX | `%PUBLIC%\Documents\Steam\<RUNE or CODEX>\<appid>\remote\...` and `achievements.ini` |
+| GSE / gbe_fork | `%APPDATA%\GSE Saves\<appid>\remote\...` and `achievements.json` |
+| Official Goldberg | `%APPDATA%\Goldberg SteamEmu Saves\<appid>\remote\...` and `achievements.json` |
+
+The panel's `overlay_status` returns both `saves` and `achievements` summaries. **Copy saves** copies the `remote` tree into the Goldberg store, and **Migrate achievements** merges the unlocked entries into `Goldberg SteamEmu Saves\<appid>\achievements.json`; both back up an existing target file first and never change the source. DD2 uses numeric achievement API names (`"1"`, `"2"`, ...), so the RUNE INI section keys map directly onto Goldberg's JSON keys — no schema order guess is needed.
+
+`gbe_fork` (Detanup01) is a maintained fork and its release is newer, but it does not implement `load_dlls` in its regular build (its `dll/` sources, example configs and changelog have no such option) and it keeps saves in `%APPDATA%\GSE Saves`. Switching to it would move saves again and stop the overlay from loading, so the overlay path stays on the official experimental build.
 
 ### Launching the game for an overlay test
 

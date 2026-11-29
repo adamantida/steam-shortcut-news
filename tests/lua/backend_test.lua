@@ -171,6 +171,9 @@ local function fs_stub(options)
         list = options.list or function()
             return {}
         end,
+        list_recursive = options.list_recursive or function()
+            return {}
+        end,
         last_write_time = options.last_write_time or function()
             return nil
         end,
@@ -1230,6 +1233,188 @@ local function test_io_fallback(report)
 
 end
 
+-- 9. Overlay migration: old RUNE saves and achievements move into the Goldberg
+-- store with backups; the sources are never changed.
+local function test_overlay_migration(report)
+    local APPDATA = "C:/Users/Test/AppData/Roaming"
+    local PUBLIC = "C:/Users/Public"
+    local APPID = "2054970"
+    local rune_root = PUBLIC .. "\\Documents\\Steam\\RUNE\\" .. APPID .. "\\remote"
+    local goldberg_root = APPDATA .. "\\Goldberg SteamEmu Saves\\" .. APPID .. "\\remote"
+    local rune_ini = PUBLIC .. "\\Documents\\Steam\\RUNE\\" .. APPID .. "\\achievements.ini"
+    local goldberg_json = APPDATA .. "\\Goldberg SteamEmu Saves\\" .. APPID .. "\\achievements.json"
+    local goldberg_fresh = '{"3":{"earned":true,"earned_time":50}}'
+
+    local files = {
+        [rune_ini] = "[1]\nAchieved=1\nUnlockTime=100\n\n[2]\nAchieved=1\nUnlockTime=200\n\n[3]\nAchieved=0\nUnlockTime=0\n",
+        [goldberg_json] = goldberg_fresh,
+        [rune_root .. "\\win64_save\\data00-1.bin"] = "rune-profile",
+        [rune_root .. "\\win64_save\\data000.bin"] = "rune-slot",
+        [goldberg_root .. "\\win64_save\\data00-1.bin"] = "goldberg-fresh",
+    }
+    local listed = {
+        [rune_root] = {
+            { path = rune_root .. "\\win64_save\\data00-1.bin", is_file = true },
+            { path = rune_root .. "\\win64_save\\data000.bin", is_file = true },
+        },
+        [goldberg_root] = {
+            { path = goldberg_root .. "\\win64_save\\data00-1.bin", is_file = true },
+        },
+    }
+
+    local saved = world({
+        fs = fs_stub({
+            list_recursive = function(root)
+                return listed[root] or {}
+            end,
+            is_directory = function(path)
+                return listed[path] ~= nil
+            end,
+            last_write_time = function(path)
+                return files[path] and 100 or nil
+            end,
+        }),
+        json = json_stub({
+            decode = function(text)
+                if text == goldberg_fresh then
+                    return { ["3"] = { earned = true, earned_time = 50 } }
+                end
+                return nil
+            end,
+        }),
+        logger = quiet_logger(),
+        utils = utils_stub({
+            getenv = env_stub(APPDATA, PUBLIC),
+            read_file = function(path)
+                return files[path]
+            end,
+        }),
+    })
+
+    local saved_io_open = io.open
+    io.open = function(path, mode)
+        if mode == "rb" then
+            local data = files[path]
+            if not data then
+                return nil
+            end
+            return {
+                read = function(_, fmt)
+                    if fmt == "*a" then
+                        return data
+                    end
+                    return nil
+                end,
+                seek = function(_, whence)
+                    if whence == "end" then
+                        return #data
+                    end
+                    return 0
+                end,
+                close = function() end,
+            }
+        end
+        if mode == "wb" then
+            return {
+                write = function(_, value)
+                    files[path] = value
+                    return #value
+                end,
+                close = function() end,
+            }
+        end
+        return nil
+    end
+
+    local ok, problem = pcall(function()
+        local loaded, emulators = pcall(require, "emulators")
+        if not loaded then
+            report("loads: backend/emulators.lua for the overlay migration", false, emulators)
+            return
+        end
+
+        local function by_key(list, key)
+            for _, item in ipairs(list) do
+                if item.key == key then
+                    return item
+                end
+            end
+            return nil
+        end
+
+        local dirs = emulators.save_dirs(APPID)
+        report("save_dirs lists every save root", #dirs == 4, tostring(#dirs))
+        local rune_dir = by_key(dirs, "rune")
+        report(
+            "save_dirs points at the RUNE remote folder",
+            rune_dir ~= nil and rune_dir.path == rune_root and rune_dir.files == 2,
+            rune_dir and (rune_dir.path .. "/" .. tostring(rune_dir.files)) or "missing"
+        )
+        local goldberg_dir = by_key(dirs, "goldberg")
+        report(
+            "save_dirs points at the Goldberg remote folder",
+            goldberg_dir ~= nil and goldberg_dir.path == goldberg_root and goldberg_dir.files == 1,
+            goldberg_dir and goldberg_dir.path or "missing"
+        )
+
+        local saved_result = emulators.migrate_saves(APPID, "rune", "goldberg")
+        report(
+            "migrate_saves copies every source file",
+            saved_result.ok == true and saved_result.copied == 2,
+            tostring(saved_result.copied)
+        )
+        report("migrate_saves backs up the overwritten file", saved_result.backups == 1, tostring(saved_result.backups))
+        report(
+            "migrate_saves writes the RUNE bytes",
+            files[goldberg_root .. "\\win64_save\\data000.bin"] == "rune-slot",
+            tostring(files[goldberg_root .. "\\win64_save\\data000.bin"])
+        )
+        report(
+            "migrate_saves keeps the source untouched",
+            files[rune_root .. "\\win64_save\\data00-1.bin"] == "rune-profile",
+            tostring(files[rune_root .. "\\win64_save\\data00-1.bin"])
+        )
+        local no_files = emulators.migrate_saves(APPID, "codex", "goldberg")
+        report(
+            "migrate_saves refuses a store without files",
+            no_files.ok == false and no_files.reason == "no-files",
+            no_files.reason
+        )
+
+        local merged = emulators.migrate_achievements(APPID, "rune", "goldberg")
+        report(
+            "migrate_achievements merges the RUNE unlocks",
+            merged.ok == true and merged.migrated == 2,
+            tostring(merged.migrated)
+        )
+        local written = files[goldberg_json] or ""
+        report(
+            "migrate_achievements keeps the existing Goldberg unlock",
+            contains(written, '"3":{"earned":true,"earned_time":50}'),
+            written
+        )
+        report(
+            "migrate_achievements writes the RUNE unlock time",
+            contains(written, '"1":{"earned":true,"earned_time":100}'),
+            written
+        )
+        report("migrate_achievements skips locked entries", not contains(written, '"earned":false'), written)
+        local backed_up = false
+        for key in pairs(files) do
+            if string.find(key, "achievements%.json%.bak%-%d+$") then
+                backed_up = true
+            end
+        end
+        report("migrate_achievements backs up the old JSON", backed_up, "no backup")
+    end)
+
+    io.open = saved_io_open
+    restore(saved)
+    if not ok then
+        error(problem)
+    end
+end
+
 function M.make_support()
     local support = {
         clock = { now = 1700000000 },
@@ -1261,6 +1446,7 @@ function M.run(report, support)
         { name = "emulator paths and stamp", body = test_emulator_paths_and_stamp },
         { name = "account context", body = test_get_context },
         { name = "emulator probe", body = test_emulator_probe },
+        { name = "overlay migration", body = test_overlay_migration },
         { name = "utils/io fallback", body = test_io_fallback },
     }
 

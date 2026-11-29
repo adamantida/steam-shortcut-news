@@ -113,6 +113,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let mut dxgi_ptr: *mut c_void = std::ptr::null_mut();
     let hr = get_device(swapchain, &IDXGIDevice::IID, &mut dxgi_ptr);
     if hr.is_err() || dxgi_ptr.is_null() {
+        crate::hook::deactivate();
         return;
     }
     let dxgi = IDXGIDevice::from_raw(dxgi_ptr);
@@ -121,6 +122,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let mut device_ptr: *mut c_void = std::ptr::null_mut();
     let hr = query(dxgi_ptr, &ID3D11Device::IID, &mut device_ptr);
     if hr.is_err() || device_ptr.is_null() {
+        crate::hook::deactivate();
         return;
     }
     let device = ID3D11Device::from_raw(device_ptr);

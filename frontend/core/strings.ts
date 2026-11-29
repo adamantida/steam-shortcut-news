@@ -152,6 +152,17 @@ export type UiStrings = {
     readonly overlayCheckAgain: string;
     readonly overlayRendererLimit: string;
     readonly overlayFailed: string;
+    readonly overlayDx12Body: string;
+    readonly overlayDx12Installed: string;
+    readonly overlaySavesFound: (source: string, files: number) => string;
+    readonly overlaySavesCopy: string;
+    readonly overlaySavesCopied: (count: number) => string;
+    readonly overlaySavesDismiss: string;
+    readonly overlaySavesFailed: string;
+    readonly overlayAchievementsFound: (source: string, count: number) => string;
+    readonly overlayAchievementsCopy: string;
+    readonly overlayAchievementsCopied: (count: number) => string;
+    readonly overlayAchievementsFailed: string;
 
     // Settings
     readonly apiKeyLabel: string;
@@ -540,6 +551,23 @@ const EN: UiStrings = {
     overlayCheckAgain: "Check again",
     overlayRendererLimit: "The in-game renderer uses D3D11; DX12 and Vulkan games keep the Steam-client toast.",
     overlayFailed: "Could not install the in-game notification overlay.",
+    overlayDx12Body:
+        "This game uses DX12. The in-game overlay renders through D3D11 only, so it stays off here; unlock notifications remain in the Steam client.",
+    overlayDx12Installed:
+        "The overlay is installed, but this game uses DX12, so no in-game toast will appear. You can remove it.",
+    overlaySavesFound: (source, files) =>
+        source + " saves found: " + String(files) + " file(s). The game does not see them after switching to Goldberg.",
+    overlaySavesCopy: "Copy saves",
+    overlaySavesCopied: (count) =>
+        "Copied " + String(count) + " file(s). Start the game and check the save slots.",
+    overlaySavesDismiss: "Not now",
+    overlaySavesFailed: "Could not copy the saves.",
+    overlayAchievementsFound: (source, count) =>
+        source + " achievements found: " + String(count) + ". Goldberg would show them as locked.",
+    overlayAchievementsCopy: "Migrate achievements",
+    overlayAchievementsCopied: (count) =>
+        "Migrated " + String(count) + " achievement(s). The game reads them on the next launch.",
+    overlayAchievementsFailed: "Could not migrate the achievements.",
 
     apiKeyLabel: "Steam Web API key",
     apiKeyDescription: "Only needed for achievements. News works without it. Create a free key at steamcommunity.com/dev/apikey.",
@@ -724,6 +752,23 @@ const RU: UiStrings = {
     overlayCheckAgain: "Проверить снова",
     overlayRendererLimit: "Оверлей в игре работает через D3D11; в DX12 и Vulkan играх остаётся тост в клиенте Steam.",
     overlayFailed: "Не удалось установить оверлей уведомлений.",
+    overlayDx12Body:
+        "Игра использует DX12. Внутриигровой оверлей рисует только через D3D11, поэтому здесь он не появится; уведомления остаются в клиенте Steam.",
+    overlayDx12Installed:
+        "Оверлей установлен, но игра использует DX12 — внутриигрового уведомления не будет. Оверлей можно удалить.",
+    overlaySavesFound: (source, files) =>
+        "Найдены сохранения " + source + ": " + String(files) + " файл(ов). После перехода на Goldberg игра их не видит.",
+    overlaySavesCopy: "Скопировать сохранения",
+    overlaySavesCopied: (count) =>
+        "Скопировано файлов: " + String(count) + ". Запустите игру и проверьте слоты.",
+    overlaySavesDismiss: "Не сейчас",
+    overlaySavesFailed: "Не удалось скопировать сохранения.",
+    overlayAchievementsFound: (source, count) =>
+        "Найдены достижения " + source + ": " + String(count) + ". В Goldberg они числятся закрытыми.",
+    overlayAchievementsCopy: "Перенести достижения",
+    overlayAchievementsCopied: (count) =>
+        "Перенесено достижений: " + String(count) + ". Игра прочитает их при следующем запуске.",
+    overlayAchievementsFailed: "Не удалось перенести достижения.",
 
     apiKeyLabel: "Ключ Steam Web API",
     apiKeyDescription: "Нужен только для достижений. Новости работают и без него. Бесплатный ключ можно создать на steamcommunity.com/dev/apikey.",

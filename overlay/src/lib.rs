@@ -7,9 +7,15 @@ mod state;
 mod watch;
 
 use std::ffi::c_void;
+use std::time::Duration;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::Foundation::HMODULE;
+
+/// A D3D12 runtime may load a few seconds after SteamAPI_Init; 15 s covers the
+/// observed DD2 startup while still installing the hook early in a D3D11 game.
+const RENDERER_PROBE_TICKS: usize = 150;
+const RENDERER_PROBE_INTERVAL: Duration = Duration::from_millis(100);
 
 #[no_mangle]
 pub extern "system" fn DllMain(instance: isize, reason: u32, _reserved: *mut c_void) -> i32 {
@@ -35,6 +41,19 @@ fn init(instance: *mut c_void) {
     }
 
     state::load_config(dir.as_deref());
+
+    // Wait until the renderer reveals itself. A D3D12 game must never receive a
+    // D3D11 device or a Present hook: creating either in DD2 crashed the game
+    // while REFramework hooked the same Present vtable. No D3D/DXGI work
+    // happens before this decision, so a DX12 game stays completely inert.
+    for _ in 0..RENDERER_PROBE_TICKS {
+        if hook::dx12_loaded() {
+            log::write("dx12 detected, overlay disabled");
+            return;
+        }
+        std::thread::sleep(RENDERER_PROBE_INTERVAL);
+    }
+
     if let Err(error) = unsafe { hook::install() } {
         log::write(&format!("hook install failed: {error}"));
         return;

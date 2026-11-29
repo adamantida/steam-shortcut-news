@@ -63,7 +63,7 @@ Lua backend (millennium.luavm64.exe)
 
 | Path | Responsibility |
 |---|---|
-| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `emulator_probe`, `emulator_write_schema`, `overlay_status`, `overlay_install`, `overlay_remove`, `overlay_test`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
+| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `emulator_probe`, `emulator_write_schema`, `overlay_status`, `overlay_install`, `overlay_remove`, `overlay_test`, `overlay_migrate_saves`, `overlay_migrate_achievements`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
 | `backend/steam.lua` | Whitelist, cache, negative cache and HTTP. The only place that builds requests. |
 | `backend/emulator_formats.lua` | Pure parsers for the emulator formats: INI with BOM/CRLF/comments/quotes, GSE JSON rows, the RUNE time-only rule. No filesystem, network or Steam globals, so the file is unit tested directly. |
 | `backend/emulators.lua` | Read-only access to the five fixed Windows store locations, AppID validation, newest-file choice, a 10 second per-AppID cache, and `stamp` (file times only, no parsing). Never writes. |
@@ -117,6 +117,8 @@ The probe, the schema write and the overlay installer are the only backend metho
 Steam's overlay cannot show these unlocks: the emulator intercepts the Steamworks calls, so Steam never hears about them. The plugin therefore ships its own in-process overlay. The panel installs it per game under `steam_settings\load_dlls`; the renderer hooks `IDXGISwapChain::Present`, draws the toast itself and watches the emulator saves. The old GSE overlay is no longer offered: installing the plugin overlay flips `enable_experimental_overlay=0` in `configs.overlay.ini` when that legacy file exists, so the two overlays cannot show duplicate notifications.
 
 `overlay_status` reads the game's `steam_api64.dll` and `steam_api.dll` and reports `gseExperimental: true` only when the `load_dlls` string is present. The regular Goldberg build does not contain it; only its `experimental/` DLL can load the plugin overlay. The panel explains this once, links the official Goldberg page and offers a re-check, rather than asking the user to guess which build to download.
+
+The same answer carries the migration hints: `renderer` is `dx12` when the game folder has a `D3D12` directory, `D3D12Core.dll` or `d3d12.dll`; `saves` lists the `remote` roots of GSE, Goldberg, RUNE and CODEX with file counts; `achievements` names the store that currently owns the progress. `overlay_migrate_saves` copies the `remote` tree into `%APPDATA%\Goldberg SteamEmu Saves\<appid>\remote` and `overlay_migrate_achievements` merges the unlocked entries into its `achievements.json`; both back up an existing target file and never change the source store.
 
 ## Unlock watch and toasts
 

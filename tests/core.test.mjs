@@ -769,6 +769,127 @@ test("overlayNeedsExperimental only fires for a readable regular build", () => {
     assert.equal(needs(status({ gseExperimental: true })), false, "experimental build is ready");
 });
 
+test("overlayIsDx12 reads the renderer hint and ignores unknown/null", () => {
+    const isDx12 = exported(overlay, "overlayIsDx12");
+    assert.equal(isDx12(null), false, "no status means no proven DX12 game");
+    assert.equal(isDx12({ ok: true, renderer: "dx12" }), true, "strong markers are DX12");
+    assert.equal(isDx12({ ok: true, renderer: "unknown" }), false, "unknown stays D3D11-compatible");
+    assert.equal(isDx12({ ok: true }), false, "an older backend without renderer is not DX12");
+});
+
+test("overlayStatus normalizes the renderer and save stores", async () => {
+    const overlayStatus = exported(overlay, "overlayStatus");
+    setCallable("overlay_status", async () =>
+        JSON.stringify({
+            ok: true,
+            installed: false,
+            dllPresent: false,
+            configPresent: false,
+            gseExperimental: true,
+            loadDir: "load_dlls",
+            renderer: "dx12",
+            saves: {
+                target: { key: "goldberg", path: "C:/goldberg/remote", exists: true, files: 1, bytes: 197820 },
+                sources: [
+                    { key: "rune", path: "C:/rune/remote", exists: true, files: 4, bytes: 1484160 },
+                    { key: "gse", path: "C:/gse/remote", exists: false, files: 0, bytes: 0 },
+                ],
+            },
+        }),
+    );
+    const status = await overlayStatus("D:/Games/DD2/DD2.exe", 2054970);
+    assert.equal(status.renderer, "dx12");
+    assert.equal(status.saves.target.key, "goldberg");
+    assert.equal(status.saves.sources.length, 2);
+    assert.equal(status.saves.sources[0].files, 4);
+    assert.equal(status.saves.sources[0].bytes, 1484160);
+    resetCallables();
+});
+
+test("overlayStatus omits steamAppId when the mapping is unresolved", async () => {
+    const overlayStatus = exported(overlay, "overlayStatus");
+    let seen = null;
+    setCallable("overlay_status", async (args) => {
+        seen = JSON.parse(args.payload);
+        return JSON.stringify({
+            ok: true,
+            installed: false,
+            dllPresent: false,
+            configPresent: false,
+            gseExperimental: false,
+            loadDir: "",
+            renderer: "unknown",
+        });
+    });
+    const status = await overlayStatus("D:/Games/DD2/DD2.exe", null);
+    assert.equal("steamAppId" in seen, false);
+    assert.equal(status.renderer, "unknown");
+    assert.equal(status.saves, undefined);
+    resetCallables();
+});
+
+test("overlayStatus carries the achievement store and migrateOverlayAchievements normalizes the merge", async () => {
+    const overlayStatus = exported(overlay, "overlayStatus");
+    setCallable("overlay_status", async () =>
+        JSON.stringify({
+            ok: true,
+            installed: false,
+            dllPresent: false,
+            configPresent: false,
+            gseExperimental: true,
+            loadDir: "load_dlls",
+            renderer: "unknown",
+            achievements: { source: "rune", entries: 11, sources: ["rune", "gse"] },
+        }),
+    );
+    const status = await overlayStatus("D:/Games/DD2/DD2.exe", 2054970);
+    assert.equal(status.achievements.source, "rune");
+    assert.equal(status.achievements.entries, 11);
+    assert.deepEqual(status.achievements.sources, ["rune", "gse"]);
+
+    const migrate = exported(overlay, "migrateOverlayAchievements");
+    setCallable("overlay_migrate_achievements", async (args) => {
+        const payload = JSON.parse(args.payload);
+        assert.equal(payload.from, "rune");
+        assert.equal(payload.steamAppId, 2054970);
+        return JSON.stringify({
+            ok: true,
+            from: "rune",
+            target: "goldberg",
+            migrated: 11,
+            targetPath: "C:/goldberg/achievements.json",
+            backup: "C:/goldberg/achievements.json.bak-1",
+        });
+    });
+    const result = await migrate("D:/Games/DD2/DD2.exe", 2054970, "rune");
+    assert.equal(result.ok, true);
+    assert.equal(result.migrated, 11);
+    assert.equal(result.backup, "C:/goldberg/achievements.json.bak-1");
+    resetCallables();
+});
+
+test("migrateOverlaySaves forwards the source and normalizes the copy result", async () => {
+    const migrate = exported(overlay, "migrateOverlaySaves");
+    setCallable("overlay_migrate_saves", async (args) => {
+        const payload = JSON.parse(args.payload);
+        assert.equal(payload.from, "rune");
+        assert.equal(payload.steamAppId, 2054970);
+        return JSON.stringify({
+            ok: true,
+            from: "rune",
+            target: "goldberg",
+            copied: 4,
+            backups: 1,
+            targetPath: "C:/goldberg/remote",
+        });
+    });
+    const result = await migrate("D:/Games/DD2/DD2.exe", 2054970, "rune");
+    assert.equal(result.ok, true);
+    assert.equal(result.copied, 4);
+    assert.equal(result.backups, 1);
+    resetCallables();
+});
+
 /* ------------------------------------------------------------------ */
 /* unlocks: emulator snapshots and the toast bus                       */
 /* ------------------------------------------------------------------ */

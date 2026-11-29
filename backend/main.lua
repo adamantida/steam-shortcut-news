@@ -734,6 +734,66 @@ local function gse_has_load_dlls(exe_dir)
     return false
 end
 
+---Static renderer hint for the panel: strong D3D12 markers only. The overlay
+---DLL probes d3d12.dll at runtime and stays inert there, so this is UX, not a
+---gate. A D3D11 game may ship DX12-only upscalers, so *_dx12.dll alone is not
+---enough to call a game DX12.
+local function overlay_renderer(exe_dir)
+    local markers = { "D3D12", "D3D12Core.dll", "d3d12.dll" }
+    for _, name in ipairs(markers) do
+        local path = path_join(exe_dir, name)
+        if path_exists(path) then
+            return "dx12"
+        end
+        local called, value = pcall(fs.exists, path)
+        if called and value == true then
+            return "dx12"
+        end
+        if type(fs.is_directory) == "function" then
+            local dir_ok, is_dir = pcall(fs.is_directory, path)
+            if dir_ok and is_dir == true then
+                return "dx12"
+            end
+        end
+    end
+    return "unknown"
+end
+
+---Save roots for the panel: the active Goldberg target and every old store
+---that may still hold the player's progress.
+local function overlay_saves(steam_appid)
+    if not steam_appid then
+        return nil
+    end
+    local target = nil
+    local sources = {}
+    for _, store in ipairs(emulators.save_dirs(steam_appid)) do
+        if store.key == "goldberg" then
+            target = store
+        else
+            sources[#sources + 1] = store
+        end
+    end
+    return { target = target, sources = sources }
+end
+
+---Which store currently owns the achievement progress, without the (large)
+---per-entry map: the panel only needs to offer the migration.
+local function overlay_achievements(steam_appid)
+    if not steam_appid then
+        return nil
+    end
+    local called, progress = pcall(emulators.read, steam_appid)
+    if not called or type(progress) ~= "table" then
+        return nil
+    end
+    return {
+        source = type(progress.source) == "string" and progress.source or "",
+        entries = tonumber(progress.entries) or 0,
+        sources = type(progress.sources) == "table" and progress.sources or {},
+    }
+end
+
 local function overlay_app_ids(request)
     local ids = {}
     local seen = {}
@@ -769,6 +829,7 @@ function overlay_status(payload)
     end
     local dll_path = path_join(load_dir, "shortcut_news_overlay.dll")
     local config_path = path_join(load_dir, "overlay.json")
+    local steam_appid = request_appid({ appid = request.steamAppId })
     return json.encode({
         ok = true,
         installed = path_exists(dll_path) and path_exists(config_path),
@@ -776,6 +837,9 @@ function overlay_status(payload)
         configPresent = path_exists(config_path),
         gseExperimental = gse_has_load_dlls(exe_dir),
         loadDir = load_dir,
+        renderer = overlay_renderer(exe_dir),
+        saves = overlay_saves(steam_appid),
+        achievements = overlay_achievements(steam_appid),
     })
 end
 
@@ -849,6 +913,7 @@ function overlay_install(payload)
         dll = destination_dll,
         config = config_path,
         gseExperimental = gse_has_load_dlls(exe_dir),
+        renderer = overlay_renderer(exe_dir),
     })
 end
 
@@ -902,6 +967,60 @@ function overlay_test(payload)
         return json.encode({ ok = false, reason = "write-failed" })
     end
     return json.encode({ ok = true })
+end
+
+---Copy old emulator saves into the Goldberg store before the game runs.
+---@param payload string JSON { exePath, steamAppId, from }
+---@return string JSON
+function overlay_migrate_saves(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local exe_path = request_path(request.exePath)
+    if not exe_path or not path_exists(exe_path) then
+        return json.encode({ ok = false, reason = "exe-missing" })
+    end
+    local steam_appid = request_appid({ appid = request.steamAppId })
+    if not steam_appid then
+        return json.encode({ ok = false, reason = "invalid-appid" })
+    end
+    local called, result = pcall(emulators.migrate_saves, steam_appid, tostring(request.from or ""), "goldberg")
+    if not called or type(result) ~= "table" then
+        return json.encode({ ok = false, reason = "migrate-failed" })
+    end
+    return json.encode(result)
+end
+
+---Merge the old emulator's unlocked achievements into the Goldberg store.
+---@param payload string JSON { exePath, steamAppId, from }
+---@return string JSON
+function overlay_migrate_achievements(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local exe_path = request_path(request.exePath)
+    if not exe_path or not path_exists(exe_path) then
+        return json.encode({ ok = false, reason = "exe-missing" })
+    end
+    local steam_appid = request_appid({ appid = request.steamAppId })
+    if not steam_appid then
+        return json.encode({ ok = false, reason = "invalid-appid" })
+    end
+    local called, result = pcall(
+        emulators.migrate_achievements,
+        steam_appid,
+        tostring(request.from or ""),
+        "goldberg"
+    )
+    if not called or type(result) ~= "table" then
+        return json.encode({ ok = false, reason = "migrate-failed" })
+    end
+    -- The panel re-reads the stores right after a successful merge; drop the
+    -- 10 s cache so the Goldberg store wins immediately.
+    pcall(emulators.clear_cache)
+    return json.encode(result)
 end
 
 ---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.

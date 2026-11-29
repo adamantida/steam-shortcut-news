@@ -30,6 +30,7 @@ fn run(module_dir: Option<PathBuf>) {
     let mut baselines: HashMap<String, HashSet<String>> = HashMap::new();
     let mut primed: HashSet<String> = HashSet::new();
     let mut recently_shown: HashMap<String, u64> = HashMap::new();
+    let mut chosen: HashMap<String, PathBuf> = HashMap::new();
     let mut last_test_seq = initial.test_seq;
     let mut last_config_mtime = SystemTime::UNIX_EPOCH;
 
@@ -79,6 +80,10 @@ fn run(module_dir: Option<PathBuf>) {
         let mut shown = false;
         for id in ids {
             let Some(path) = save_path(&id) else { continue };
+            if chosen.get(&id) != Some(&path) {
+                crate::log::write(&format!("watch: store {} -> {}", id, path.display()));
+                chosen.insert(id.clone(), path.clone());
+            }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let text = text.trim_start_matches('\u{feff}');
             let Ok(value) = serde_json::from_str::<Value>(text) else {
@@ -162,9 +167,47 @@ fn push(title: String, description: String, game: String, icon: Option<PathBuf>)
     });
 }
 
+/// The two Goldberg-family stores: gbe_fork and the original emulator keep
+/// `achievements.json` in different folders. The newest file wins.
 fn save_path(appid: &str) -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("GSE Saves").join(appid).join("achievements.json"))
+    let roots = ["GSE Saves", "Goldberg SteamEmu Saves"];
+    let mut candidates: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for root in roots {
+        let path = PathBuf::from(&appdata).join(root).join(appid).join("achievements.json");
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if let Ok(modified) = meta.modified() {
+                candidates.push((modified, path));
+            }
+        }
+    }
+    pick_newest(candidates)
+}
+
+fn pick_newest(candidates: Vec<(SystemTime, PathBuf)>) -> Option<PathBuf> {
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for (time, path) in candidates {
+        match &best {
+            Some((best_time, _)) if *best_time >= time => {}
+            _ => best = Some((time, path)),
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_newest;
+    use std::path::PathBuf;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn newest_achievement_store_wins() {
+        let older = (SystemTime::UNIX_EPOCH + Duration::from_secs(1), PathBuf::from("gse"));
+        let newer = (SystemTime::UNIX_EPOCH + Duration::from_secs(2), PathBuf::from("goldberg"));
+        assert_eq!(pick_newest(vec![older, newer]).unwrap(), PathBuf::from("goldberg"));
+        assert_eq!(pick_newest(Vec::new()), None);
+    }
 }
 
 fn play_sound(module_dir: &Option<PathBuf>, enabled: bool) {
