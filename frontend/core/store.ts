@@ -1,13 +1,16 @@
-import type { Mapping } from "./steam";
+import type { Mapping, MappingSource } from "./steam";
 
 export const CONFIG_KEY = "steam-shortcut-news.config";
 export const MAPPING_KEY = "steam-shortcut-news.mapping";
+/** Card -> page selection, owned by the UI; the key lives here so both sides agree. */
+export const OPEN_APPID_KEY = "steam-shortcut-news.open-appid";
 
 export type Config = {
     apiKey: string;
     language: string;
     autoResolve: boolean;
     showHiddenAchievements: boolean;
+    readEmulatorStores: boolean;
 };
 
 export const defaultConfig: Config = {
@@ -15,61 +18,279 @@ export const defaultConfig: Config = {
     language: "english",
     autoResolve: true,
     showHiddenAchievements: false,
+    readEmulatorStores: true,
 };
 
-function readObject<T extends object>(key: string, fallback: T): T {
+const MAPPING_SOURCES: MappingSource[] = ["manual", "owned", "store"];
+
+const STEAM_LANGUAGES = new Set([
+    "english",
+    "german",
+    "french",
+    "spanish",
+    "italian",
+    "portuguese",
+    "brazilian",
+    "polish",
+    "russian",
+    "japanese",
+    "korean",
+    "schinese",
+    "tchinese",
+    "turkish",
+    "thai",
+    "vietnamese",
+    "ukrainian",
+    "czech",
+    "danish",
+    "dutch",
+    "finnish",
+    "hungarian",
+    "norwegian",
+    "romanian",
+    "swedish",
+    "indonesian",
+    "greek",
+    "bulgarian",
+    "arabic",
+    "latam",
+]);
+
+/** ISO codes the Steam client can report, mapped to the names the Web API expects. */
+const LANGUAGE_CODES: Record<string, string> = {
+    en: "english",
+    de: "german",
+    fr: "french",
+    es: "spanish",
+    it: "italian",
+    pt: "portuguese",
+    "pt-br": "brazilian",
+    pt_br: "brazilian",
+    pl: "polish",
+    ru: "russian",
+    ja: "japanese",
+    ko: "korean",
+    zh: "schinese",
+    "zh-cn": "schinese",
+    zh_cn: "schinese",
+    "zh-hans": "schinese",
+    "zh-tw": "tchinese",
+    zh_tw: "tchinese",
+    "zh-hant": "tchinese",
+    tr: "turkish",
+    th: "thai",
+    vi: "vietnamese",
+    uk: "ukrainian",
+    cs: "czech",
+    da: "danish",
+    nl: "dutch",
+    fi: "finnish",
+    hu: "hungarian",
+    no: "norwegian",
+    nb: "norwegian",
+    ro: "romanian",
+    sv: "swedish",
+    id: "indonesian",
+    el: "greek",
+    bg: "bulgarian",
+    ar: "arabic",
+    "es-419": "latam",
+    es_419: "latam",
+};
+
+function asString(value: unknown): string | null {
+    return typeof value === "string" ? value.trim() : null;
+}
+
+function asBoolean(value: unknown, fallback: boolean): boolean {
+    return typeof value === "boolean" ? value : fallback;
+}
+
+function asPositiveInt(value: unknown): number | null {
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function normalizeLanguageName(raw: string): string {
+    const value = (raw || "").trim();
+    if (!value) {
+        return defaultConfig.language;
+    }
+
+    const lower = value.toLowerCase();
+    const mapped = LANGUAGE_CODES[lower];
+    if (mapped) {
+        return mapped;
+    }
+    if (STEAM_LANGUAGES.has(lower)) {
+        return lower;
+    }
+
+    // Region-qualified duplicates like "de-DE" or "pt_BR" fall back to their base code.
+    const base = lower.split(/[-_]/)[0];
+    return LANGUAGE_CODES[base] ?? defaultConfig.language;
+}
+
+/** Steam client language, mapped from ISO codes to the API's language names. */
+export function detectLanguage(): string {
+    let raw = "";
+    try {
+        const client = (window as unknown as { SteamClient?: { Settings?: { GetCurrentLanguage?: () => unknown } } })
+            .SteamClient;
+        const language = client?.Settings?.GetCurrentLanguage?.();
+        if (typeof language === "string") {
+            raw = language;
+        }
+    } catch {
+        raw = "";
+    }
+    return normalizeLanguageName(raw);
+}
+
+function normalizeLanguage(value: unknown): string {
+    const raw = asString(value);
+    return raw ? normalizeLanguageName(raw) : detectLanguage();
+}
+
+/** Unknown or corrupt values become a valid, complete Config; never throws. */
+export function sanitizeConfig(raw: unknown): Config {
+    const value = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+
+    return {
+        apiKey: asString(value.apiKey) ?? defaultConfig.apiKey,
+        language: normalizeLanguage(value.language),
+        autoResolve: asBoolean(value.autoResolve, defaultConfig.autoResolve),
+        showHiddenAchievements: asBoolean(value.showHiddenAchievements, defaultConfig.showHiddenAchievements),
+        readEmulatorStores: asBoolean(value.readEmulatorStores, defaultConfig.readEmulatorStores),
+    };
+}
+
+/** Keep only complete, well-typed mappings, keyed by shortcut AppID; never throws. */
+export function sanitizeMapping(raw: unknown): Record<string, Mapping> {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return {};
+    }
+
+    const result: Record<string, Mapping> = {};
+
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        const entry = value && typeof value === "object" && !Array.isArray(value)
+            ? (value as Record<string, unknown>)
+            : null;
+        if (!entry) {
+            continue;
+        }
+
+        const fallbackAppid = asPositiveInt(Number(key));
+        const appid = asPositiveInt(entry.appid) ?? fallbackAppid;
+        const steamAppId = asPositiveInt(entry.steamAppId);
+        if (appid === null || steamAppId === null) {
+            continue;
+        }
+
+        const source: MappingSource =
+            typeof entry.source === "string" && (MAPPING_SOURCES as string[]).includes(entry.source)
+                ? (entry.source as MappingSource)
+                : "manual";
+        const name = typeof entry.name === "string" ? entry.name : "";
+        const confirmed = asBoolean(entry.confirmed, source !== "store");
+
+        const mapping: Mapping = { appid, steamAppId, name, source, confirmed };
+        if (typeof entry.verified === "boolean") {
+            mapping.verified = entry.verified;
+        }
+        result[String(appid)] = mapping;
+    }
+
+    return result;
+}
+
+function readRaw(key: string): unknown {
     try {
         const raw = localStorage.getItem(key);
-        if (!raw) {
-            return fallback;
-        }
-        const parsed = JSON.parse(raw);
-        return parsed && typeof parsed === "object" ? { ...fallback, ...parsed } : fallback;
+        return raw ? (JSON.parse(raw) as unknown) : null;
     } catch {
-        return fallback;
+        return null;
     }
 }
 
-export function loadConfig(): Config {
-    return readObject<Config>(CONFIG_KEY, defaultConfig);
-}
-
-export function saveConfig(config: Config): void {
+function writeRaw(key: string, value: unknown): void {
     try {
-        localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+        localStorage.setItem(key, JSON.stringify(value));
     } catch {
         // storage may be unavailable, the plugin keeps working with in-memory state
     }
 }
 
+export function loadConfig(): Config {
+    return sanitizeConfig(readRaw(CONFIG_KEY));
+}
+
+export function saveConfig(config: Config): void {
+    writeRaw(CONFIG_KEY, sanitizeConfig(config));
+    emitConfig();
+}
+
 export function loadMapping(): Record<string, Mapping> {
-    try {
-        const raw = localStorage.getItem(MAPPING_KEY);
-        const parsed = raw ? JSON.parse(raw) : null;
-        return parsed && typeof parsed === "object" ? (parsed as Record<string, Mapping>) : {};
-    } catch {
-        return {};
-    }
+    return sanitizeMapping(readRaw(MAPPING_KEY));
 }
 
 export function saveMapping(mapping: Record<string, Mapping>): void {
-    try {
-        localStorage.setItem(MAPPING_KEY, JSON.stringify(mapping));
-    } catch {
-        // ignore
+    writeRaw(MAPPING_KEY, sanitizeMapping(mapping));
+    emitMapping();
+}
+
+type Listener = () => void;
+
+const configListeners = new Set<Listener>();
+const mappingListeners = new Set<Listener>();
+
+function emit(listeners: Set<Listener>): void {
+    for (const listener of Array.from(listeners)) {
+        try {
+            listener();
+        } catch {
+            // a broken subscriber must not break the save
+        }
     }
 }
 
-/** Steam language name, used for achievement text and store search. */
-export function detectLanguage(): string {
-    try {
-        const client = (window as unknown as { SteamClient?: any }).SteamClient;
-        const language = client?.Settings?.GetCurrentLanguage?.();
-        if (typeof language === "string" && language.length > 0) {
-            return language;
-        }
-    } catch {
-        // fall through
+function emitConfig(): void {
+    emit(configListeners);
+}
+
+function emitMapping(): void {
+    emit(mappingListeners);
+}
+
+let storageBound = false;
+
+/** Another window (or another plugin page) changed storage; refresh subscribers. */
+function bindStorage(): void {
+    if (storageBound || typeof window === "undefined" || typeof window.addEventListener !== "function") {
+        return;
     }
-    return defaultConfig.language;
+    storageBound = true;
+    window.addEventListener("storage", (event: StorageEvent) => {
+        if (event.key === CONFIG_KEY) {
+            emitConfig();
+        } else if (event.key === MAPPING_KEY) {
+            emitMapping();
+        }
+    });
+}
+
+export function subscribeConfig(listener: Listener): () => void {
+    bindStorage();
+    configListeners.add(listener);
+    return () => {
+        configListeners.delete(listener);
+    };
+}
+
+export function subscribeMapping(listener: Listener): () => void {
+    bindStorage();
+    mappingListeners.add(listener);
+    return () => {
+        mappingListeners.delete(listener);
+    };
 }

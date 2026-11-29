@@ -1,9 +1,37 @@
-import { api_get, get_context } from "./backend";
-import { warn } from "./debug";
-import type { Context, NewsItem, StoreSearchItem } from "./steam";
+import { api_get, cache_clear, read_emulator_achievements } from "./backend";
+import { getContext } from "./context";
+import {
+    classifyFailure,
+    fail,
+    noContextFailure,
+    ok,
+    parseFailure,
+    redactSecrets,
+    type ApiFailure,
+    type ApiResult,
+} from "./errors";
+import {
+    mergeStoreResults,
+    type AppDetails,
+    type Context,
+    type EmulatorAchievement,
+    type EmulatorProgress,
+    type NewsItem,
+    type StoreSearchItem,
+} from "./steam";
 
 const API = "https://api.steampowered.com";
 const STORE = "https://store.steampowered.com";
+
+/** Every proxied request gives up after this long. */
+const TIMEOUT_MS = 20_000;
+
+export { getContext };
+
+/** Compatibility export: older UI code imports fetchContext from here. */
+export function fetchContext(): Promise<Context | null> {
+    return getContext();
+}
 
 export type SchemaPayload = {
     game?: {
@@ -41,118 +69,517 @@ export type GlobalPayload = {
     };
 };
 
-/** Calls the backend proxy and parses JSON, returning null for any failure. */
-async function getJson<T>(url: string): Promise<T | null> {
-    const endpoint = url.split("?")[0];
-    try {
-        const raw = await api_get({ url });
-        if (!raw) {
-            warn("empty answer from", endpoint);
-            return null;
-        }
-        const parsed = JSON.parse(raw) as T & { error?: string };
-        if (parsed && typeof parsed === "object" && parsed.error) {
-            warn("request failed", endpoint, parsed.error);
-            return null;
-        }
-        return parsed as T;
-    } catch (error) {
-        warn("request threw", endpoint, String(error));
-        return null;
-    }
-}
-
-export async function fetchContext(): Promise<Context | null> {
-    try {
-        const raw = await get_context();
-        const parsed = JSON.parse(raw) as Context;
-        return parsed && parsed.steamid64 ? parsed : null;
-    } catch {
-        return null;
-    }
-}
-
-/**
- * Store search needs `cc`, without it Steam answers with an empty list.
- * English names are searched first because shortcut names are usually the English ones,
- * the client language is only a fallback for localised titles.
- */
-export async function searchStore(term: string, language: string): Promise<StoreSearchItem[]> {
-    if (!term) {
-        return [];
-    }
-
-    const build = (lang: string): string =>
-        `${STORE}/api/storesearch/?term=${encodeURIComponent(term)}&cc=us&l=${encodeURIComponent(lang)}`;
-
-    const english = await getJson<{ items?: StoreSearchItem[] }>(build("english"));
-    const englishItems = (english?.items ?? []).filter((item) => item.type === "app");
-    if (englishItems.length > 0) {
-        return englishItems;
-    }
-
-    if (language && language !== "english") {
-        const translated = await getJson<{ items?: StoreSearchItem[] }>(build(language));
-        return (translated?.items ?? []).filter((item) => item.type === "app");
-    }
-
-    return [];
-}
-
-export async function fetchNews(steamAppId: number, language: string, count = 20): Promise<NewsItem[]> {
-    const url =
-        `${API}/ISteamNews/GetNewsForApp/v2/?appid=${steamAppId}&count=${count}` +
-        `&maxlength=600&format=json&l=${encodeURIComponent(language)}`;
-    const data = await getJson<{ appnews?: { newsitems?: NewsItem[] } }>(url);
-    return data?.appnews?.newsitems ?? [];
-}
-
 export type OwnedGame = {
     appid: number;
     name: string;
 };
 
-/** Games in the account's library. Also the most reliable way to map a shortcut name to an AppID. */
-export async function fetchOwnedGames(apiKey: string, steamid64: string): Promise<OwnedGame[]> {
-    if (!apiKey || !steamid64) {
+export type OwnedGamesSnapshot = {
+    games: OwnedGame[];
+    /** False when Steam would not show the library (private game details). */
+    visible: boolean;
+};
+
+type BackendEnvelope = {
+    ok: boolean;
+    status?: unknown;
+    body?: unknown;
+    error?: unknown;
+    cached?: unknown;
+};
+
+class RequestTimeout extends Error {}
+
+const inFlight = new Map<string, Promise<ApiResult<unknown>>>();
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new RequestTimeout("Steam did not answer in time")), ms);
+        promise.then(
+            (value) => {
+                clearTimeout(timer);
+                resolve(value);
+            },
+            (error: unknown) => {
+                clearTimeout(timer);
+                reject(error);
+            },
+        );
+    });
+}
+
+function asObject(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === "object" && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+}
+
+function isEnvelope(value: unknown): value is BackendEnvelope {
+    return asObject(value) !== null && typeof (value as { ok?: unknown }).ok === "boolean";
+}
+
+/** Keep failure text free of the API key and of the request URL. */
+function failureFromMessage(message: string, status?: number): ApiFailure {
+    const text = (message || "").trim();
+    const match = text.match(/\bhttp\s+(\d{3})\b/i);
+    const resolvedStatus = typeof status === "number" && status > 0 ? status : match ? Number(match[1]) : 0;
+
+    if (/not allowed|blocked request/i.test(text)) {
+        return { kind: "http", status: resolvedStatus, message: redactSecrets(text) || "That Steam request is not allowed" };
+    }
+
+    return classifyFailure(resolvedStatus, text);
+}
+
+function failureFromEnvelope(envelope: BackendEnvelope): ApiFailure {
+    const parts = [
+        typeof envelope.error === "string" ? envelope.error : "",
+        typeof envelope.body === "string" ? envelope.body : "",
+    ].filter((part) => part.length > 0);
+    const status = typeof envelope.status === "number" ? envelope.status : 0;
+    return failureFromMessage(parts.join(" ") || "Steam request failed", status);
+}
+
+function parsePayload<T>(value: unknown): ApiResult<T> {
+    if (typeof value === "string") {
+        const text = value.trim();
+        if (!text) {
+            return fail(parseFailure("Steam sent an empty answer"));
+        }
+        try {
+            return ok(JSON.parse(text) as T);
+        } catch {
+            return fail(parseFailure("Steam sent malformed JSON"));
+        }
+    }
+    if (value !== null && typeof value === "object") {
+        return ok(value as T);
+    }
+    return fail(parseFailure("Steam sent an unexpected answer"));
+}
+
+/** Understand both the 0.3.0 { ok, status, body } envelope and the legacy raw JSON body. */
+function interpret<T>(raw: unknown): ApiResult<T> {
+    if (typeof raw !== "string") {
+        return parsePayload<T>(raw);
+    }
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        return fail(parseFailure("Steam sent malformed JSON"));
+    }
+
+    if (isEnvelope(parsed)) {
+        if (!parsed.ok) {
+            return fail(failureFromEnvelope(parsed));
+        }
+        return parsePayload<T>(parsed.body);
+    }
+
+    const legacy = asObject(parsed);
+    if (legacy && typeof legacy.error === "string") {
+        return fail(failureFromMessage(legacy.error));
+    }
+
+    return parsePayload<T>(parsed);
+}
+
+/**
+ * One proxied request: deduplicated per URL while in flight, timed out after 20 s.
+ * The URL contains the key; it is never logged, and failure text is redacted.
+ */
+async function request<T>(url: string): Promise<ApiResult<T>> {
+    const existing = inFlight.get(url);
+    if (existing) {
+        return existing as unknown as Promise<ApiResult<T>>;
+    }
+
+    const task = (async (): Promise<ApiResult<unknown>> => {
+        try {
+            const raw = await withTimeout(Promise.resolve(api_get({ url })), TIMEOUT_MS);
+            return interpret<T>(raw) as ApiResult<unknown>;
+        } catch (error) {
+            if (error instanceof RequestTimeout) {
+                return fail(classifyFailure(0, "Steam did not answer within 20 seconds"));
+            }
+            return fail(classifyFailure(0, "The Steam connection is not available"));
+        }
+    })();
+
+    inFlight.set(url, task);
+    try {
+        return (await task) as unknown as ApiResult<T>;
+    } finally {
+        inFlight.delete(url);
+    }
+}
+
+/** Clear the in-flight map and Steam's proxy cache. Resolves even if the backend is unavailable. */
+export async function clearApiCaches(): Promise<void> {
+    inFlight.clear();
+    try {
+        await cache_clear();
+    } catch {
+        // the cache callable is optional on older builds
+    }
+}
+
+function noKeyFailure(): ApiFailure {
+    return { kind: "auth", status: 401, message: "No Steam Web API key is configured" };
+}
+
+function filterApps(payload: unknown): StoreSearchItem[] {
+    const value = asObject(payload);
+    if (!value || !Array.isArray(value.items)) {
         return [];
     }
+
+    const items: StoreSearchItem[] = [];
+    for (const raw of value.items) {
+        const item = asObject(raw);
+        if (!item || item.type !== "app") {
+            continue;
+        }
+        const id = typeof item.id === "number" && Number.isFinite(item.id) ? item.id : null;
+        const name = typeof item.name === "string" ? item.name : "";
+        if (id === null || !name) {
+            continue;
+        }
+        const tiny = typeof item.tiny_image === "string" ? item.tiny_image : undefined;
+        items.push(tiny ? { id, name, type: "app", tiny_image: tiny } : { id, name, type: "app" });
+    }
+
+    return items;
+}
+
+/**
+ * Store search needs cc, without it Steam answers with an empty list.
+ * English is searched first because shortcut names usually are the English ones;
+ * the client language is merged in for localised titles.
+ */
+export async function searchStore(term: string, language: string): Promise<ApiResult<StoreSearchItem[]>> {
+    const query = (term || "").trim();
+    if (!query) {
+        return ok([]);
+    }
+
+    const build = (lang: string): string =>
+        `${STORE}/api/storesearch/?term=${encodeURIComponent(query)}&cc=us&l=${encodeURIComponent(lang)}`;
+
+    const englishResult = await request<unknown>(build("english"));
+    let items = filterApps(englishResult.data);
+    let error = englishResult.error;
+
+    const localLanguage = (language || "").trim();
+    const wantsLocal = localLanguage.length > 0 && localLanguage.toLowerCase() !== "english";
+    if (wantsLocal) {
+        const localResult = await request<unknown>(build(localLanguage));
+        if (localResult.error) {
+            if (!error) {
+                error = localResult.error;
+            }
+        } else {
+            const localItems = filterApps(localResult.data);
+            items = mergeStoreResults(items, localItems);
+            if (localItems.length > 0) {
+                error = null;
+            }
+        }
+    }
+
+    if (error && items.length === 0) {
+        return fail(error);
+    }
+    return ok(items);
+}
+
+export async function fetchNews(
+    appid: number,
+    language: string,
+    count = 20,
+): Promise<ApiResult<NewsItem[]>> {
+    const url =
+        `${API}/ISteamNews/GetNewsForApp/v2/?appid=${appid}&count=${count}` +
+        `&maxlength=600&format=json&l=${encodeURIComponent(language)}`;
+
+    const result = await request<unknown>(url);
+    if (result.error) {
+        return fail(result.error);
+    }
+
+    const payload = asObject(result.data);
+    const appnews = payload ? asObject(payload.appnews) : null;
+    if (!appnews) {
+        return fail(parseFailure("Steam sent an unexpected news answer"));
+    }
+
+    const rows = Array.isArray(appnews.newsitems) ? appnews.newsitems : [];
+    const items: NewsItem[] = [];
+    for (const raw of rows) {
+        const item = asObject(raw);
+        if (!item) {
+            continue;
+        }
+        items.push({
+            gid: typeof item.gid === "string" ? item.gid : typeof item.gid === "number" ? String(item.gid) : "",
+            title: typeof item.title === "string" ? item.title : "",
+            url: typeof item.url === "string" ? item.url : "",
+            contents: typeof item.contents === "string" ? item.contents : "",
+            date: typeof item.date === "number" ? item.date : 0,
+            feedname: typeof item.feedname === "string" ? item.feedname : "",
+            feedlabel: typeof item.feedlabel === "string" ? item.feedlabel : "",
+            ...(Array.isArray(item.tags)
+                ? { tags: item.tags.filter((tag): tag is string => typeof tag === "string") }
+                : {}),
+        });
+    }
+    return ok(items);
+}
+
+/**
+ * Games in the account's library, also the most reliable way to map a shortcut name.
+ * visible=false means Steam withheld the list (private profile), not that it is empty.
+ */
+export async function fetchOwnedGames(
+    apiKey: string,
+    steamid64: string,
+): Promise<ApiResult<OwnedGamesSnapshot>> {
+    if (!apiKey) {
+        return fail(noKeyFailure());
+    }
+    if (!steamid64) {
+        return fail(noContextFailure());
+    }
+
     const url =
         `${API}/IPlayerService/GetOwnedGames/v1/?key=${encodeURIComponent(apiKey)}` +
         `&steamid=${encodeURIComponent(steamid64)}&include_appinfo=1&include_played_free_games=1&format=json`;
-    const data = await getJson<{ response?: { games?: Array<{ appid: number; name?: string }> } }>(url);
-    const games = data?.response?.games ?? [];
-    return games
-        .filter((game) => typeof game.appid === "number")
-        .map((game) => ({ appid: game.appid, name: game.name || "" }));
+
+    const result = await request<unknown>(url);
+    if (result.error) {
+        return fail(result.error);
+    }
+
+    const payload = asObject(result.data);
+    const response = payload ? asObject(payload.response) : null;
+    if (!response) {
+        return fail(parseFailure("Steam sent an unexpected library answer"));
+    }
+
+    const rawGames = Array.isArray(response.games) ? response.games : null;
+    const gameCount = typeof response.game_count === "number" ? response.game_count : null;
+    if (!rawGames && gameCount === null) {
+        // Steam answers 200 with an empty response for a private library.
+        return ok({ games: [], visible: false });
+    }
+
+    const games: OwnedGame[] = [];
+    for (const raw of rawGames ?? []) {
+        const game = asObject(raw);
+        if (!game) {
+            continue;
+        }
+        const appid = typeof game.appid === "number" && Number.isSafeInteger(game.appid) && game.appid > 0
+            ? game.appid
+            : null;
+        if (appid === null) {
+            continue;
+        }
+        games.push({ appid, name: typeof game.name === "string" ? game.name : "" });
+    }
+
+    return ok({ games, visible: true });
 }
 
-export async function fetchSchema(apiKey: string, steamAppId: number, language: string): Promise<SchemaPayload | null> {
+export async function fetchSchema(
+    apiKey: string,
+    appid: number,
+    language: string,
+): Promise<ApiResult<SchemaPayload>> {
     if (!apiKey) {
-        return null;
+        return fail(noKeyFailure());
     }
+
     const url =
         `${API}/ISteamUserStats/GetSchemaForGame/v2/?key=${encodeURIComponent(apiKey)}` +
-        `&appid=${steamAppId}&l=${encodeURIComponent(language)}&format=json`;
-    return getJson<SchemaPayload>(url);
+        `&appid=${appid}&l=${encodeURIComponent(language)}&format=json`;
+
+    const result = await request<unknown>(url);
+    if (result.error) {
+        return fail(result.error);
+    }
+
+    const payload = asObject(result.data);
+    const game = payload ? asObject(payload.game) : null;
+    if (!game) {
+        return fail(parseFailure("Steam sent an unexpected schema answer"));
+    }
+    return ok(result.data as SchemaPayload);
 }
 
 export async function fetchPlayerStats(
     apiKey: string,
-    steamAppId: number,
+    appid: number,
     steamid64: string,
     language: string,
-): Promise<PlayerPayload | null> {
-    if (!apiKey || !steamid64) {
-        return null;
+): Promise<ApiResult<PlayerPayload>> {
+    if (!apiKey) {
+        return fail(noKeyFailure());
     }
+    if (!steamid64) {
+        return fail(noContextFailure());
+    }
+
     const url =
         `${API}/ISteamUserStats/GetPlayerAchievements/v1/?key=${encodeURIComponent(apiKey)}` +
-        `&appid=${steamAppId}&steamid=${encodeURIComponent(steamid64)}&l=${encodeURIComponent(language)}&format=json`;
-    return getJson<PlayerPayload>(url);
+        `&appid=${appid}&steamid=${encodeURIComponent(steamid64)}&l=${encodeURIComponent(language)}&format=json`;
+
+    const result = await request<unknown>(url);
+    if (result.error) {
+        return fail(result.error);
+    }
+
+    const payload = asObject(result.data);
+    const stats = payload ? asObject(payload.playerstats) : null;
+    if (!stats) {
+        return fail(parseFailure("Steam sent an unexpected achievement answer"));
+    }
+    return ok(result.data as PlayerPayload);
 }
 
-export async function fetchGlobalPercentages(steamAppId: number): Promise<GlobalPayload | null> {
-    const url = `${API}/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid=${steamAppId}&format=json`;
-    return getJson<GlobalPayload>(url);
+export async function fetchGlobalPercentages(appid: number): Promise<ApiResult<GlobalPayload>> {
+    const url = `${API}/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid=${appid}&format=json`;
+
+    const result = await request<unknown>(url);
+    if (result.error) {
+        return fail(result.error);
+    }
+
+    const payload = asObject(result.data);
+    const container = payload ? asObject(payload.achievementpercentages) : null;
+    if (!container) {
+        return fail(parseFailure("Steam sent an unexpected global stats answer"));
+    }
+    if (!Array.isArray(container.achievements)) {
+        return ok({ achievementpercentages: { achievements: [] } });
+    }
+    return ok(result.data as GlobalPayload);
+}
+
+/** Store details with filters=basic; also the verification step for a store match. */
+export async function fetchAppDetails(
+    appid: number,
+    language: string,
+): Promise<ApiResult<AppDetails | null>> {
+    const url =
+        `${STORE}/api/appdetails?appids=${appid}&l=${encodeURIComponent(language)}&filters=basic`;
+
+    const result = await request<unknown>(url);
+    if (result.error) {
+        return fail(result.error);
+    }
+
+    const payload = asObject(result.data);
+    const entry = payload ? asObject(payload[String(appid)]) : null;
+    if (!entry) {
+        return ok(null);
+    }
+
+    const data = asObject(entry.data);
+    if (!data) {
+        // success:false carries no data; that is a "no details", not a transport error.
+        return ok(null);
+    }
+
+    const screenshots: AppDetails["screenshots"] = [];
+    if (Array.isArray(data.screenshots)) {
+        for (const raw of data.screenshots) {
+            const shot = asObject(raw);
+            if (!shot) {
+                continue;
+            }
+            const thumbnail = typeof shot.path_thumbnail === "string" ? shot.path_thumbnail : "";
+            const full = typeof shot.path_full === "string" ? shot.path_full : "";
+            if (!thumbnail && !full) {
+                continue;
+            }
+            screenshots.push({ id: typeof shot.id === "number" ? shot.id : 0, thumbnail, full });
+        }
+    }
+
+    return ok({
+        appid,
+        name: typeof data.name === "string" ? data.name : "",
+        type: typeof data.type === "string" ? data.type : "",
+        headerImage: typeof data.header_image === "string" ? data.header_image : "",
+        shortDescription: typeof data.short_description === "string" ? data.short_description : "",
+        screenshots,
+    });
+}
+
+function normalizeEmulator(value: unknown): EmulatorProgress | null {
+    const payload = asObject(value);
+    if (!payload) {
+        return null;
+    }
+
+    const source = typeof payload.source === "string" ? payload.source.trim() : "";
+    if (!source) {
+        return null;
+    }
+
+    // The backend counts every entry in the store, locked ones included.
+    // Zero entries means the store had nothing for this game, which is "unknown", not 0/N.
+    const entries =
+        typeof payload.entries === "number" && Number.isSafeInteger(payload.entries) && payload.entries > 0
+            ? payload.entries
+            : 0;
+    if (entries === 0) {
+        return null;
+    }
+
+    const earnedRaw = asObject(payload.earned);
+    const earned: Record<string, EmulatorAchievement> = {};
+    if (earnedRaw) {
+        for (const [name, raw] of Object.entries(earnedRaw)) {
+            const entry = asObject(raw);
+            if (!name || !entry) {
+                continue;
+            }
+            earned[name] = {
+                earned: entry.earned === true,
+                time: typeof entry.time === "number" && Number.isFinite(entry.time) ? entry.time : 0,
+            };
+        }
+    }
+
+    const sources = Array.isArray(payload.sources)
+        ? payload.sources.filter((item): item is string => typeof item === "string")
+        : undefined;
+
+    return sources && sources.length > 0
+        ? { source, entries, earned, sources }
+        : { source, entries, earned };
+}
+
+/**
+ * Local emulator progress for a store AppID. The backend method ships with 0.3.0,
+ * so a missing callable or file simply means "unknown" rather than an error.
+ */
+export async function fetchEmulatorAchievements(
+    appid: number,
+): Promise<ApiResult<EmulatorProgress | null>> {
+    if (!Number.isSafeInteger(appid) || appid <= 0) {
+        return ok(null);
+    }
+
+    try {
+        const raw = await withTimeout(Promise.resolve(read_emulator_achievements({ appid })), TIMEOUT_MS);
+        const parsed = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
+        return ok(normalizeEmulator(parsed));
+    } catch {
+        return ok(null);
+    }
 }

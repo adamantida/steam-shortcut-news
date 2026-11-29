@@ -1,7 +1,7 @@
 import type { GlobalPayload, PlayerPayload, SchemaPayload } from "./api";
-import type { Achievement } from "./steam";
+import type { Achievement, EmulatorProgress, ProgressSource } from "./steam";
 
-/** Steam sends `hidden` as 0/1 in the JSON payload but the bundled schema types allow a boolean too. */
+/** Steam sends hidden as 0/1 in the JSON payload, but the schema types also allow a boolean. */
 function toHidden(value: number | boolean | undefined): boolean {
     return value === true || value === 1;
 }
@@ -14,28 +14,103 @@ function toPercent(value: string | undefined): number | undefined {
     return Number.isFinite(percent) ? percent : undefined;
 }
 
+type ProgressRow = {
+    unlocked: boolean;
+    unlockTime?: number;
+};
+
+type Definition = {
+    name: string;
+    hidden?: number | boolean;
+    displayName?: string;
+    description?: string;
+    icon?: string;
+    icongray?: string;
+};
+
+/**
+ * Steam progress is usable only when the payload proves it: success=true, or real rows.
+ * success=false means private profile / not owned, so every row would be a fake zero.
+ */
+function steamProgress(player: PlayerPayload | null): Map<string, ProgressRow> | null {
+    const stats = player?.playerstats;
+    if (!stats || stats.success === false) {
+        return null;
+    }
+
+    const rows = Array.isArray(stats.achievements) ? stats.achievements : [];
+    if (stats.success !== true && rows.length === 0) {
+        return null;
+    }
+
+    const progress = new Map<string, ProgressRow>();
+    for (const row of rows) {
+        if (!row || typeof row.apiname !== "string" || row.apiname.length === 0) {
+            continue;
+        }
+        progress.set(row.apiname, {
+            unlocked: row.achieved === 1,
+            unlockTime: typeof row.unlocktime === "number" ? row.unlocktime : undefined,
+        });
+    }
+    return progress;
+}
+
+/**
+ * Local emulator progress counts only when the store actually holds entries for this
+ * game's achievement names. Otherwise a store for another title would fake a 0/N bar.
+ */
+function emulatorProgress(
+    emulator: EmulatorProgress | null | undefined,
+    definitions: Definition[],
+): Map<string, ProgressRow> | null {
+    if (!emulator || emulator.entries <= 0) {
+        return null;
+    }
+
+    const earned = emulator.earned ?? {};
+    const progress = new Map<string, ProgressRow>();
+    let matched = 0;
+
+    for (const definition of definitions) {
+        const entry = earned[definition.name];
+        if (!entry) {
+            continue;
+        }
+        matched += 1;
+        progress.set(definition.name, {
+            unlocked: entry.earned === true,
+            unlockTime: entry.time > 0 ? entry.time : undefined,
+        });
+    }
+
+    return matched > 0 ? progress : null;
+}
+
+/**
+ * Merge schema, Steam player progress, worldwide rarity and (optionally) local
+ * emulator progress. The progress matrix from docs/CONTRACTS.md is implemented here:
+ * Steam wins whenever it succeeded, the emulator only covers real local data,
+ * and neither source ever invents a "0 of N" bar.
+ */
 export function buildAchievements(
     schema: SchemaPayload | null,
     player: PlayerPayload | null,
     global: GlobalPayload | null,
-): Achievement[] {
-    const definitions = (schema?.game?.availableGameStats?.achievements ?? []).filter(
-        (definition) => typeof definition.name === "string" && definition.name.length > 0,
-    );
+    emulator?: EmulatorProgress | null,
+): { achievements: Achievement[]; progressSource: ProgressSource | null } {
+    const definitions: Definition[] = (
+        schema?.game?.availableGameStats?.achievements ?? []
+    ).filter((definition) => typeof definition.name === "string" && definition.name.length > 0);
 
     if (definitions.length === 0) {
-        return [];
+        return { achievements: [], progressSource: null };
     }
 
-    const stats = player?.playerstats;
-    const progress = new Map<string, { unlocked: boolean; unlockTime?: number }>();
-    // `success: false` means Steam refused the request (private profile, not owned); the
-    // payload then has no usable rows, so every achievement stays locked.
-    if (stats?.success !== false) {
-        for (const entry of stats?.achievements ?? []) {
-            progress.set(entry.apiname, { unlocked: entry.achieved === 1, unlockTime: entry.unlocktime });
-        }
-    }
+    const steam = steamProgress(player);
+    const local = steam ? null : emulatorProgress(emulator, definitions);
+    const progress = steam ?? local;
+    const progressSource: ProgressSource | null = steam ? "steam" : local ? "emulator" : null;
 
     const percentages = new Map<string, number>();
     for (const entry of global?.achievementpercentages?.achievements ?? []) {
@@ -45,9 +120,10 @@ export function buildAchievements(
         }
     }
 
-    return definitions.map((definition) => {
-        const entry = progress.get(definition.name);
-        const unlocked = entry?.unlocked === true;
+    const achievements = definitions.map((definition) => {
+        const row = progress?.get(definition.name);
+        const unlocked = row?.unlocked === true;
+
         const achievement: Achievement = {
             apiname: definition.name,
             displayName: definition.displayName || definition.name,
@@ -58,8 +134,8 @@ export function buildAchievements(
             unlocked,
         };
 
-        if (unlocked && entry?.unlockTime) {
-            achievement.unlockTime = entry.unlockTime;
+        if (unlocked && row?.unlockTime) {
+            achievement.unlockTime = row.unlockTime;
         }
 
         const percent = percentages.get(definition.name);
@@ -69,4 +145,6 @@ export function buildAchievements(
 
         return achievement;
     });
+
+    return { achievements, progressSource };
 }

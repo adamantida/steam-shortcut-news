@@ -1,6 +1,8 @@
 /** Thin wrappers around the Steam client globals. Everything is optional and failure tolerant. */
 
-export const SHORTCUT_APP_TYPE = 1073741824;
+import { isShortcutAppId } from "./steam";
+
+export { SHORTCUT_APP_TYPE } from "./steam";
 
 export type ShortcutInfo = {
     appid: number;
@@ -21,12 +23,20 @@ function globals(): SteamGlobals {
     return window as unknown as SteamGlobals;
 }
 
+/**
+ * A shortcut has app_type 1073741824. If the overview is missing (the store is still
+ * loading, or an internal API changed), the high bit of a shortcut AppID is a safe fallback.
+ */
 export function isShortcut(appid: number): boolean {
     try {
-        return globals().appStore?.GetAppOverviewByAppID?.(appid)?.app_type === SHORTCUT_APP_TYPE;
+        const overview = globals().appStore?.GetAppOverviewByAppID?.(appid);
+        if (overview && typeof overview.app_type === "number") {
+            return isShortcutAppId(appid, overview.app_type);
+        }
     } catch {
-        return false;
+        // fall through to the AppID fallback
     }
+    return isShortcutAppId(appid);
 }
 
 export function getAppName(appid: number): string {
@@ -41,6 +51,16 @@ export function getAppName(appid: number): string {
 
     try {
         const apps = globals().collectionStore?.allAppsCollection?.allApps ?? [];
+        const found = apps.find((app) => app.appid === appid);
+        if (found?.display_name) {
+            return found.display_name;
+        }
+    } catch {
+        // ignore
+    }
+
+    try {
+        const apps = globals().appStore?.allApps ?? [];
         const found = apps.find((app) => app.appid === appid);
         if (found?.display_name) {
             return found.display_name;
