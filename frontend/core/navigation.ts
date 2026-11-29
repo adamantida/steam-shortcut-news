@@ -1,5 +1,5 @@
 import { Navigation } from "@steambrew/client";
-import { rememberSelection } from "./selection";
+import { rememberSelection, rememberTab } from "./selection";
 
 export const NEWS_ROUTE = "/shortcut-news";
 export const API_KEY_URL = "https://steamcommunity.com/dev/apikey";
@@ -44,8 +44,16 @@ export function navigateTo(route: string): void {
     }
 }
 
-/** Open the full page, optionally preselecting the shortcut the card showed. */
+/** Open the full page on News, optionally preselecting the shortcut the card showed. */
 export function openNewsPage(appid?: number | null): void {
     rememberSelection(appid);
+    rememberTab("news");
+    navigateTo(NEWS_ROUTE);
+}
+
+/** Open the full page directly on the Achievements tab for one shortcut. */
+export function openAchievementsPage(appid?: number | null): void {
+    rememberSelection(appid);
+    rememberTab("achievements");
     navigateTo(NEWS_ROUTE);
 }

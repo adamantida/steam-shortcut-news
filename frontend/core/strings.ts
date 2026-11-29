@@ -91,3 +91,63 @@ export function sourceLabel(source: string): string {
 export function emulatorBadgeText(source: string): string {
     return "Local — " + sourceLabel(source) + ", not Steam";
 }
+
+export type AchievementPanelStrings = {
+    title: string;
+    unlocked: (unlocked: number, total: number, percent: number) => string;
+    allUnlocked: (total: number) => string;
+    rare: (count: number) => string;
+    locked: string;
+    viewAll: string;
+    listOnly: string;
+    local: (source: string) => string;
+    noKey: string;
+    noAchievements: string;
+    loading: string;
+    retry: string;
+    hidden: string;
+    unlockedOn: (date: string) => string;
+    error: string;
+};
+
+const PANEL_EN: AchievementPanelStrings = {
+    title: "ACHIEVEMENTS",
+    unlocked: (unlocked, total, percent) => `You have ${unlocked} of ${total} (${percent}%)`,
+    allUnlocked: (total) => `All ${total} achievements unlocked`,
+    rare: (count) => `Rare: ${count}`,
+    locked: "Locked achievements",
+    viewAll: "My achievements",
+    listOnly: "Achievement list only — personal progress is unavailable.",
+    local: (source) => `Local — ${source}, not Steam`,
+    noKey: "Add a Steam Web API key to see achievements.",
+    noAchievements: "Steam has no achievements for this game.",
+    loading: "Loading achievements…",
+    retry: "Retry",
+    hidden: "Hidden achievement",
+    unlockedOn: (date) => `Unlocked ${date}`,
+    error: "Achievements could not be loaded.",
+};
+
+const PANEL_RU: AchievementPanelStrings = {
+    title: "ДОСТИЖЕНИЯ",
+    unlocked: (unlocked, total, percent) => `Вы получили ${unlocked} из ${total} (${percent}%)`,
+    allUnlocked: (total) => `Все достижения получены (${total})`,
+    rare: (count) => `Редких: ${count}`,
+    locked: "Не полученные достижения",
+    viewAll: "Мои достижения",
+    listOnly: "Список достижений; личный прогресс недоступен.",
+    local: (source) => `Локально: ${source}, не Steam`,
+    noKey: "Добавьте ключ Steam Web API, чтобы увидеть достижения.",
+    noAchievements: "У Steam нет достижений для этой игры.",
+    loading: "Загрузка достижений…",
+    retry: "Повторить",
+    hidden: "Скрытое достижение",
+    unlockedOn: (date) => `Получено ${date}`,
+    error: "Не удалось загрузить достижения.",
+};
+
+/** Panel labels follow the Steam client language; the rest of the plugin stays English for now. */
+export function achievementPanelStrings(language: string | null | undefined): AchievementPanelStrings {
+    const value = (language || "").toLowerCase();
+    return value.startsWith("russian") || value.startsWith("ru") ? PANEL_RU : PANEL_EN;
+}

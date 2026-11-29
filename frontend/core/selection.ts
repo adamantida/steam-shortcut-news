@@ -1,4 +1,4 @@
-import { OPEN_APPID_KEY } from "./store";
+import { OPEN_APPID_KEY, OPEN_TAB_KEY, type LibraryTab } from "./store";
 
 /**
  * Card -> page hand-off: the card only needs to say which shortcut the player was
@@ -38,4 +38,23 @@ export function takeSelection(): number | null {
         // ignore
     }
     return appid;
+}
+
+export function rememberTab(tab: LibraryTab): void {
+    try {
+        localStorage.setItem(OPEN_TAB_KEY, tab);
+    } catch {
+        // storage is optional
+    }
+}
+
+/** Read and clear the tab the card/side panel asked for. */
+export function takeTab(): LibraryTab | null {
+    try {
+        const raw = localStorage.getItem(OPEN_TAB_KEY);
+        localStorage.removeItem(OPEN_TAB_KEY);
+        return raw === "news" || raw === "updates" || raw === "achievements" ? raw : null;
+    } catch {
+        return null;
+    }
 }

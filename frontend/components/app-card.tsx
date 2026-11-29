@@ -44,8 +44,9 @@ function statusLine(color: string): { color: string; fontSize: string; lineHeigh
  * loading, no Steam match, failed news, no news, ready. Achievements load in parallel
  * and are shown even when the news list is empty or failed.
  */
-export function AppPageNewsCard(props: { inline?: boolean }): JSX.Element | null {
+export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: boolean }): JSX.Element | null {
     const inline = props.inline === true;
+    const hideAchievements = props.hideAchievements === true;
     const config = useConfig();
     const mappingTable = useMapping();
 
@@ -257,7 +258,7 @@ export function AppPageNewsCard(props: { inline?: boolean }): JSX.Element | null
                         </div>
                     ) : null}
 
-                    {showAchievements ? (
+                    {showAchievements && (!inline || !hideAchievements) ? (
                         <AchievementsStrip
                             view={view}
                             loading={achievementsLoading}

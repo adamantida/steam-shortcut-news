@@ -1,5 +1,6 @@
 import { definePlugin, IconsModule, Millennium, routerHook, type Plugin } from "@steambrew/client";
 import { useEffect } from "react";
+import { AchievementsSidePanel } from "./components/achievements-side-panel";
 import { AppPageNewsCard } from "./components/app-card";
 import { ErrorBoundary } from "./components/error-boundary";
 import { ShortcutNewsPage } from "./components/page";
@@ -15,6 +16,7 @@ import {
 } from "./core/dom";
 import { isShortcut } from "./core/library";
 import { currentAppId } from "./core/router";
+import { findRightColumnAnchor, getSteamAchievementStyles } from "./core/steam-layout";
 
 const ROUTE = "/shortcut-news";
 const PLACEMENT_INTERVAL_MS = 2000;
@@ -23,6 +25,7 @@ const MISSES_BEFORE_FLOATING = 3;
 const LIBRARY_FALLBACK_DELAY_MS = 5000;
 const INLINE_HOST_ID = "shortcut-news-inline";
 const FLOATING_HOST_ID = "shortcut-news-floating";
+const SIDE_HOST_ID = "shortcut-news-side";
 
 type ReactRoot = { render: (element: JSX.Element) => void; unmount?: () => void };
 type ReactDomLike = {
@@ -45,6 +48,10 @@ let inlinePlaceholder: HTMLElement | null = null;
 
 let floatingHost: HTMLElement | null = null;
 let floatingRoot: ReactRoot | null = null;
+
+let sideHost: HTMLElement | null = null;
+let sideRoot: ReactRoot | null = null;
+let sidePanelAnchorWarned = false;
 
 let placementMadeFor: number | null = null;
 let placeholderMisses = 0;
@@ -145,6 +152,105 @@ function unmountFloating(): void {
     }
 }
 
+
+function unmountSidePanel(): void {
+    if (sideRoot) {
+        try {
+            sideRoot.unmount?.();
+        } catch {
+            // ignore
+        }
+        sideRoot = null;
+    }
+    if (sideHost) {
+        try {
+            sideHost.remove();
+        } catch {
+            // already detached
+        }
+        sideHost = null;
+    }
+    try {
+        renderInlineCard();
+    } catch {
+        // the inline card may already be gone
+    }
+}
+
+/**
+ * Put the achievements block in Steam's right column, above Notes/Screenshots.
+ * The host is inserted only after a stable anchor is found; otherwise the watcher
+ * tries again on the next tick without disturbing the page.
+ */
+function mountSidePanel(doc: Document): void {
+    if (disposed || (sideRoot && sideHost?.isConnected)) {
+        return;
+    }
+
+    unmountSidePanel();
+    const styles = getSteamAchievementStyles();
+    const anchor = findRightColumnAnchor(doc, styles.section.RightColumnSection);
+    if (!anchor || !anchor.parent.isConnected) {
+        if (!sidePanelAnchorWarned) {
+            sidePanelAnchorWarned = true;
+            warn("achievements side panel: right column not found, keeping the inline achievements strip");
+        }
+        return;
+    }
+
+    const host = createMountHost(doc, SIDE_HOST_ID);
+    try {
+        anchor.parent.insertBefore(host, anchor.before);
+    } catch {
+        return;
+    }
+
+    const root = createRoot(host);
+    if (!root) {
+        host.remove();
+        reportMissingReactDom();
+        return;
+    }
+
+    try {
+        root.render(
+            <ErrorBoundary label="achievements side panel">
+                <AchievementsSidePanel />
+            </ErrorBoundary>,
+        );
+    } catch (error) {
+        reportError("could not render the achievements side panel", error);
+        try {
+            root.unmount?.();
+        } catch {
+            // ignore
+        }
+        host.remove();
+        return;
+    }
+
+    sideHost = host;
+    sideRoot = root;
+    try {
+        renderInlineCard();
+    } catch (error) {
+        reportError("could not update the inline card after mounting the side panel", error);
+    }
+    debugLog("achievements side panel mounted");
+}
+
+/** Re-render the inline card with the right fallback flag when the side panel changes. */
+function renderInlineCard(): void {
+    if (!inlineRoot) {
+        return;
+    }
+    inlineRoot.render(
+        <ErrorBoundary label="inline news block">
+            <AppPageNewsCard inline hideAchievements={Boolean(sideRoot)} />
+        </ErrorBoundary>,
+    );
+}
+
 /**
  * Borrow Steam's placeholder box. The root is created and rendered before the box is
  * marked, so a failed mount leaves Steam's own box exactly as it was.
@@ -169,12 +275,10 @@ function mountInline(doc: Document, container: HTMLElement): boolean {
         return false;
     }
 
+    inlineHost = host;
+    inlineRoot = root;
     try {
-        root.render(
-            <ErrorBoundary label="inline news block">
-                <AppPageNewsCard inline />
-            </ErrorBoundary>,
-        );
+        renderInlineCard();
     } catch (error) {
         reportError("could not render the news block, leaving the Steam box intact", error);
         try {
@@ -183,11 +287,11 @@ function mountInline(doc: Document, container: HTMLElement): boolean {
             // ignore
         }
         host.remove();
+        inlineHost = null;
+        inlineRoot = null;
         return false;
     }
 
-    inlineHost = host;
-    inlineRoot = root;
     markPlaceholder(container);
     inlinePlaceholder = container;
     placeholderMisses = 0;
@@ -250,8 +354,19 @@ function updatePlacement(): void {
 
     const doc = libraryDocument ?? document;
     const appid = currentAppId();
+    const shortcut = appid !== null && isShortcut(appid);
+
+    // Steam can replace the right column without moving our route; recover the host.
+    if (sideHost && !sideHost.isConnected) {
+        unmountSidePanel();
+    }
 
     if (inlineHost && inlineHost.isConnected && placementMadeFor === appid) {
+        if (shortcut) {
+            mountSidePanel(doc);
+        } else {
+            unmountSidePanel();
+        }
         return;
     }
 
@@ -263,11 +378,14 @@ function updatePlacement(): void {
     }
     placementMadeFor = appid;
 
-    if (appid === null || !isShortcut(appid)) {
+    if (!shortcut) {
         placeholderMisses = 0;
         unmountFloating();
+        unmountSidePanel();
         return;
     }
+
+    mountSidePanel(doc);
 
     const container = findPlaceholder(doc);
     if (container) {
@@ -322,6 +440,7 @@ function switchLibraryDocument(doc: Document): void {
         stopPlacementWatcher();
         unmountInline();
         unmountFloating();
+        unmountSidePanel();
         restorePlaceholders(previous);
         libraryDocument = doc;
         placementMadeFor = null;
@@ -394,6 +513,7 @@ function teardown(): void {
     }
     unmountInline();
     unmountFloating();
+    unmountSidePanel();
     restorePlaceholders(libraryDocument ?? document);
     placementMadeFor = null;
     placeholderMisses = 0;

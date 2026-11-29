@@ -5,7 +5,7 @@ import { debugLog, warn } from "../core/debug";
 import type { ApiFailure } from "../core/errors";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
-import { takeSelection } from "../core/selection";
+import { takeSelection, takeTab } from "../core/selection";
 import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
 import { loadMapping, saveMapping } from "../core/store";
 import { failureText, STRINGS } from "../core/strings";
@@ -76,8 +76,9 @@ export function ShortcutNewsPage(): JSX.Element {
 
     const [shortcuts, setShortcuts] = useState<ShortcutInfo[]>(() => getShortcuts());
     const [pendingSelection] = useState<number | null>(() => takeSelection());
+    const [pendingTab] = useState<Tab | null>(() => takeTab());
     const [selected, setSelected] = useState<number | null>(null);
-    const [tab, setTab] = useState<Tab>("news");
+    const [tab, setTab] = useState<Tab>(() => pendingTab ?? "news");
     const [actionNotice, setActionNotice] = useState<string | null>(null);
     const [matchNotice, setMatchNotice] = useState<string | null>(null);
 

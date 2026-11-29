@@ -4,6 +4,8 @@ export const CONFIG_KEY = "steam-shortcut-news.config";
 export const MAPPING_KEY = "steam-shortcut-news.mapping";
 /** Card -> page selection, owned by the UI; the key lives here so both sides agree. */
 export const OPEN_APPID_KEY = "steam-shortcut-news.open-appid";
+export const OPEN_TAB_KEY = "steam-shortcut-news.open-tab";
+export type LibraryTab = "news" | "updates" | "achievements";
 
 export type Config = {
     apiKey: string;
