@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use windows::core::{w, Interface, PCWSTR};
+use windows::core::{w, Interface, PCSTR, PCWSTR};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -14,20 +14,34 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT,
     ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
 };
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BLEND_DESC, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_COMPARISON_NEVER,
+    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_RASTERIZER_DESC,
+    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_TEXTURE2D_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11BlendState,
+    ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader,
+};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
     DWRITE_FACTORY_TYPE_SHARED, IDWriteFactory, IDWriteTextFormat,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface, IDXGISwapChain};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM};
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
 
 use crate::state::{self, Toast};
 
@@ -39,22 +53,45 @@ const ICON: f32 = 48.0;
 const ANIMATION_SECONDS: f32 = 0.18;
 
 struct Renderer {
-    device: ID2D1Device,
-    context: ID2D1DeviceContext,
+    d2d: ID2D1DeviceContext,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
-    target: Option<ID2D1Bitmap1>,
-    target_size: (u32, u32),
     caption: IDWriteTextFormat,
     title: IDWriteTextFormat,
     small: IDWriteTextFormat,
     icons: HashMap<PathBuf, ID2D1Bitmap1>,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    overlay_texture: Option<ID3D11Texture2D>,
+    overlay_srv: Option<ID3D11ShaderResourceView>,
+    overlay_target: Option<ID2D1Bitmap1>,
+    overlay_size: (u32, u32),
+    vertex_shader: ID3D11VertexShader,
+    pixel_shader: ID3D11PixelShader,
+    sampler: ID3D11SamplerState,
+    blend: ID3D11BlendState,
+    raster: ID3D11RasterizerState,
 }
 
 unsafe impl Send for Renderer {}
 
 static RENDERER: Mutex<Option<Renderer>> = Mutex::new(None);
-static mut LOGGED_UNSUPPORTED: bool = false;
+
+const SHADER: &str = r#"
+struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+VSOut VS(uint id : SV_VertexID) {
+    float2 p = float2((id << 1) & 2, id & 2);
+    VSOut o;
+    o.pos = float4(p * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    o.uv = p;
+    return o;
+}
+Texture2D tex : register(t0);
+SamplerState smp : register(s0);
+float4 PS(VSOut i) : SV_Target {
+    return tex.Sample(smp, i.uv);
+}
+"#;
 
 type HResult = windows::core::HRESULT;
 type GetDeviceFn = unsafe extern "system" fn(*mut c_void, *const windows::core::GUID, *mut *mut c_void) -> HResult;
@@ -76,10 +113,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let mut dxgi_ptr: *mut c_void = std::ptr::null_mut();
     let hr = get_device(swapchain, &IDXGIDevice::IID, &mut dxgi_ptr);
     if hr.is_err() || dxgi_ptr.is_null() {
-        if !LOGGED_UNSUPPORTED {
-            LOGGED_UNSUPPORTED = true;
-            crate::log::write(&format!("GetDevice failed: 0x{:08x}", hr.0));
-        }
         return;
     }
     let dxgi = IDXGIDevice::from_raw(dxgi_ptr);
@@ -88,19 +121,15 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let mut device_ptr: *mut c_void = std::ptr::null_mut();
     let hr = query(dxgi_ptr, &ID3D11Device::IID, &mut device_ptr);
     if hr.is_err() || device_ptr.is_null() {
-        if !LOGGED_UNSUPPORTED {
-            LOGGED_UNSUPPORTED = true;
-            crate::log::write(&format!("device is not D3D11 (DX12?): 0x{:08x}", hr.0));
-        }
         return;
     }
     let device = ID3D11Device::from_raw(device_ptr);
+    let Ok(d3d_context) = device.GetImmediateContext() else { return };
 
     let get_buffer: GetBufferFn = std::mem::transmute(vtable_entry(swapchain, 9));
     let mut surface_ptr: *mut c_void = std::ptr::null_mut();
     let hr = get_buffer(swapchain, 0, &IDXGISurface::IID, &mut surface_ptr);
     if hr.is_err() || surface_ptr.is_null() {
-        crate::log::write(&format!("GetBuffer failed: 0x{:08x}", hr.0));
         return;
     }
     let surface = IDXGISurface::from_raw(surface_ptr);
@@ -108,17 +137,16 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     let get_desc: GetSurfaceDescFn = std::mem::transmute(vtable_entry(surface_ptr, 8));
     let mut desc: windows::Win32::Graphics::Dxgi::DXGI_SURFACE_DESC = std::mem::zeroed();
     let hr = get_desc(surface_ptr, &mut desc);
-    if hr.is_err() {
-        crate::log::write(&format!("surface desc failed: 0x{:08x}", hr.0));
+    if hr.is_err() || desc.Width == 0 || desc.Height == 0 {
         return;
     }
-    let _ = device;
+
     let mut guard = match RENDERER.lock() {
         Ok(guard) => guard,
         Err(_) => return,
     };
     if guard.is_none() {
-        match Renderer::new(&dxgi) {
+        match Renderer::new(&dxgi, &device, &d3d_context) {
             Ok(renderer) => *guard = Some(renderer),
             Err(error) => {
                 crate::log::write(&format!("D2D init failed: {error}"));
@@ -127,59 +155,104 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         }
     }
     let Some(renderer) = guard.as_mut() else { return };
-    if let Err(error) = renderer.draw(&surface, desc.Width, desc.Height) {
-        crate::log::write(&format!("draw failed: {error}"));
+
+    let query: QueryFn = std::mem::transmute(vtable_entry(surface_ptr, 0));
+    let mut texture_ptr: *mut c_void = std::ptr::null_mut();
+    let hr = query(surface_ptr, &ID3D11Texture2D::IID, &mut texture_ptr);
+    if hr.is_err() || texture_ptr.is_null() {
+        return;
+    }
+    let backbuffer = ID3D11Texture2D::from_raw(texture_ptr);
+
+    let _ = &surface;
+    if let Err(error) = renderer.draw(&backbuffer, desc.Width, desc.Height) {
+        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            crate::log::write(&format!("draw failed: {error}"));
+        }
     }
 }
 
 impl Renderer {
-    unsafe fn new(dxgi: &IDXGIDevice) -> windows::core::Result<Self> {
-        crate::log::write("renderer: factory");
+    unsafe fn new(
+        dxgi: &IDXGIDevice,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+    ) -> windows::core::Result<Self> {
         let factory: ID2D1Factory1 =
             D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        crate::log::write("renderer: device");
-        let device = D2D1CreateDevice(dxgi, None)?;
-        crate::log::write("renderer: context");
-        let context = device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
-        crate::log::write("renderer: dwrite");
+        let d2d_device = D2D1CreateDevice(dxgi, None)?;
+        let d2d = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        crate::log::write("renderer: wic");
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
 
-        crate::log::write("renderer: formats");
         let caption = make_format(&dwrite, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let title = make_format(&dwrite, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let small = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-        crate::log::write("renderer: ready");
-
-        // Keep the factory alive: the device context owns what it needs, but the
-        // factory is cheap and avoids a dangling reference on shutdown.
         std::mem::forget(factory);
 
+        let vertex_shader = compile_vertex_shader(&device)?;
+        let pixel_shader = compile_pixel_shader(&device)?;
+        let sampler = create_sampler(&device)?;
+        let blend = create_blend(&device)?;
+        let raster = create_raster(&device)?;
+
         Ok(Self {
-            device,
-            context,
+            d2d,
             dwrite,
             wic,
-            target: None,
-            target_size: (0, 0),
             caption,
             title,
             small,
             icons: HashMap::new(),
+            device: device.clone(),
+            context: context.clone(),
+            overlay_texture: None,
+            overlay_srv: None,
+            overlay_target: None,
+            overlay_size: (0, 0),
+            vertex_shader,
+            pixel_shader,
+            sampler,
+            blend,
+            raster,
         })
     }
 
-    unsafe fn draw(
-        &mut self,
-        surface: &IDXGISurface,
-        width: u32,
-        height: u32,
-    ) -> windows::core::Result<()> {
-        if width == 0 || height == 0 {
+    unsafe fn ensure_overlay(&mut self, width: u32, height: u32) -> windows::core::Result<()> {
+        if self.overlay_texture.is_some() && self.overlay_size == (width, height) {
             return Ok(());
         }
+        self.overlay_target = None;
+        self.overlay_srv = None;
+        self.overlay_texture = None;
+
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        self.device.CreateTexture2D(&desc, None, Some(&mut texture))?;
+        let texture = texture.ok_or_else(windows::core::Error::from_win32)?;
+
+        let mut srv: Option<ID3D11ShaderResourceView> = None;
+        self.device
+            .CreateShaderResourceView(&texture, None, Some(&mut srv))?;
+        let srv = srv.ok_or_else(windows::core::Error::from_win32)?;
+
+        let surface: IDXGISurface = texture.cast()?;
         let properties = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -190,35 +263,172 @@ impl Renderer {
             bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
             colorContext: std::mem::ManuallyDrop::new(None),
         };
-        // The backbuffer rotates after Present, so the target must be recreated
-        // from the current buffer every frame.
         let target = self
-            .context
-            .CreateBitmapFromDxgiSurface(surface, Some(&properties))?;
-        self.context.SetTarget(&target);
+            .d2d
+            .CreateBitmapFromDxgiSurface(&surface, Some(&properties))?;
 
+        self.overlay_texture = Some(texture);
+        self.overlay_srv = Some(srv);
+        self.overlay_target = Some(target);
+        self.overlay_size = (width, height);
+        Ok(())
+    }
+
+    unsafe fn draw(
+        &mut self,
+        backbuffer: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+    ) -> windows::core::Result<()> {
         let toasts = state::active_toasts();
         if toasts.is_empty() {
             return Ok(());
         }
+        self.ensure_overlay(width, height)?;
 
-        self.context.BeginDraw();
-        draw_toasts(
-            &self.context,
-            &self.caption,
-            &self.title,
-            &self.small,
-            &mut self.icons,
-            &self.wic,
-            &toasts,
-            width as f32,
-            height as f32,
-        );
-        self.context.EndDraw(None, None)?;
-        self.context.SetTarget(None);
-        drop(target);
+        if let Some(target) = &self.overlay_target {
+            self.d2d.SetTarget(target);
+            self.d2d.BeginDraw();
+            self.d2d.Clear(Some(&D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }));
+            draw_toasts(
+                &self.d2d,
+                &self.caption,
+                &self.title,
+                &self.small,
+                &mut self.icons,
+                &self.wic,
+                &toasts,
+                width as f32,
+                height as f32,
+            );
+            self.d2d.EndDraw(None, None)?;
+            self.d2d.SetTarget(None);
+        }
+
+        let mut rtv: Option<ID3D11RenderTargetView> = None;
+        self.device
+            .CreateRenderTargetView(backbuffer, None, Some(&mut rtv))?;
+        let Some(rtv) = rtv else { return Ok(()) };
+
+        self.context.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+        self.context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: width as f32,
+            Height: height as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        }]));
+        self.context
+            .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        self.context.IASetInputLayout(None);
+        self.context.VSSetShader(&self.vertex_shader, None);
+        self.context.PSSetShader(&self.pixel_shader, None);
+        if let Some(srv) = &self.overlay_srv {
+            self.context.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+        }
+        self.context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+        self.context.OMSetBlendState(&self.blend, None, 0xffffffff);
+        self.context.RSSetState(&self.raster);
+        self.context.Draw(3, 0);
+        self.context.PSSetShaderResources(0, Some(&[None]));
         Ok(())
     }
+}
+
+unsafe fn compile_blob(profile: &str, entry: &str) -> windows::core::Result<Vec<u8>> {
+    let mut blob: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    let profile = format!("{profile}\0");
+    let entry = format!("{entry}\0");
+    D3DCompile(
+        SHADER.as_ptr() as *const c_void,
+        SHADER.len(),
+        PCSTR::null(),
+        None,
+        None,
+        PCSTR(entry.as_ptr()),
+        PCSTR(profile.as_ptr()),
+        0,
+        0,
+        &mut blob,
+        Some(&mut errors),
+    )
+    .map_err(|error| {
+        if let Some(errors) = &errors {
+            let text = std::slice::from_raw_parts(
+                errors.GetBufferPointer() as *const u8,
+                errors.GetBufferSize(),
+            );
+            crate::log::write(&format!("shader error: {}", String::from_utf8_lossy(text)));
+        }
+        error
+    })?;
+    let blob = blob.ok_or_else(windows::core::Error::from_win32)?;
+    let bytes = std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize());
+    Ok(bytes.to_vec())
+}
+
+unsafe fn compile_vertex_shader(device: &ID3D11Device) -> windows::core::Result<ID3D11VertexShader> {
+    let bytes = compile_blob("vs_5_0", "VS")?;
+    let mut shader: Option<ID3D11VertexShader> = None;
+    device.CreateVertexShader(&bytes, None, Some(&mut shader))?;
+    shader.ok_or_else(windows::core::Error::from_win32)
+}
+
+unsafe fn compile_pixel_shader(device: &ID3D11Device) -> windows::core::Result<ID3D11PixelShader> {
+    let bytes = compile_blob("ps_5_0", "PS")?;
+    let mut shader: Option<ID3D11PixelShader> = None;
+    device.CreatePixelShader(&bytes, None, Some(&mut shader))?;
+    shader.ok_or_else(windows::core::Error::from_win32)
+}
+
+unsafe fn create_sampler(device: &ID3D11Device) -> windows::core::Result<ID3D11SamplerState> {
+    let desc = D3D11_SAMPLER_DESC {
+        Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        ComparisonFunc: D3D11_COMPARISON_NEVER,
+        ..Default::default()
+    };
+    let mut sampler: Option<ID3D11SamplerState> = None;
+    device.CreateSamplerState(&desc, Some(&mut sampler))?;
+    sampler.ok_or_else(windows::core::Error::from_win32)
+}
+
+unsafe fn create_blend(device: &ID3D11Device) -> windows::core::Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: windows::core::BOOL(1),
+        SrcBlend: D3D11_BLEND_ONE,
+        DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+        BlendOp: D3D11_BLEND_OP_ADD,
+        SrcBlendAlpha: D3D11_BLEND_ONE,
+        DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+        BlendOpAlpha: D3D11_BLEND_OP_ADD,
+        RenderTargetWriteMask: 0x0f,
+    };
+    let mut blend: Option<ID3D11BlendState> = None;
+    device.CreateBlendState(&desc, Some(&mut blend))?;
+    blend.ok_or_else(windows::core::Error::from_win32)
+}
+
+unsafe fn create_raster(device: &ID3D11Device) -> windows::core::Result<ID3D11RasterizerState> {
+    let desc = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: D3D11_CULL_NONE,
+        DepthClipEnable: windows::core::BOOL(0),
+        ..Default::default()
+    };
+    let mut raster: Option<ID3D11RasterizerState> = None;
+    device.CreateRasterizerState(&desc, Some(&mut raster))?;
+    raster.ok_or_else(windows::core::Error::from_win32)
 }
 
 unsafe fn make_format(
@@ -274,7 +484,6 @@ unsafe fn draw_toasts(
             bottom: top + TOAST_H,
         };
 
-        // Shadow.
         let shadow = rounded(D2D_RECT_F {
             top: top + 6.0,
             bottom: rect.bottom + 6.0,
@@ -282,12 +491,10 @@ unsafe fn draw_toasts(
         }, 8.0);
         fill(context, &shadow, color(0.0, 0.0, 0.0, 0.32 * alpha));
 
-        // Card.
         let card = rounded(rect, 6.0);
         fill(context, &card, color(0.075, 0.086, 0.11, 0.97 * alpha));
         stroke(context, &card, color(1.0, 1.0, 1.0, 0.07 * alpha), 1.0);
 
-        // Icon.
         let icon_rect = D2D_RECT_F {
             left: left + 12.0,
             top: top + 22.0,
@@ -309,18 +516,16 @@ unsafe fn draw_toasts(
             }
         }
         if !drew_icon {
-            let icon_bg = rounded(icon_rect, 4.0);
-            fill(context, &icon_bg, color(0.23, 0.25, 0.30, alpha));
+            fill(context, &rounded(icon_rect, 4.0), color(0.23, 0.25, 0.30, alpha));
         }
 
         let text_left = left + 12.0 + ICON + 12.0;
         let text_width = TOAST_W - (ICON + 36.0);
 
-        let caption = if toast.game.is_empty() { String::new() } else { caption_text() };
-        if !caption.is_empty() {
+        if !toast.game.is_empty() {
             text(
                 context,
-                &caption,
+                &caption_text(),
                 caption_format,
                 D2D_RECT_F {
                     left: text_left,
@@ -396,10 +601,7 @@ unsafe fn text(
     if value.is_empty() {
         return;
     }
-    let brush = match solid(context, color) {
-        Ok(brush) => brush,
-        Err(_) => return,
-    };
+    let Ok(brush) = solid(context, color) else { return };
     let utf16: Vec<u16> = value.encode_utf16().collect();
     context.DrawText(
         &utf16,
@@ -417,21 +619,13 @@ unsafe fn fill(context: &ID2D1DeviceContext, rect: &D2D1_ROUNDED_RECT, color: D2
     }
 }
 
-unsafe fn stroke(
-    context: &ID2D1DeviceContext,
-    rect: &D2D1_ROUNDED_RECT,
-    color: D2D1_COLOR_F,
-    width: f32,
-) {
+unsafe fn stroke(context: &ID2D1DeviceContext, rect: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F, width: f32) {
     if let Ok(brush) = solid(context, color) {
         context.DrawRoundedRectangle(rect, &brush, width, None);
     }
 }
 
-unsafe fn solid(
-    context: &ID2D1DeviceContext,
-    color: D2D1_COLOR_F,
-) -> windows::core::Result<ID2D1SolidColorBrush> {
+unsafe fn solid(context: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> windows::core::Result<ID2D1SolidColorBrush> {
     context.CreateSolidColorBrush(&color, None)
 }
 
