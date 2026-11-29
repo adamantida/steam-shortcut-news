@@ -149,6 +149,10 @@ The overlay is a Rust cdylib in [overlay/](overlay/). It is loaded by the experi
 
 The DLL must be placed next to the plugin's `overlay/notification.wav` when packaging. For a local test, copy `overlay/target/release/shortcut_news_overlay.dll` to `overlay/shortcut_news_overlay.dll`, then use the achievements panel's install action or copy the DLL, WAV and `overlay.json` into `steam_settings\load_dlls` manually. `overlay.log` next to the DLL records hook, D2D and watcher errors.
 
+### Launching the game for an overlay test
+
+`steam.exe -applaunch <shortcut appid>` can resolve a non-Steam shortcut to a different AppID and fail with `AppError_9` ("the game's configuration is unavailable"). Launch the desktop shortcut instead: `steam://rungameid/<shortcut id>`, where the id is the 64-bit form of the shortcut AppID (`appid << 32`). County of Fortune, for example, is `steam://rungameid/13838005983428739072` for shortcut AppID `3221911840`. Starting the game's exe directly also loads the overlay, but it skips Steam's launch path.
+
 ## Install into Steam
 
 ```
