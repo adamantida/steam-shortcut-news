@@ -1,22 +1,22 @@
 # Architecture
 
-The plugin has two halves. Millennium loads the Lua backend into its own Lua VM and the compiled bundle into the Steam UI, which is a CEF browser. Everything that touches the network or the filesystem happens in Lua, everything that draws happens in TypeScript.
+The plugin has two halves. Millennium loads the Lua backend into its own Lua VM and the compiled bundle into the Steam UI, which is a CEF browser. Everything that touches the network or the filesystem happens in Lua; everything that draws happens in TypeScript.
 
 ```
 Steam UI (CEF)
   index.tsx
-    ├── route /shortcut-news ──────► components/page.tsx      full page, tabs
-    ├── placement watcher ─────────► components/app-card.tsx  block on the game page
-    └── plugin panel ──────────────► components/settings.tsx  key, language, overrides
-                                            │
-                    MILLENNIUM_API.callable │ IPC
-                                            ▼
+    +-- route /shortcut-news ------> components/page.tsx      full page, tabs
+    +-- placement watch -----------> components/app-card.tsx  block on the game page
+    +-- plugin panel --------------> components/settings.tsx  key, language, overrides
+                                            |
+                    MILLENNIUM_API.callable | IPC
+                                            v
 Lua backend (millennium.luavm64.exe)
   main.lua    api_get, get_context, cache_clear, log_frontend
-  steam.lua   endpoint whitelist, TTL cache, http.get
-                                            │
+  steam.lua   endpoint whitelist, TTL cache, negative cache, http.get
+                                            |
                                         HTTPS
-                                            ▼
+                                            v
                     api.steampowered.com, store.steampowered.com
 ```
 
@@ -24,23 +24,27 @@ Lua backend (millennium.luavm64.exe)
 
 | Path | Responsibility |
 |---|---|
-| `frontend/index.tsx` | Plugin entry: registers the route and the panel, hooks window creation, keeps the news block in place. No rendering logic. |
+| `frontend/index.tsx` | Plugin entry: registers the route and the panel, hooks window creation, runs the single placement watcher. No rendering logic. |
 | `frontend/components/page.tsx` | The full page: shortcut list, selection, news and achievements tabs. |
-| `frontend/components/app-card.tsx` | The block that sits on the game page, inline or floating. Owns the fetch cycle for the selected game. |
+| `frontend/components/app-card.tsx` | The block that sits on the game page, inline or floating. Owns the fetch cycle for the selected game and its empty, loading and error states. |
 | `frontend/components/news-row.tsx` | One news entry with a thumbnail, date and source. |
 | `frontend/components/news-list.tsx` | News list and the updates filter. |
 | `frontend/components/achievements-strip.tsx` | Compact achievements panel used inside the game page block. |
 | `frontend/components/achievements-view.tsx` | Full achievements tab with empty, loading and error states. |
 | `frontend/components/settings.tsx` | Settings panel. |
-| `frontend/core/api.ts` | Steam endpoints and their payload types. Nothing else touches URLs. |
+| `frontend/core/api.ts` | Steam endpoints, payload types and `ApiResult`. The only module that touches URLs. Deduplicates in-flight requests and falls back to the legacy backend format. |
+| `frontend/core/errors.ts` | Failure kinds, `classifyFailure`, secret redaction. Pure. |
 | `frontend/core/backend.ts` | `callable` wrappers around the Lua methods. |
+| `frontend/core/context.ts` | Cached `getContext`: SteamID64 and the Steam paths. Retries after a failure. |
 | `frontend/core/resolve.ts` | Shortcut to AppID matching, owned games cache, achievements loader. |
-| `frontend/core/steam.ts` | Types and pure helpers: name normalisation, scoring, text cleanup, first image. |
-| `frontend/core/store.ts` | localStorage: config, mappings. |
+| `frontend/core/achievements-model.ts` | Merges schema, player progress, worldwide rarity and (0.3.0) emulator progress into one list. |
+| `frontend/core/steam.ts` | Types and pure helpers: name normalisation, noise, scoring, text cleanup, first image, AppID parsing. |
+| `frontend/core/store.ts` | localStorage: config and mappings, sanitising, subscriptions. |
+| `frontend/core/use-store.ts` | React bindings for the config and mapping stores. |
 | `frontend/core/library.ts` | Thin wrappers over `appStore` and `collectionStore`. |
 | `frontend/core/router.ts` | Current AppID and route subscriptions. |
-| `frontend/core/dom.ts` | Finding and preparing the placeholder box. |
-| `frontend/core/theme.ts` | Colours and shared styles. |
+| `frontend/core/dom.ts` | Finding, marking and restoring the placeholder box, plus the pure `isPlaceholderCandidate` predicate. |
+| `frontend/core/theme.ts`, `format.ts`, `navigation.ts`, `strings.ts`, `selection.ts` | Colours, formatting, opening links, UI strings, card to page selection. |
 | `frontend/core/debug.ts` | Debug switch and prefixed logging. |
 
 ## Backend modules
@@ -48,24 +52,80 @@ Lua backend (millennium.luavm64.exe)
 | Path | Responsibility |
 |---|---|
 | `backend/main.lua` | Plugin lifecycle, the methods the frontend calls, SteamID lookup through `loginusers.vdf`. |
-| `backend/steam.lua` | Whitelist, cache, HTTP. The only place that builds requests. |
+| `backend/steam.lua` | Whitelist, cache, negative cache and HTTP. The only place that builds requests. |
 
-Allowed endpoints, everything else is refused before a request is made:
+Allowed endpoints; everything else is refused before a request is made:
 
 - `api.steampowered.com/ISteamNews/`
 - `api.steampowered.com/ISteamUserStats/`
 - `api.steampowered.com/IPlayerService/`
 - `store.steampowered.com/api/storesearch/`
+- `store.steampowered.com/api/appdetails` (`filters=basic`, used to verify store matches)
 
-Cache lifetimes: news 10 minutes, achievement schema and rarity 24 hours, player progress 5 minutes, owned games 1 hour, store search 24 hours. The cache key is the URL with the API key stripped, so the secret never ends up in a log line.
+`api_get` returns an envelope rather than a bare body, so the frontend can tell a failure from an empty answer:
+
+```json
+{"ok":true,"status":200,"body":"...","cached":false}
+{"ok":false,"status":403,"error":"forbidden","body":"...","cached":false}
+```
+
+## Caches
+
+Backend, keyed by host plus path with the API key stripped:
+
+| Data | TTL |
+|---|---|
+| News (`ISteamNews`) | 10 minutes |
+| Achievement schema (`GetSchemaForGame`) | 24 hours |
+| Worldwide rarity (`GetGlobalAchievementPercentagesForApp`) | 24 hours |
+| Player progress (`GetPlayerAchievements`) | 5 minutes |
+| Owned games (`GetOwnedGames`) | 1 hour |
+| Store search (`api/storesearch`) | 24 hours |
+| App details (`api/appdetails`) | 24 hours |
+
+Failures are cached too, so a broken key or a rate limit does not turn into a request storm: 401/403 and 429 for 60 seconds, 5xx and network errors for 30 seconds. The HTTP cache is capped at 256 entries and evicts the oldest. A 15 second timeout applies to every request, and `cache_clear` empties both the HTTP and the (0.3.0) emulator caches.
+
+Frontend: in-flight requests are deduplicated by URL with a 20 second timeout. The owned-games list is cached for 1 hour, keyed by `apiKey + steamid64`, and `invalidateOwnedGames()` drops it after the key changes or the user asks for a test.
+
+## Error model
+
+`ApiFailure` carries a `kind`, the HTTP `status` and a short, redacted `message`. The UI never guesses from the status code alone:
+
+| Kind | Typical cause | What the UI does |
+|---|---|---|
+| `auth` | Rejected or missing API key | Points at the settings panel |
+| `privacy` | Private profile or private game details | Says the profile is private |
+| `rate` | 429 | Suggests trying again later |
+| `server` | 5xx | Says Steam is unavailable |
+| `network` | Status 0, no answer | Says the request did not reach Steam |
+| `http` | Anything else, including a broad 403 | Generic refusal, ownership decides the wording |
+| `parse` | Answer was not the expected JSON | Offers a retry |
+| `no-context` | SteamID64 was not found | Points at the Steam installation |
+
+403 is deliberately broad: it can mean a rejected key, private game details or a game that is not in the library. The caller combines it with the owned-games result instead of inventing a reason.
 
 ## Data flow
 
-1. The router reports a page change, `core/router.ts` turns the path into an AppID.
-2. `resolve.ts` maps the shortcut to a Steam AppID: manual override, exact name among owned games, then store search with scoring. Results are stored per shortcut.
-3. `api.ts` asks the backend for `GetNewsForApp`, achievement schema, player progress and rarity in parallel.
-4. The backend serves from cache or fetches, and returns raw JSON.
-5. Components render. The page and the game page block share the same leaves, so they always look the same.
+1. The router reports a page change; `core/router.ts` turns the path into an AppID.
+2. `resolve.ts` maps the shortcut to a Steam AppID: manual override, exact name among owned games, then store search with scoring. A store guess is verified against `appdetails` (name and type) before it is trusted and marked `verified`.
+3. `api.ts` asks the backend for `GetNewsForApp`, the achievement schema, player progress, worldwide rarity and, from 0.3.0, local emulator progress.
+4. The backend serves from cache or fetches, and returns the envelope.
+5. `achievements-model.ts` merges the payloads; components render. The page and the game page block share the same leaves, so they always look the same.
+
+## Achievements progress matrix
+
+`buildAchievements(schema, player, global, emulator?)` returns `{ achievements, progressSource }`. The bar is only drawn when `progressSource` is set.
+
+| Steam player | owned | emulator | Result |
+|---|---|---|---|
+| success = true | any | any | `source = steam`; X/N is real and 0 is allowed |
+| unavailable | false | entries > 0 | `source = emulator`; badge "local, not Steam" |
+| unavailable | false | none | no bar; list plus worldwide rarity; "not in library" |
+| unavailable | true | entries > 0 | `source = emulator`; Steam progress unavailable |
+| unavailable | true or null | none | no bar; explain auth, privacy or unknown |
+| no key | any | any | key prompt; no list |
+
+`owned === null` means unknown and is never collapsed to `false`. If `owned === false`, `GetPlayerAchievements` is not called at all.
 
 ## Where the plugin hooks into Steam
 
@@ -81,9 +141,11 @@ Millennium's global components did not render inside the library window on the t
 
 ## Placement strategy
 
-Steam's class names are hashes and change between releases, so the block is not attached to a class. It looks for the dashed "some information is missing" box that Steam draws on a shortcut page, which is a layout property rather than a name. When found, the box is reused as the container: its border and padding are cleared and its children are hidden, not removed, so Steam's React tree stays intact. A watcher re-checks every two seconds and re-inserts the block if Steam re-rendered the page.
+Steam's class names are hashes and change between releases, so the block is not attached to a class. It looks for the dashed "some information is missing" box that Steam draws on a shortcut page, which is a layout property rather than a name.
 
-When no dashed box exists, the plugin falls back to a floating card in the corner.
+Candidates are scored by a pure predicate, `isPlaceholderCandidate(metrics)`: a dashed border, at least 240 by 60 pixels, actually displayed, not fixed and with less than 600 characters of its own text; the largest match wins. The box is borrowed, not rebuilt: it gets a `data-shortcut-news-host` attribute and the document gets one shared `<style>` element that clears its border and padding and hides its children with CSS. Nothing is written inline on Steam's nodes and nothing is removed, so Steam's React tree stays intact and removing the attribute gives the box back exactly as it was. The plugin's own mount point inside the box carries `data-shortcut-news-card`.
+
+One timer for the whole client re-checks every two seconds, moves to a new library document when Steam replaces it, and re-inserts the block if Steam re-rendered the page. After three consecutive misses without a placeholder the plugin falls back to a floating card; when a placeholder appears again the card goes back inline. The React root is created and rendered before the box is marked, so a failed mount leaves Steam's box untouched, and a `beforeunload`/`pagehide` guard stops the timer and restores the box when the webview reloads without a dismount.
 
 ## Storage
 
@@ -91,9 +153,12 @@ localStorage keys:
 
 | Key | Contents |
 |---|---|
-| `steam-shortcut-news.config` | API key, language, matching toggle, hidden achievements |
-| `steam-shortcut-news.mapping` | Shortcut AppID to Steam AppID, with source and confirmation |
+| `steam-shortcut-news.config` | API key, language, matching toggle, hidden achievements, emulator toggle |
+| `steam-shortcut-news.mapping` | Shortcut AppID to Steam AppID, with source, confirmation and `verified` |
+| `steam-shortcut-news.open-appid` | Card to page selection only |
 | `steam-shortcut-news.card-collapsed` | Floating card state |
 | `steam-shortcut-news.debug` | `1` turns on debug logging |
 
-The API key lives in the Steam client's localStorage, the same place steam-easygrid keeps its SteamGridDB key, and is only sent to `api.steampowered.com` through the plugin's own backend.
+Both stores are sanitised on read: unknown fields are dropped, wrong types fall back to the defaults and mapping entries without a usable AppID are discarded. Old mappings written by 0.1.0 stay valid and read as unverified.
+
+The API key lives in the Steam client's localStorage, the same place steam-easygrid keeps its SteamGridDB key, and is only sent to `api.steampowered.com` through the plugin's own backend. Cache keys and error strings are redacted before they reach a log line.

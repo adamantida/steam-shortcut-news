@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -11,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Typecheck, build and package
+    name: Tests, typecheck, build and package
     runs-on: ubuntu-latest
     steps:
       - name: Check out the repository
@@ -25,11 +26,31 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Core tests
+        run: pnpm test
+
+      - name: Install LuaJIT
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y luajit
+          luajit -v
+
+      - name: Lua syntax check
+        run: |
+          set -euo pipefail
+          for file in backend/*.lua; do
+            luajit -bl "$file" > /dev/null
+            echo "syntax ok: $file"
+          done
+
+      - name: Lua tests
+        run: pnpm test:lua
 
       - name: Typecheck
         run: pnpm run typecheck

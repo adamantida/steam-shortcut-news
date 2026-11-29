@@ -9,7 +9,9 @@
     "scripts": {
         "dev": "millennium-ttc --build dev",
         "build": "millennium-ttc --build prod",
-        "typecheck": "tsc -p frontend --noEmit"
+        "typecheck": "tsc -p frontend --noEmit",
+        "test": "node --test tests/core.test.mjs",
+        "test:lua": "luajit tests/lua/run.lua"
     },
     "dependencies": {
         "@steambrew/client": "^5.8.5",

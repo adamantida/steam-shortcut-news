@@ -2,54 +2,79 @@
 
 A [Millennium](https://github.com/SteamClientHomebrew/Millennium) plugin for the Steam desktop client. It gives non-Steam shortcuts the part of a game page they normally lack: news, update announcements and achievements.
 
-A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed box where Steam would show news. The plugin looks the game up on Steam and fills that box.
+A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed box where Steam would show news. The plugin looks the game up on Steam, fills that box, and keeps it there while Steam re-renders the page.
 
 ## Features
 
-- **News** on the game page of a shortcut, with thumbnails, dates and sources, placed where a real game shows its feed.
-- **Updates** tab that keeps only announcements, patch notes and changelogs.
-- **Achievements**: progress bar, unlock state, worldwide rarity and hidden entries, in a compact strip on the page and in full on the plugin page.
-- **Name matching**: manual AppID first, then an exact match among owned games, then the Steam store search with scoring. A wrong guess can be corrected per game.
+- **News** on the game page of a shortcut, with thumbnails, dates and feed labels, placed inside the dashed placeholder Steam leaves for a missing game page.
+- **Updates** that keeps only patch notes, hotfixes and changelogs. Ordinary announcements stay in the News tab.
+- **Achievements**: the full list, unlock state, worldwide rarity and hidden entries, in a compact strip inside the news block and in full on the plugin page.
+- **Honest states**: a missing API key, a private profile, a rate limit or an empty feed is shown as what it is. The plugin never invents a "0 of N" progress bar when Steam did not give it progress.
+- **Verified matching**: manual AppID first, then an exact match among owned games, then the store search with scoring. A store guess is checked against the store's own app details before it is trusted, and a wrong guess can be corrected per game.
+- **Settings** panel: Web API key with a save-and-test action, language, automatic matching, hidden achievements, cache reset, a shortcut rescan and per-game AppID overrides.
 
 ## Good to know
 
 News are public. Any game that exists on Steam has them, and a registered Steam account is enough. The game does not have to be owned or even in the library.
 
-Ownership only matters for achievements. Steam stores your unlocks only for games in your library, so owned games show your progress and everything else shows the achievement list with its worldwide rarity.
+Ownership only matters for achievements. Steam stores your unlocks only for games in your library, so owned games show your progress and everything else shows the achievement list with its worldwide rarity and an explanation of why there is no progress bar.
 
 ## Requirements
 
 - Windows
 - Millennium 3.x
 - Steam desktop client
-- A free Steam Web API key for achievements, from https://steamcommunity.com/dev/apikey
+- A free Steam Web API key for achievements, from <https://steamcommunity.com/dev/apikey>
 
 ## Install
 
-```
-git clone https://github.com/adamantida/steam-shortcut-news
-cd steam-shortcut-news
-install.cmd
-```
+    git clone https://github.com/adamantida/steam-shortcut-news
+    cd steam-shortcut-news
+    install.cmd
 
 The installer runs `pnpm install`, `pnpm run build`, copies the plugin into `millennium/plugins/steam-shortcut-news` and asks for a Steam restart. Manual steps and options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Configuration
 
-The settings live in the plugin panel: Web API key, language, automatic matching, hidden achievements, cache reset and per game AppID overrides.
+| Setting | What it does | Default |
+|---|---|---|
+| Web API key | Authenticates the achievement requests. "Save and test" checks it against your own library. | empty |
+| Language | Language for news, achievement text and store search. | client language, else English |
+| Automatic matching | Resolve a shortcut name to an AppID without asking. | on |
+| Hidden achievements | Show achievements Steam hides behind a spoiler. | off |
+| Read local emulator stores | Reserved for 0.3.0; the switch is stored but has no effect in 0.2.0. | on |
+| Clear cache | Drops the backend HTTP cache and the resolver's in-memory caches. | - |
+| Reset game matches | Forgets every stored shortcut to AppID mapping. | - |
+| Reset settings | Restores the defaults above. | - |
+
+Per-game overrides live in the same panel: any shortcut can be pointed at a Steam AppID by hand, with a warning when the AppID is a DLC or a non-game app.
+
+The API key is kept in the Steam client's localStorage, the same place steam-easygrid keeps its SteamGridDB key. It is only ever sent to `api.steampowered.com`, through the plugin's own Lua backend, which strips the key from cache keys and log lines.
 
 ## Limitations
 
-- Achievements need the Web API key, and personal progress needs the game in the Steam library.
-- The plugin reads achievements from Steam only. Local emulator stores are on the [roadmap](docs/ROADMAP.md), not implemented.
+- Achievements need the Web API key. Personal progress additionally needs the game in the Steam library.
+- 0.2.0 reads achievements from Steam only. Local emulator stores (GSE, Goldberg, RUNE, CODEX, OnlineFix) are the 0.3.0 milestone, see the [roadmap](docs/ROADMAP.md).
 - Store screenshots and trailers are not shown yet.
-- If Steam changes the app page layout, the block falls back to a floating card.
+- If Steam changes the app page layout, the block falls back to a floating card in the corner.
+- Progress is read when the card or the achievements tab appears. There is no live unlock toast yet, and emulator files are not watched (0.3.0).
+
+## Development
+
+    pnpm install
+    pnpm test          # pure frontend core under Node 24
+    pnpm test:lua      # backend modules under LuaJIT
+    pnpm run typecheck
+    pnpm run build
+
+No Steam client is needed for the tests. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md): modules, data flow, where the plugin hooks into Steam.
-- [Development](docs/DEVELOPMENT.md): toolchain, build, install, debugging.
+- [Architecture](docs/ARCHITECTURE.md): modules, data flow, caches, where the plugin hooks into Steam.
+- [Development](docs/DEVELOPMENT.md): toolchain, tests, build, install, debugging.
 - [Roadmap](docs/ROADMAP.md): what is done and what is planned.
+- [Contracts](docs/CONTRACTS.md): the frozen interfaces the 0.2.0 and 0.3.0 work follows.
 
 ## License
 
