@@ -1,6 +1,6 @@
 {
     "name": "steam-shortcut-news",
-    "version": "0.1.0",
+    "version": "0.3.0",
     "description": "News and achievements for non-Steam shortcuts in the Steam library",
     "type": "module",
     "main": "./frontend/index.tsx",
