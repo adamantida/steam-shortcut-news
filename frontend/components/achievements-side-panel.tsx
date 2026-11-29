@@ -384,7 +384,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
             return;
         }
         const ok = await testOverlay(overlayExe);
-        setOverlayMessage(ok ? ui.overlayTest : ui.overlayFailed);
+        setOverlayMessage(ok ? ui.overlayTestSent : ui.overlayFailed);
     };
 
     const confirmFix = async (): Promise<void> => {

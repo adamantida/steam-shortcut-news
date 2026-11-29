@@ -894,7 +894,10 @@ function overlay_test(payload)
     if not decoded_ok or type(config) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-config" })
     end
-    config.demo = true
+    -- Bump a sequence instead of leaving a flag behind: the overlay consumes a
+    -- rising value, so Test can be repeated and never replays on the next launch.
+    config.testSeq = (tonumber(config.testSeq) or 0) + 1
+    config.demo = false
     if not write_text(config_path, json.encode(config)) then
         return json.encode({ ok = false, reason = "write-failed" })
     end

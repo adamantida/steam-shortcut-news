@@ -17,7 +17,8 @@ pub struct Config {
     pub sound: bool,
     pub volume: f32,
     pub position: String,
-    pub demo: bool,
+    /// Bumped by the panel's Test action; the watcher shows a toast when it rises.
+    pub test_seq: u64,
 }
 
 impl Default for Config {
@@ -32,7 +33,7 @@ impl Default for Config {
             sound: true,
             volume: 0.8,
             position: "bottom-right".into(),
-            demo: false,
+            test_seq: 0,
         }
     }
 }
@@ -182,5 +183,36 @@ pub fn icon_path(icon: &str) -> Option<PathBuf> {
         Some(path)
     } else {
         None
+    }
+}
+
+/// The first achievement icon the loaded schema can resolve, for the test toast.
+pub fn sample_icon() -> Option<PathBuf> {
+    let lock = SCHEMA.get()?;
+    let guard = lock.read().ok()?;
+    guard.values().find_map(|entry| {
+        let icon = if entry.icon.is_empty() { entry.icon_gray.as_str() } else { entry.icon.as_str() };
+        icon_path(icon)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn watch_ids_keeps_the_shortcut_and_real_appids_once() {
+        let config: Config = serde_json::from_str(
+            r#"{"appid":"3221911840","steamAppid":"3204330","appids":["686368","3204330"],"testSeq":4}"#,
+        )
+        .expect("config parses");
+        assert_eq!(config.test_seq, 4);
+        assert_eq!(config.watch_ids(), vec!["3221911840", "3204330", "686368"]);
+    }
+
+    #[test]
+    fn a_missing_test_seq_defaults_to_zero() {
+        let config: Config = serde_json::from_str(r#"{"appid":"1"}"#).expect("config parses");
+        assert_eq!(config.test_seq, 0);
     }
 }

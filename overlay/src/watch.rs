@@ -30,7 +30,7 @@ fn run(module_dir: Option<PathBuf>) {
     let mut baselines: HashMap<String, HashSet<String>> = HashMap::new();
     let mut primed: HashSet<String> = HashSet::new();
     let mut recently_shown: HashMap<String, u64> = HashMap::new();
-    let mut demo_done = false;
+    let mut last_test_seq = initial.test_seq;
     let mut last_config_mtime = SystemTime::UNIX_EPOCH;
 
     loop {
@@ -53,15 +53,21 @@ fn run(module_dir: Option<PathBuf>) {
             continue;
         }
 
-        if config.demo && !demo_done {
-            demo_done = true;
-            push(
-                "Test Achievement".into(),
-                "This is a test notification from Shortcut News.".into(),
-                config.game_name.clone(),
-                first_icon(&config),
-            );
-            play_sound(&module_dir);
+        if config.test_seq != last_test_seq {
+            // A rising sequence is a fresh Test request. A lower value is a
+            // reinstall that reset the file, so it must not replay a toast.
+            let requested = config.test_seq > last_test_seq;
+            last_test_seq = config.test_seq;
+            if requested {
+                crate::log::write(&format!("watch: test notification seq={}", config.test_seq));
+                push(
+                    "Test Achievement".into(),
+                    "This is a test notification from Shortcut News.".into(),
+                    config.game_name.clone(),
+                    state::sample_icon(),
+                );
+                play_sound(&module_dir, config.sound);
+            }
             continue;
         }
 
@@ -136,17 +142,13 @@ fn run(module_dir: Option<PathBuf>) {
             }
         }
         if shown {
-            play_sound(&module_dir);
+            play_sound(&module_dir, config.sound);
         }
     }
 }
 
 fn watch_ids(config: &Config) -> Vec<String> {
     config.watch_ids()
-}
-
-fn first_icon(_config: &Config) -> Option<PathBuf> {
-    None
 }
 
 fn push(title: String, description: String, game: String, icon: Option<PathBuf>) {
@@ -165,7 +167,10 @@ fn save_path(appid: &str) -> Option<PathBuf> {
     Some(PathBuf::from(appdata).join("GSE Saves").join(appid).join("achievements.json"))
 }
 
-fn play_sound(module_dir: &Option<PathBuf>) {
+fn play_sound(module_dir: &Option<PathBuf>, enabled: bool) {
+    if !enabled {
+        return;
+    }
     let Some(dir) = module_dir else { return };
     let path = dir.join("notification.wav");
     if !path.is_file() {

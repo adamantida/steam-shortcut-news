@@ -144,6 +144,7 @@ export type UiStrings = {
     readonly overlayInstall: string;
     readonly overlayRemove: string;
     readonly overlayTest: string;
+    readonly overlayTestSent: string;
     readonly overlayRegularGse: string;
     readonly overlayFailed: string;
 
@@ -526,6 +527,7 @@ const EN: UiStrings = {
     overlayInstall: "Enable in-game notifications",
     overlayRemove: "Remove",
     overlayTest: "Test",
+    overlayTestSent: "Test notification requested. It appears while the game is running.",
     overlayRegularGse: "The installed GSE build has no overlay loader. Update GSE to an experimental build, otherwise the overlay cannot load.",
     overlayFailed: "Could not install the in-game notification overlay.",
 
@@ -704,6 +706,7 @@ const RU: UiStrings = {
     overlayInstall: "Включить уведомления в игре",
     overlayRemove: "Удалить",
     overlayTest: "Проверить",
+    overlayTestSent: "Тестовое уведомление запрошено. Оно появится, пока игра запущена.",
     overlayRegularGse: "Установленная сборка GSE не умеет загружать оверлей. Нужна experimental-сборка GSE, иначе оверлей не загрузится.",
     overlayFailed: "Не удалось установить оверлей уведомлений.",
 

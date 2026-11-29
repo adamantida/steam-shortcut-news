@@ -114,7 +114,7 @@ Nothing is written before an explicit confirmation that names the target file an
 
 The probe, the schema write and the overlay installer are the only backend methods that touch a file outside the plugin's own storage. The installer copies the built Rust DLL, its WAV and `overlay.json` into `steam_settings\load_dlls`, and flips `enable_experimental_overlay=0` in `configs.overlay.ini` when that legacy file exists.
 
-Steam's overlay cannot show these unlocks: the emulator intercepts the Steamworks calls, so Steam never hears about them. GSE and Goldberg have their own experimental overlay that draws across the game and already supports achievement notifications; it is off by default (`enable_experimental_overlay=0`). The panel offers to flip that one key once local emulator progress is visible, after a confirmation that explains the experimental nature and the possible conflict with the Steam overlay.
+Steam's overlay cannot show these unlocks: the emulator intercepts the Steamworks calls, so Steam never hears about them. The plugin therefore ships its own in-process overlay. The panel installs it per game under `steam_settings\load_dlls`; the renderer hooks `IDXGISwapChain::Present`, draws the toast itself and watches the emulator saves. The old GSE overlay is no longer offered: installing the plugin overlay flips `enable_experimental_overlay=0` in `configs.overlay.ini` when that legacy file exists, so the two overlays cannot show duplicate notifications.
 
 ## Unlock watch and toasts
 
@@ -125,6 +125,8 @@ The watcher lives in the right-column panel and runs while a shortcut page is op
 New names are matched to the loaded achievement list and published on `frontend/core/unlocks.ts`. The bus keeps one announcement per shortcut + API name per session, catches a listener that throws, and feeds the toast host.
 
 The toast host is a separate React root appended to the library document, so it survives page changes and sits above the page. It queues bursts, shows one toast at a time for five seconds, slides in from the right and opens the achievements tab on click. The card is drawn by the plugin rather than Valve's notification API to keep the desktop look predictable and to avoid patching Steam's toast renderer.
+
+The bundled in-process overlay is separate from the client-window toast. It is a Rust DLL installed per game under `steam_settings\load_dlls`; it hooks `IDXGISwapChain::Present`, watches the same GSE saves for the shortcut AppID, the real AppID and any extra IDs, primes a baseline on start and queues up to three Steam-style toasts. `overlay_test` increments `testSeq` in `overlay.json`; the renderer shows a test toast only when the sequence rises, so repeated tests work and a stale value never replays on the next launch. The Test button therefore asks for a fresh notification and the panel says it appears while the game is running.
 
 ## Caches
 
