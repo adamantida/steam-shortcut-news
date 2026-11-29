@@ -116,6 +116,8 @@ The probe, the schema write and the overlay installer are the only backend metho
 
 Steam's overlay cannot show these unlocks: the emulator intercepts the Steamworks calls, so Steam never hears about them. The plugin therefore ships its own in-process overlay. The panel installs it per game under `steam_settings\load_dlls`; the renderer hooks `IDXGISwapChain::Present`, draws the toast itself and watches the emulator saves. The old GSE overlay is no longer offered: installing the plugin overlay flips `enable_experimental_overlay=0` in `configs.overlay.ini` when that legacy file exists, so the two overlays cannot show duplicate notifications.
 
+`overlay_status` reads the game's `steam_api64.dll` and `steam_api.dll` and reports `gseExperimental: true` only when the `load_dlls` string is present. The regular Goldberg build does not contain it; only its `experimental/` DLL can load the plugin overlay. The panel explains this once, links the official Goldberg page and offers a re-check, rather than asking the user to guess which build to download.
+
 ## Unlock watch and toasts
 
 `emulator_stamp({ appid })` stats the five fixed paths and answers the newest file time plus its store, with the same tie-break as the progress reader. It parses nothing, so it is cheap enough to poll once a minute.

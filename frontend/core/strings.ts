@@ -146,6 +146,11 @@ export type UiStrings = {
     readonly overlayTest: string;
     readonly overlayTestSent: string;
     readonly overlayRegularGse: string;
+    readonly overlayInstalledBlocked: string;
+    readonly overlayGseHint: string;
+    readonly overlayDownloadGse: string;
+    readonly overlayCheckAgain: string;
+    readonly overlayRendererLimit: string;
     readonly overlayFailed: string;
 
     // Settings
@@ -528,7 +533,12 @@ const EN: UiStrings = {
     overlayRemove: "Remove",
     overlayTest: "Test",
     overlayTestSent: "Test notification requested. It appears while the game is running.",
-    overlayRegularGse: "The installed GSE build has no overlay loader. Update GSE to an experimental build, otherwise the overlay cannot load.",
+    overlayRegularGse: "The regular Goldberg build cannot load external DLLs, so the in-game overlay cannot start.",
+    overlayInstalledBlocked: "The overlay is installed, but this Goldberg build cannot load it.",
+    overlayGseHint: "Download the latest official Goldberg build, then copy experimental\\steam_api64.dll over the game's steam_api64.dll (keep a backup) and restart the game.",
+    overlayDownloadGse: "Open the official Goldberg page",
+    overlayCheckAgain: "Check again",
+    overlayRendererLimit: "The in-game renderer uses D3D11; DX12 and Vulkan games keep the Steam-client toast.",
     overlayFailed: "Could not install the in-game notification overlay.",
 
     apiKeyLabel: "Steam Web API key",
@@ -707,7 +717,12 @@ const RU: UiStrings = {
     overlayRemove: "Удалить",
     overlayTest: "Проверить",
     overlayTestSent: "Тестовое уведомление запрошено. Оно появится, пока игра запущена.",
-    overlayRegularGse: "Установленная сборка GSE не умеет загружать оверлей. Нужна experimental-сборка GSE, иначе оверлей не загрузится.",
+    overlayRegularGse: "Обычная сборка Goldberg не умеет загружать внешние DLL, поэтому оверлей в игре не запускается.",
+    overlayInstalledBlocked: "Оверлей установлен, но эта сборка Goldberg не может его загрузить.",
+    overlayGseHint: "Скачайте свежую официальную сборку Goldberg и замените steam_api64.dll игры на experimental\\steam_api64.dll из архива (оригинал сохраните), затем перезапустите игру.",
+    overlayDownloadGse: "Открыть официальную страницу Goldberg",
+    overlayCheckAgain: "Проверить снова",
+    overlayRendererLimit: "Оверлей в игре работает через D3D11; в DX12 и Vulkan играх остаётся тост в клиенте Steam.",
     overlayFailed: "Не удалось установить оверлей уведомлений.",
 
     apiKeyLabel: "Ключ Steam Web API",

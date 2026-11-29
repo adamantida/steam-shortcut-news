@@ -10,6 +10,11 @@ export type OverlayStatus = {
     reason?: string;
 };
 
+/** True only when the game's steam_api DLL is readable but has no load_dlls hook. */
+export function overlayNeedsExperimental(status: OverlayStatus | null): boolean {
+    return status !== null && status.ok === true && status.gseExperimental !== true;
+}
+
 export type OverlayInstallRequest = {
     exePath: string;
     appid: number;

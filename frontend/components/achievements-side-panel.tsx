@@ -9,7 +9,7 @@ import {
     type EmulatorProbe,
 } from "../core/emulator-fix";
 import { getAppName, getShortcutExe, isShortcut } from "../core/library";
-import { openAchievementsPage } from "../core/navigation";
+import { GOLDBERG_URL, openAchievementsPage, openExternal } from "../core/navigation";
 import { loadAchievementsFor, resolveShortcut } from "../core/resolve";
 import type { AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
@@ -18,7 +18,7 @@ import type { Achievement, Mapping } from "../core/steam";
 import { useUnlockWatcher } from "../core/unlock-watch";
 import type { AchievementPanelStrings, UiStrings } from "../core/strings";
 import { useAchievementPanelStrings, useClientLanguage, useUiStrings } from "../core/use-language";
-import { installOverlay, overlayStatus, removeOverlay, testOverlay, type OverlayStatus } from "../core/overlay";
+import { installOverlay, overlayNeedsExperimental, overlayStatus, removeOverlay, testOverlay, type OverlayStatus } from "../core/overlay";
 import { useConfig, useMapping } from "../core/use-store";
 
 /** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
@@ -265,6 +265,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [overlayState, setOverlayState] = useState<OverlayStatus | null>(null);
     const [overlayBusy, setOverlayBusy] = useState(false);
     const [overlayMessage, setOverlayMessage] = useState("");
+    const [overlayMessageError, setOverlayMessageError] = useState(false);
     const [fixDismissed, setFixDismissed] = useState(false);
     const fixStageRef = useRef(fixStage);
     fixStageRef.current = fixStage;
@@ -345,6 +346,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     };
 
     const overlayExe = appid !== null ? getShortcutExe(appid) : "";
+    const needsExperimental = overlayNeedsExperimental(overlayState);
 
     const installInGame = async (): Promise<void> => {
         if (!overlayExe || appid === null || steamAppId === null) {
@@ -361,9 +363,13 @@ export function AchievementsSidePanel(): JSX.Element | null {
         });
         setOverlayBusy(false);
         if (result.ok) {
-            setOverlayMessage(result.gseExperimental ? ui.overlayInstalled : ui.overlayRegularGse);
+            // The regular-GSE warning is rendered by the persistent notice below;
+            // copying it here would show the same sentence twice.
+            setOverlayMessageError(false);
+            setOverlayMessage(result.gseExperimental ? ui.overlayInstalled : "");
             setOverlayState(await overlayStatus(overlayExe));
         } else {
+            setOverlayMessageError(true);
             setOverlayMessage(ui.overlayFailed);
         }
     };
@@ -375,6 +381,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setOverlayBusy(true);
         const removed = await removeOverlay(overlayExe);
         setOverlayBusy(false);
+        setOverlayMessageError(!removed);
         setOverlayMessage(removed ? "" : ui.overlayFailed);
         setOverlayState(await overlayStatus(overlayExe));
     };
@@ -384,7 +391,14 @@ export function AchievementsSidePanel(): JSX.Element | null {
             return;
         }
         const ok = await testOverlay(overlayExe);
+        setOverlayMessageError(!ok);
         setOverlayMessage(ok ? ui.overlayTestSent : ui.overlayFailed);
+    };
+
+    const checkOverlayAgain = (): void => {
+        setOverlayMessage("");
+        setOverlayMessageError(false);
+        setProbeTick((value) => value + 1);
     };
 
     const confirmFix = async (): Promise<void> => {
@@ -425,6 +439,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setFixStage("idle");
         setFixMessage("");
         setOverlayMessage("");
+        setOverlayMessageError(false);
         setFixDismissed(false);
         fixProbedRef.current = "";
     }, [appid]);
@@ -702,40 +717,71 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
                 {overlayExe ? (
                     <div style={{ marginBottom: 8, color: "#8f98a0", fontSize: 11, lineHeight: "16px" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                            <span style={{ flex: 1 }}>
-                                {overlayState?.installed ? ui.overlayInstalled : ui.overlayBody}
-                            </span>
-                            {overlayBusy ? (
-                                <Spinner style={{ width: 14, height: 14 }} />
-                            ) : overlayState?.installed ? (
-                                <>
-                                    <Focusable onActivate={() => void testInGame()} onClick={() => void testInGame()}>
-                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayTest}</span>
+                        {needsExperimental ? (
+                            <>
+                                <div style={{ color: "#e4a74a" }}>
+                                    {overlayState?.installed ? ui.overlayInstalledBlocked : ui.overlayRegularGse}
+                                </div>
+                                <div style={{ color: "#e4a74a", marginTop: 4 }}>{ui.overlayGseHint}</div>
+                                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
+                                    <Focusable
+                                        role="link"
+                                        onActivate={() => openExternal(GOLDBERG_URL)}
+                                        onClick={() => openExternal(GOLDBERG_URL)}
+                                    >
+                                        <span style={{ color: "#66c0f4", fontSize: 12, textDecoration: "underline" }}>
+                                            {ui.overlayDownloadGse}
+                                        </span>
                                     </Focusable>
-                                    <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
-                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
+                                    <Focusable onActivate={checkOverlayAgain} onClick={checkOverlayAgain}>
+                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayCheckAgain}</span>
                                     </Focusable>
-                                </>
-                            ) : (
-                                <Focusable onActivate={() => void installInGame()} onClick={() => void installInGame()}>
-                                    <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayInstall}</span>
-                                </Focusable>
-                            )}
-                        </div>
-                        {overlayState?.installed && !overlayState.gseExperimental ? (
-                            <div style={{ color: "#e4a74a", marginTop: 4 }}>{ui.overlayRegularGse}</div>
-                        ) : null}
-                        {overlayMessage ? (
-                            <div
-                                style={{
-                                    color: overlayState?.installed ? "#a4d007" : "#d94126",
-                                    marginTop: 4,
-                                }}
-                            >
-                                {overlayMessage}
-                            </div>
-                        ) : null}
+                                    {overlayState?.installed ? (
+                                        <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
+                                            <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
+                                        </Focusable>
+                                    ) : null}
+                                </div>
+                                {overlayMessage ? (
+                                    <div style={{ color: "#d94126", marginTop: 4 }}>{overlayMessage}</div>
+                                ) : null}
+                            </>
+                        ) : (
+                            <>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                    <span style={{ flex: 1 }}>
+                                        {overlayState?.installed ? ui.overlayInstalled : ui.overlayBody}
+                                    </span>
+                                    {overlayBusy ? (
+                                        <Spinner style={{ width: 14, height: 14 }} />
+                                    ) : overlayState?.installed ? (
+                                        <>
+                                            <Focusable onActivate={() => void testInGame()} onClick={() => void testInGame()}>
+                                                <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayTest}</span>
+                                            </Focusable>
+                                            <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
+                                                <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
+                                            </Focusable>
+                                        </>
+                                    ) : (
+                                        <Focusable onActivate={() => void installInGame()} onClick={() => void installInGame()}>
+                                            <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayInstall}</span>
+                                        </Focusable>
+                                    )}
+                                </div>
+                                {overlayMessage ? (
+                                    <div
+                                        style={{
+                                            color: overlayMessageError ? "#d94126" : "#a4d007",
+                                            marginTop: 4,
+                                        }}
+                                    >
+                                        {overlayMessage}
+                                    </div>
+                                ) : null}
+                            </>
+                        )}
+                        <div style={{ color: "#6f7880", marginTop: 6 }}>{ui.overlayRendererLimit}</div>
                     </div>
                 ) : null}
 

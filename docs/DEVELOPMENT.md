@@ -149,6 +149,18 @@ The overlay is a Rust cdylib in [overlay/](overlay/). It is loaded by the experi
 
 The DLL must be placed next to the plugin's `overlay/notification.wav` when packaging. For a local test, copy `overlay/target/release/shortcut_news_overlay.dll` to `overlay/shortcut_news_overlay.dll`, then use the achievements panel's install action or copy the DLL, WAV and `overlay.json` into `steam_settings\load_dlls` manually. `overlay.log` next to the DLL records hook, D2D and watcher errors.
 
+### Why the experimental Goldberg build
+
+The overlay is a separate DLL loaded by the emulator from `steam_settings\\load_dlls`. That hook exists only in the experimental Goldberg build: in the official Latest Build archive, the root `steam_api64.dll` has no `load_dlls` string, while `experimental/steam_api64.dll` does. The regular build therefore cannot load the overlay, and the plugin never replaces `steam_api64.dll` on its own.
+
+1. Open the [official Goldberg page](https://mr_goldberg.gitlab.io/goldberg_emulator/) and download **Latest Build**.
+2. From the archive, take `experimental/steam_api64.dll` for a 64-bit game (`experimental/steam_api.dll` for a 32-bit one), not the root `steam_api64.dll`.
+3. Keep a backup of the game's current DLL, replace it with the experimental one next to the game executable, and restart the game.
+4. Open the shortcut page again (or press **Check again** in the overlay section); `overlay_status` reads the new DLL and reports `gseExperimental: true`.
+5. The experimental build also blocks non-LAN connections. If the game needs them, follow its `experimental/Readme.txt` and create `disable_lan_only.txt` beside the DLL (or set the equivalent option in the fork's `configs.main.ini`).
+
+The in-process renderer is D3D11-only. DX12 and Vulkan games (for example Dragon's Dogma 2) keep the Steam-client toast; the overlay log will show that the D3D11 device could not be obtained.
+
 ### Launching the game for an overlay test
 
 `steam.exe -applaunch <shortcut appid>` can resolve a non-Steam shortcut to a different AppID and fail with `AppError_9` ("the game's configuration is unavailable"). Launch the desktop shortcut instead: `steam://rungameid/<shortcut id>`, where the id is the 64-bit form of the shortcut AppID (`appid << 32`). County of Fortune, for example, is `steam://rungameid/13838005983428739072` for shortcut AppID `3221911840`. Starting the game's exe directly also loads the overlay, but it skips Steam's launch path.

@@ -3,6 +3,8 @@ import { rememberSelection, rememberTab } from "./selection";
 
 export const NEWS_ROUTE = "/shortcut-news";
 export const API_KEY_URL = "https://steamcommunity.com/dev/apikey";
+/** The official Goldberg page; its Latest Build archive contains the experimental DLL. */
+export const GOLDBERG_URL = "https://mr_goldberg.gitlab.io/goldberg_emulator/";
 
 /** Steam keeps links inside the client, so the system browser is the sane target. */
 export function openExternal(url: string): void {

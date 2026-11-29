@@ -29,6 +29,7 @@ const model = await load("../frontend/core/achievements-model.ts");
 const dom = await load("../frontend/core/dom.ts");
 const unlocks = await load("../frontend/core/unlocks.ts");
 const emulatorSchema = await load("../frontend/core/emulator-schema.ts");
+const overlay = await load("../frontend/core/overlay.ts");
 
 // Runtime modules: the loader maps their extensionless imports and the Steam aliases.
 const api = await load("../frontend/core/api.ts");
@@ -743,6 +744,29 @@ test("isPlaceholderCandidate rejects boxes that are not the placeholder", () => 
     assert.equal(isCandidate(metrics({ visibility: "hidden" })), false, "hidden by visibility");
     assert.equal(isCandidate(metrics({ visibility: "collapse" })), false, "collapsed by visibility");
     assert.equal(isCandidate(metrics({ fixed: true })), false, "a fixed overlay is not the page placeholder");
+});
+
+/* ------------------------------------------------------------------ */
+/* overlay: the experimental-GSE notice                                */
+/* ------------------------------------------------------------------ */
+
+test("overlayNeedsExperimental only fires for a readable regular build", () => {
+    const needs = exported(overlay, "overlayNeedsExperimental");
+    const status = (overrides) => ({
+        ok: true,
+        installed: false,
+        dllPresent: false,
+        configPresent: false,
+        gseExperimental: true,
+        loadDir: "load_dlls",
+        ...overrides,
+    });
+
+    assert.equal(needs(null), false, "an unknown status is not a proven regular build");
+    assert.equal(needs(status({ ok: false })), false, "a failed status is not evidence");
+    assert.equal(needs(status({ gseExperimental: false })), true, "regular build needs experimental");
+    assert.equal(needs(status({ installed: true, gseExperimental: false })), true, "installed over regular still needs experimental");
+    assert.equal(needs(status({ gseExperimental: true })), false, "experimental build is ready");
 });
 
 /* ------------------------------------------------------------------ */
