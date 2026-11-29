@@ -6,7 +6,7 @@ import {
     noContextFailure,
     ok,
     parseFailure,
-    redactSecrets,
+    reasonFailure,
     type ApiFailure,
     type ApiResult,
 } from "./errors";
@@ -118,26 +118,41 @@ function isEnvelope(value: unknown): value is BackendEnvelope {
     return asObject(value) !== null && typeof (value as { ok?: unknown }).ok === "boolean";
 }
 
-/** Keep failure text free of the API key and of the request URL. */
+/**
+ * Keep failure text free of the API key, of the request URL and of backend reason
+ * words. invalid_url / internal / not_allowed become their own kinds with no text
+ * of their own; everything else is classified by the HTTP status.
+ */
 function failureFromMessage(message: string, status?: number): ApiFailure {
     const text = (message || "").trim();
     const match = text.match(/\bhttp\s+(\d{3})\b/i);
     const resolvedStatus = typeof status === "number" && status > 0 ? status : match ? Number(match[1]) : 0;
 
-    if (/not allowed|blocked request/i.test(text)) {
-        return { kind: "http", status: resolvedStatus, message: redactSecrets(text) || "That Steam request is not allowed" };
+    // Transport-level reasons only: a real HTTP status always wins over a body word.
+    const reason = resolvedStatus === 0 ? reasonFailure(text) : null;
+    if (reason) {
+        return reason;
     }
 
     return classifyFailure(resolvedStatus, text);
 }
 
+/**
+ * Failure from the backend envelope. The user-visible text is built from the body
+ * only; the internal reason word (forbidden, not_found, internal, ...) never
+ * reaches the user.
+ */
 function failureFromEnvelope(envelope: BackendEnvelope): ApiFailure {
-    const parts = [
-        typeof envelope.error === "string" ? envelope.error : "",
-        typeof envelope.body === "string" ? envelope.body : "",
-    ].filter((part) => part.length > 0);
-    const status = typeof envelope.status === "number" ? envelope.status : 0;
-    return failureFromMessage(parts.join(" ") || "Steam request failed", status);
+    const reason = typeof envelope.error === "string" ? envelope.error : "";
+    const body = typeof envelope.body === "string" ? envelope.body : "";
+    const status = typeof envelope.status === "number" && envelope.status > 0 ? envelope.status : 0;
+
+    const special = reasonFailure(reason, status, body);
+    if (special) {
+        return special;
+    }
+
+    return failureFromMessage(body, status);
 }
 
 function parsePayload<T>(value: unknown): ApiResult<T> {
@@ -158,17 +173,19 @@ function parsePayload<T>(value: unknown): ApiResult<T> {
     return fail(parseFailure("Steam sent an unexpected answer"));
 }
 
-/** Understand both the 0.3.0 { ok, status, body } envelope and the legacy raw JSON body. */
-function interpret<T>(raw: unknown): ApiResult<T> {
-    if (typeof raw !== "string") {
-        return parsePayload<T>(raw);
-    }
-
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(raw);
-    } catch {
-        return fail(parseFailure("Steam sent malformed JSON"));
+/**
+ * Understand both the 0.3.0 { ok, status, body } envelope and the legacy raw JSON body.
+ * A callable may hand the envelope back as JSON text or as a decoded table, so both
+ * shapes are unwrapped; the legacy top-level error object stays supported.
+ */
+export function interpret<T>(raw: unknown): ApiResult<T> {
+    let parsed: unknown = raw;
+    if (typeof raw === "string") {
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            return fail(parseFailure("Steam sent malformed JSON"));
+        }
     }
 
     if (isEnvelope(parsed)) {
@@ -180,7 +197,12 @@ function interpret<T>(raw: unknown): ApiResult<T> {
 
     const legacy = asObject(parsed);
     if (legacy && typeof legacy.error === "string") {
-        return fail(failureFromMessage(legacy.error));
+        return fail(
+            failureFromMessage(
+                legacy.error,
+                typeof legacy.status === "number" && legacy.status > 0 ? legacy.status : undefined,
+            ),
+        );
     }
 
     return parsePayload<T>(parsed);
@@ -204,7 +226,14 @@ async function request<T>(url: string): Promise<ApiResult<T>> {
             if (error instanceof RequestTimeout) {
                 return fail(classifyFailure(0, "Steam did not answer within 20 seconds"));
             }
-            return fail(classifyFailure(0, "The Steam connection is not available"));
+            // api_get may reject with the reason word itself; classify it instead of
+            // pretending every rejection is a network problem.
+            const message = error instanceof Error
+                ? error.message
+                : typeof error === "string"
+                    ? error
+                    : "";
+            return fail(failureFromMessage(message.trim() || "The Steam connection is not available"));
         }
     })();
 

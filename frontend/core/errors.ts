@@ -1,6 +1,20 @@
 /** Typed failures shared by the API layer, resolver and UI. Pure, no Steam globals. */
 
-export type ApiFailureKind = "auth" | "privacy" | "rate" | "server" | "network" | "http" | "parse" | "no-context";
+export type ApiFailureKind =
+    | "auth"
+    | "privacy"
+    | "rate"
+    | "server"
+    | "network"
+    | "http"
+    | "parse"
+    | "no-context"
+    /** The plugin asked the backend for an address the proxy refuses. */
+    | "invalid-url"
+    /** The plugin backend failed before Steam was reached. */
+    | "internal"
+    /** The backend whitelist blocked the request. */
+    | "not-allowed";
 
 export type ApiFailure = {
     kind: ApiFailureKind;
@@ -20,8 +34,16 @@ export function redactSecrets(value: string): string {
         .replace(/\bkey=[^&\s"']+/gi, "key=");
 }
 
+/**
+ * Backend reason words (forbidden, not_found, invalid_url, ...) are classification
+ * hints, never user text. A legacy raw-error payload can still carry one; drop it
+ * here so no path can print it verbatim when the status already explains the failure.
+ */
+const REASON_WORD = /^(?:forbidden|not_found|bad_request|unauthorized|invalid_url|internal|internal_error|not_allowed|rate_limited|server_error|network)$/i;
+
 function cleanBody(body: string): string {
-    return redactSecrets((body || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()).slice(0, MAX_MESSAGE);
+    const text = redactSecrets((body || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+    return REASON_WORD.test(text) ? "" : text.slice(0, MAX_MESSAGE);
 }
 
 /**
@@ -55,6 +77,43 @@ export function classifyFailure(status: number, body = ""): ApiFailure {
         return { kind: "server", status, message: message || "Steam is unavailable" };
     }
     return { kind: "http", status, message: message || "Steam request failed" };
+}
+
+/** Backend reason words that describe the proxy, not an HTTP answer. */
+const REASON_KINDS: Record<string, ApiFailureKind> = {
+    invalid_url: "invalid-url",
+    "invalid url": "invalid-url",
+    not_allowed: "not-allowed",
+    "not allowed": "not-allowed",
+    "blocked request": "not-allowed",
+    internal: "internal",
+    internal_error: "internal",
+};
+
+/**
+ * A backend reason word (invalid_url / internal / not_allowed) as its own failure kind.
+ * The reason itself is never user text: the message comes from the upstream body only.
+ * Only an exact reason word (or one wrapped behind a prefix like "api_get: invalid_url")
+ * counts, so ordinary error prose cannot hijack the kind. Returns null for HTTP-status
+ * reasons, which classifyFailure handles.
+ */
+export function reasonFailure(reason: string, status = 0, body = ""): ApiFailure | null {
+    const text = (reason || "").trim();
+    if (!text) {
+        return null;
+    }
+
+    const key = text.toLowerCase().replace(/\s+/g, " ");
+    let kind: ApiFailureKind | null = REASON_KINDS[key] ?? null;
+    if (!kind) {
+        const tail = key.split(/[:;|]/).pop() ?? "";
+        kind = REASON_KINDS[tail.trim()] ?? null;
+    }
+
+    if (!kind) {
+        return null;
+    }
+    return { kind, status: status > 0 ? status : 0, message: cleanBody(body) };
 }
 
 /** Steam sometimes answers 200 with success:false and an error string. */

@@ -111,22 +111,37 @@ export function getShortcutExe(appid: number): string {
     }
 }
 
-/** Every non-Steam shortcut in the library, alphabetically. */
-export function getShortcuts(): ShortcutInfo[] {
-    let apps: Array<{ appid: number; display_name?: string }> = [];
+/**
+ * Every non-Steam shortcut in the library, alphabetically.
+ * null means the library could not be read (the globals are missing or changed after
+ * a Steam update), which is not the same as an empty library: callers must render
+ * "unknown" for null and "nothing here" only for an actual empty array.
+ */
+export function getShortcuts(): ShortcutInfo[] | null {
+    let apps: Array<{ appid: number; display_name?: string }> | null = null;
 
     try {
-        apps = globals().collectionStore?.allAppsCollection?.allApps ?? [];
+        const collection = globals().collectionStore?.allAppsCollection?.allApps;
+        if (Array.isArray(collection)) {
+            apps = collection;
+        }
     } catch {
-        apps = [];
+        apps = null;
     }
 
-    if (apps.length === 0) {
+    if (!apps || apps.length === 0) {
         try {
-            apps = globals().appStore?.allApps ?? [];
+            const all = globals().appStore?.allApps;
+            if (Array.isArray(all) && (apps === null || all.length > 0)) {
+                apps = all;
+            }
         } catch {
-            apps = [];
+            // keep whatever an earlier read proved
         }
+    }
+
+    if (!apps) {
+        return null;
     }
 
     const seen = new Set<number>();

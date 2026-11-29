@@ -89,7 +89,7 @@ function emulatorProgress(
 
 /**
  * Merge schema, Steam player progress, worldwide rarity and (optionally) local
- * emulator progress. The progress matrix from docs/CONTRACTS.md is implemented here:
+ * emulator progress. The progress matrix from docs/CONTRACTS-0.2.0.md is implemented here:
  * Steam wins whenever it succeeded, the emulator only covers real local data,
  * and neither source ever invents a "0 of N" bar.
  */

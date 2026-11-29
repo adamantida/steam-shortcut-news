@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 
 import * as steam from "../frontend/core/steam.ts";
 import * as errors from "../frontend/core/errors.ts";
+import { resetCallables, setCallable } from "./helpers/steambrew-stub.mjs";
 
 async function load(specifier) {
     try {
@@ -28,6 +29,13 @@ const model = await load("../frontend/core/achievements-model.ts");
 const dom = await load("../frontend/core/dom.ts");
 const unlocks = await load("../frontend/core/unlocks.ts");
 const emulatorSchema = await load("../frontend/core/emulator-schema.ts");
+
+// Runtime modules: the loader maps their extensionless imports and the Steam aliases.
+const api = await load("../frontend/core/api.ts");
+const resolver = await load("../frontend/core/resolve.ts");
+const contextModule = await load("../frontend/core/context.ts");
+const libraryModule = await load("../frontend/core/library.ts");
+const useStoreModule = await load("../frontend/core/use-store.ts");
 
 /** Assert a module loaded and exports a function, then return it. */
 function exported(module, name) {
@@ -50,11 +58,20 @@ test("normalizeName keeps Cyrillic and drops diacritics", () => {
     assert.equal(steam.normalizeName("Ёж"), "еж");
 });
 
-test("normalizeName turns sequel numerals into arabic numbers", () => {
-    assert.equal(steam.normalizeName("Civilization V"), "civilization 5");
+test("normalizeName turns multi-letter sequel numerals into arabic numbers", () => {
     assert.equal(steam.normalizeName("Final Fantasy XIV"), "final fantasy 14");
     assert.equal(steam.normalizeName("Kingdom Come: Deliverance II"), "kingdom come deliverance 2");
     assert.equal(steam.normalizeName("Civilization VI"), "civilization 6");
+    assert.equal(steam.normalizeName("Grand Theft Auto IV"), "grand theft auto 4");
+    assert.equal(steam.normalizeName("Mega Man 11"), "mega man 11");
+});
+
+test("normalizeName leaves single-letter roman tokens alone", () => {
+    // "Mega Man X" is the X entry, not the tenth Mega Man (issue #7).
+    assert.equal(steam.normalizeName("Mega Man X"), "mega man x");
+    assert.equal(steam.normalizeName("Civilization V"), "civilization v");
+    assert.equal(steam.normalizeName("Mega Man X4"), "mega man x4");
+    assert.notEqual(steam.normalizeName("Mega Man X"), steam.normalizeName("Mega Man 10"));
 });
 
 test("normalizeName keeps the leading article and strips decorations", () => {
@@ -113,6 +130,15 @@ test("scoreName stays inside 0..100 and handles empties", () => {
     assert.equal(steam.scoreName("Portal", ""), 0);
     const unrelated = steam.scoreName("Portal", "Civilization V");
     assert.ok(unrelated >= 0 && unrelated <= 100, "score out of range: " + unrelated);
+});
+
+test("scoreName does not treat a lone X as the tenth sequel", () => {
+    assert.equal(steam.scoreName("Mega Man X", "Mega Man X"), 100);
+    assert.ok(
+        steam.scoreName("Mega Man X", "Mega Man 10") < 60,
+        "a lone X must not clear the store-match threshold",
+    );
+    assert.ok(steam.scoreName("Civilization V", "Civilization 5") < 100, "a lone V is not proof of a sequel");
 });
 
 test("pickBestMatch only compares store apps", () => {
@@ -383,7 +409,7 @@ function buildProgress(schema, player, global, emulator) {
     const result = build(schema, player, global, emulator);
     assert.ok(
         result && typeof result === "object",
-        "buildAchievements must return { achievements, progressSource } (docs/CONTRACTS.md)",
+        "buildAchievements must return { achievements, progressSource } (docs/CONTRACTS-0.2.0.md)",
     );
     assert.ok(Array.isArray(result.achievements), "buildAchievements().achievements must be an array");
     assert.ok(
@@ -843,4 +869,818 @@ test("emulator fix decisions sanitise, persist and clear", () => {
     clear();
     assert.deepEqual(loadAll(), {});
     delete globalThis.localStorage;
+});
+
+/* ------------------------------------------------------------------ */
+/* api: interpret and failure classification (#10, #14)                */
+/* ------------------------------------------------------------------ */
+
+/** A 0.3.0 JSON envelope as the Lua callable returns it. */
+function envelopeString(ok, status, body, error) {
+    return JSON.stringify({ ok, status, body, error, cached: false });
+}
+
+function okEnvelope(payload) {
+    const body = typeof payload === "string" ? payload : JSON.stringify(payload);
+    return envelopeString(true, 200, body, "");
+}
+
+function failEnvelope(error, body, status) {
+    return envelopeString(false, status === undefined ? 0 : status, body === undefined ? "" : body, error);
+}
+
+test("interpret unwraps an envelope from a JSON string and from a table (#14)", () => {
+    const interpret = exported(api, "interpret");
+    const payload = { appnews: { newsitems: [{ title: "Hello" }] } };
+
+    const fromString = interpret(envelopeString(true, 200, JSON.stringify(payload), ""));
+    assert.equal(fromString.error, null);
+    assert.deepEqual(fromString.data, payload);
+
+    const fromObject = interpret({ ok: true, status: 200, body: JSON.stringify(payload), error: "" });
+    assert.equal(fromObject.error, null);
+    assert.deepEqual(fromObject.data, payload, "a table envelope must unwrap too");
+
+    const bodyObject = interpret({ ok: true, status: 200, body: payload });
+    assert.deepEqual(bodyObject.data, payload, "a table body is the payload itself");
+
+    const plain = interpret(payload);
+    assert.deepEqual(plain.data, payload, "a legacy raw payload still passes through");
+
+    assert.equal(interpret("not json").error.kind, "parse");
+    assert.equal(interpret(42).error.kind, "parse");
+});
+
+test("interpret turns an envelope failure into body-only user text (#10)", () => {
+    const interpret = exported(api, "interpret");
+
+    const forbidden = interpret(failEnvelope("forbidden", "Access denied by Steam", 403));
+    assert.equal(forbidden.error.kind, "http");
+    assert.equal(forbidden.error.status, 403);
+    assert.equal(forbidden.error.message, "Access denied by Steam");
+    assert.ok(!forbidden.error.message.toLowerCase().includes("forbidden"), "the reason word must never be user text");
+
+    const missing = interpret(failEnvelope("not_found", "", 404));
+    assert.equal(missing.error.kind, "http");
+    assert.equal(missing.error.status, 404);
+    assert.ok(!missing.error.message.toLowerCase().includes("not_found"));
+
+    const noStatus = interpret(failEnvelope("forbidden", "", 0));
+    assert.equal(noStatus.error.kind, "network", "no status and no body is still a transport failure");
+});
+
+test("interpret gives invalid_url, internal and not_allowed their own kinds (#10)", () => {
+    const interpret = exported(api, "interpret");
+
+    const invalid = interpret(failEnvelope("invalid_url", "only https URLs are supported"));
+    assert.equal(invalid.error.kind, "invalid-url");
+    assert.equal(invalid.error.status, 0);
+    assert.equal(invalid.error.message, "only https URLs are supported");
+
+    const internal = interpret(failEnvelope("internal", ""));
+    assert.equal(internal.error.kind, "internal");
+    assert.equal(internal.error.message, "", "the backend reason is not user text");
+
+    const blocked = interpret({ ok: false, status: 0, error: "not_allowed", body: "endpoint not allowed" });
+    assert.equal(blocked.error.kind, "not-allowed");
+
+    const legacyString = interpret(JSON.stringify({ status: 0, error: "invalid_url" }));
+    assert.equal(legacyString.error.kind, "invalid-url", "the legacy string error object stays supported");
+
+    const legacyObject = interpret({ status: 0, error: "internal" });
+    assert.equal(legacyObject.error.kind, "internal", "a decoded legacy error object is classified too");
+});
+
+test("request classifies api_get rejections instead of calling them network (#10)", async () => {
+    const fetchGlobalPercentages = exported(api, "fetchGlobalPercentages");
+    resetCallables();
+    try {
+        const cases = [["invalid_url", "invalid-url"], ["internal", "internal"], ["not_allowed", "not-allowed"]];
+        for (const pair of cases) {
+            setCallable("api_get", async () => {
+                throw new Error(pair[0]);
+            });
+            const result = await fetchGlobalPercentages(730);
+            assert.equal(result.error.kind, pair[1], pair[0] + " must keep its own kind");
+            assert.equal(result.error.status, 0);
+        }
+
+        setCallable("api_get", async () => {
+            throw new Error("socket hang up");
+        });
+        const network = await fetchGlobalPercentages(731);
+        assert.equal(network.error.kind, "network");
+
+        setCallable("api_get", async () => {
+            throw new Error("fetch failed: internal server error");
+        });
+        const prose = await fetchGlobalPercentages(732);
+        assert.equal(prose.error.kind, "network", "ordinary prose must not hijack the internal kind");
+    } finally {
+        resetCallables();
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* runtime helpers: storage, callables, config                         */
+/* ------------------------------------------------------------------ */
+
+/** A fresh Map-backed localStorage so each test starts from a known store. */
+function installStorage() {
+    const data = new Map();
+    globalThis.localStorage = {
+        get length() {
+            return data.size;
+        },
+        key(index) {
+            return Array.from(data.keys())[index] ?? null;
+        },
+        getItem(key) {
+            const name = String(key);
+            return data.has(name) ? data.get(name) : null;
+        },
+        setItem(key, value) {
+            data.set(String(key), String(value));
+        },
+        removeItem(key) {
+            data.delete(String(key));
+        },
+        clear() {
+            data.clear();
+        },
+    };
+    return data;
+}
+
+function baseConfig(overrides) {
+    return {
+        apiKey: "",
+        language: "english",
+        autoResolve: true,
+        showHiddenAchievements: false,
+        readEmulatorStores: true,
+        showUnlockToasts: true,
+        ...(overrides || {}),
+    };
+}
+
+function contextPayload(steamid64, known) {
+    return JSON.stringify({
+        steamid64,
+        steamid_known: known === undefined ? true : known,
+        steam_path: "C:/Steam",
+        userdata_path: "C:/Steam/userdata",
+    });
+}
+
+/** Wait until a stubbed callable has actually been entered. */
+async function waitFor(predicate, label) {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (predicate()) {
+            return;
+        }
+        await new Promise((resolveTick) => setImmediate(resolveTick));
+    }
+    assert.fail("timed out waiting for " + label);
+}
+
+/** url of the api_get argument, as the stub receives it. */
+function requestedUrl(args) {
+    return String(args && args.url ? args.url : "");
+}
+
+/* ------------------------------------------------------------------ */
+/* resolve: owned games cache generation, TTL and force (#12)          */
+/* ------------------------------------------------------------------ */
+
+test("owned games are cached for an hour and force bypasses the cache (#12)", async () => {
+    installStorage();
+    const getOwnedGames = exported(resolver, "getOwnedGames");
+    const invalidateOwnedGames = exported(resolver, "invalidateOwnedGames");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    invalidateOwnedGames();
+    resetCallables();
+
+    let calls = 0;
+    setCallable("get_context", async () => contextPayload("76561198000000101"));
+    setCallable("api_get", async () => {
+        calls += 1;
+        return okEnvelope({ response: { game_count: 1, games: [{ appid: 10, name: "Game " + calls }] } });
+    });
+
+    const realNow = Date.now;
+    let now = 1000000000;
+    Date.now = () => now;
+    try {
+        const first = await getOwnedGames(baseConfig({ apiKey: "KEY" }));
+        assert.deepEqual(first.games.map((game) => game.name), ["Game 1"]);
+        assert.equal(first.visible, true);
+        assert.equal(first.error, null);
+        assert.equal(calls, 1);
+
+        const fromCache = await getOwnedGames(baseConfig({ apiKey: "KEY" }));
+        assert.deepEqual(fromCache.games.map((game) => game.name), ["Game 1"], "a second read is served from the cache");
+        assert.equal(calls, 1);
+
+        now += 60 * 60 * 1000 + 1;
+        const expired = await getOwnedGames(baseConfig({ apiKey: "KEY" }));
+        assert.deepEqual(expired.games.map((game) => game.name), ["Game 2"], "the hour TTL expired");
+        assert.equal(calls, 2);
+
+        const forced = await getOwnedGames(baseConfig({ apiKey: "KEY" }), { force: true });
+        assert.deepEqual(forced.games.map((game) => game.name), ["Game 3"], "force must still refetch");
+        assert.equal(calls, 3);
+    } finally {
+        Date.now = realNow;
+        resetCallables();
+        clearContextCache();
+        invalidateOwnedGames();
+    }
+});
+
+test("invalidating owned games drops a stale in-flight answer (#12)", async () => {
+    installStorage();
+    const getOwnedGames = exported(resolver, "getOwnedGames");
+    const invalidateOwnedGames = exported(resolver, "invalidateOwnedGames");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    invalidateOwnedGames();
+    resetCallables();
+
+    let calls = 0;
+    let firstStarted = false;
+    let releaseFirst;
+    const firstGate = new Promise((resolveGate) => {
+        releaseFirst = resolveGate;
+    });
+    setCallable("get_context", async () => contextPayload("76561198000000102"));
+    setCallable("api_get", async () => {
+        calls += 1;
+        if (calls === 1) {
+            firstStarted = true;
+            await firstGate;
+            return okEnvelope({ response: { game_count: 1, games: [{ appid: 1, name: "Stale" }] } });
+        }
+        return okEnvelope({ response: { game_count: 1, games: [{ appid: 2, name: "Fresh" }] } });
+    });
+
+    try {
+        const pending = getOwnedGames(baseConfig({ apiKey: "KEY" }));
+        await waitFor(() => firstStarted, "the first owned-games request");
+
+        invalidateOwnedGames();
+        releaseFirst();
+
+        const stale = await pending;
+        assert.deepEqual(stale.games.map((game) => game.name), ["Stale"], "the caller still gets the answer it asked for");
+
+        const fresh = await getOwnedGames(baseConfig({ apiKey: "KEY" }));
+        assert.deepEqual(fresh.games.map((game) => game.name), ["Fresh"]);
+        assert.equal(calls, 2, "the stale generation must not repopulate the cache");
+    } finally {
+        resetCallables();
+        clearContextCache();
+        invalidateOwnedGames();
+    }
+});
+
+test("getOwnedGames keeps ownership unknown for an unproven account (#13)", async () => {
+    installStorage();
+    const getOwnedGames = exported(resolver, "getOwnedGames");
+    const invalidateOwnedGames = exported(resolver, "invalidateOwnedGames");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    invalidateOwnedGames();
+    resetCallables();
+
+    let apiCalls = 0;
+    setCallable("get_context", async () => contextPayload("", false));
+    setCallable("api_get", async () => {
+        apiCalls += 1;
+        throw new Error("the library must not be requested without a proven account");
+    });
+    try {
+        const result = await getOwnedGames(baseConfig({ apiKey: "KEY" }));
+        assert.deepEqual(result, { games: null, visible: false, error: null });
+        assert.equal(apiCalls, 0);
+    } finally {
+        resetCallables();
+        clearContextCache();
+        invalidateOwnedGames();
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* resolve: manual wins, no unverified persistence (#6, #8)            */
+/* ------------------------------------------------------------------ */
+
+test("resolveShortcut keeps a manual mapping saved while it was resolving (#6)", async () => {
+    installStorage();
+    const resolveShortcut = exported(resolver, "resolveShortcut");
+    const loadMapping = exported(store, "loadMapping");
+    const saveMapping = exported(store, "saveMapping");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    resetCallables();
+
+    let searchStarted = false;
+    let releaseSearch;
+    const searchGate = new Promise((resolveGate) => {
+        releaseSearch = resolveGate;
+    });
+    setCallable("get_context", async () => contextPayload("76561198000000103"));
+    setCallable("api_get", async (args) => {
+        const url = requestedUrl(args);
+        if (url.includes("storesearch")) {
+            searchStarted = true;
+            await searchGate;
+            return okEnvelope({ items: [{ id: 620, name: "Portal 2", type: "app" }] });
+        }
+        if (url.includes("appdetails")) {
+            return okEnvelope({ "620": { success: true, data: { name: "Portal 2", type: "game" } } });
+        }
+        throw new Error("unexpected url " + url);
+    });
+
+    try {
+        const pending = resolveShortcut({ appid: 3120000000, name: "Portal 2" }, baseConfig());
+        await waitFor(() => searchStarted, "the store search");
+
+        saveMapping({
+            "3120000000": {
+                appid: 3120000000,
+                steamAppId: 400,
+                name: "Portal (manual)",
+                source: "manual",
+                confirmed: true,
+            },
+        });
+        releaseSearch();
+
+        const result = await pending;
+        assert.equal(result.steamAppId, 400, "the explicit AppID must win over the in-flight guess");
+        assert.equal(result.source, "manual");
+        assert.equal(loadMapping()["3120000000"].steamAppId, 400);
+        assert.equal(loadMapping()["3120000000"].source, "manual");
+    } finally {
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("resolveShortcut never persists an unverified store guess (#8)", async () => {
+    installStorage();
+    const resolveShortcut = exported(resolver, "resolveShortcut");
+    const loadMapping = exported(store, "loadMapping");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    resetCallables();
+
+    setCallable("get_context", async () => contextPayload("76561198000000104"));
+    setCallable("api_get", async (args) => {
+        const url = requestedUrl(args);
+        if (url.includes("storesearch")) {
+            return okEnvelope({ items: [{ id: 730, name: "Some Game", type: "app" }] });
+        }
+        return failEnvelope("server_error", "upstream down", 500);
+    });
+
+    try {
+        const result = await resolveShortcut({ appid: 3120000001, name: "Some Game" }, baseConfig());
+        assert.equal(result, null, "an unverifiable guess is not a mapping");
+        assert.deepEqual(loadMapping(), {}, "and must not be written to storage");
+    } finally {
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("resolveShortcut persists a store mapping only after appdetails verified it", async () => {
+    installStorage();
+    const resolveShortcut = exported(resolver, "resolveShortcut");
+    const loadMapping = exported(store, "loadMapping");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    resetCallables();
+
+    setCallable("get_context", async () => contextPayload("76561198000000105"));
+    setCallable("api_get", async (args) => {
+        const url = requestedUrl(args);
+        if (url.includes("storesearch")) {
+            return okEnvelope({ items: [{ id: 620, name: "Portal 2", type: "app" }] });
+        }
+        if (url.includes("appdetails")) {
+            return okEnvelope({ "620": { success: true, data: { name: "Portal 2", type: "game" } } });
+        }
+        throw new Error("unexpected url " + url);
+    });
+
+    try {
+        const result = await resolveShortcut({ appid: 3120000002, name: "Portal 2" }, baseConfig());
+        assert.equal(result.steamAppId, 620);
+        assert.equal(result.source, "store");
+        assert.equal(result.verified, true);
+        assert.equal(loadMapping()["3120000002"].verified, true);
+    } finally {
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("resolveShortcut retries a legacy unverified store mapping (#8)", async () => {
+    installStorage();
+    const resolveShortcut = exported(resolver, "resolveShortcut");
+    const loadMapping = exported(store, "loadMapping");
+    const saveMapping = exported(store, "saveMapping");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    resetCallables();
+
+    saveMapping({
+        "3120000003": {
+            appid: 3120000003,
+            steamAppId: 400,
+            name: "Portal",
+            source: "store",
+            confirmed: false,
+        },
+    });
+
+    setCallable("get_context", async () => contextPayload("76561198000000106"));
+    setCallable("api_get", async (args) => {
+        const url = requestedUrl(args);
+        if (url.includes("storesearch")) {
+            return okEnvelope({ items: [{ id: 620, name: "Portal 2", type: "app" }] });
+        }
+        if (url.includes("appdetails")) {
+            return okEnvelope({ "620": { success: true, data: { name: "Portal 2", type: "game" } } });
+        }
+        throw new Error("unexpected url " + url);
+    });
+
+    try {
+        const result = await resolveShortcut({ appid: 3120000003, name: "Portal 2" }, baseConfig());
+        assert.equal(result.steamAppId, 620, "the legacy guess was re-resolved");
+        assert.equal(result.verified, true);
+        assert.equal(loadMapping()["3120000003"].verified, true);
+    } finally {
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("resolveShortcut returns a legacy mapping unchanged when the retry fails (#8)", async () => {
+    installStorage();
+    const resolveShortcut = exported(resolver, "resolveShortcut");
+    const loadMapping = exported(store, "loadMapping");
+    const saveMapping = exported(store, "saveMapping");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    resetCallables();
+
+    saveMapping({
+        "3120000004": {
+            appid: 3120000004,
+            steamAppId: 400,
+            name: "Portal",
+            source: "store",
+            confirmed: false,
+        },
+    });
+    const legacy = loadMapping()["3120000004"];
+
+    setCallable("get_context", async () => contextPayload("76561198000000107"));
+    setCallable("api_get", async () => failEnvelope("network", ""));
+
+    try {
+        const result = await resolveShortcut({ appid: 3120000004, name: "Portal" }, baseConfig());
+        assert.deepEqual(result, legacy, "the stored entry is still returned");
+        assert.deepEqual(loadMapping()["3120000004"], legacy, "and it is not rewritten");
+    } finally {
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("resolveShortcut trusts manual, owned and verified mappings without any request", async () => {
+    installStorage();
+    const resolveShortcut = exported(resolver, "resolveShortcut");
+    const saveMapping = exported(store, "saveMapping");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    clearContextCache();
+    resetCallables();
+
+    let calls = 0;
+    setCallable("get_context", async () => {
+        calls += 1;
+        return contextPayload("76561198000000108");
+    });
+    setCallable("api_get", async () => {
+        calls += 1;
+        throw new Error("a final mapping must not hit the network");
+    });
+
+    try {
+        const finals = [
+            { source: "manual", confirmed: true },
+            { source: "owned", confirmed: true },
+            { source: "store", confirmed: false, verified: true },
+        ];
+        for (const entry of finals) {
+            const mapping = {
+                appid: 3120000005,
+                steamAppId: 400,
+                name: "Portal",
+                source: entry.source,
+                confirmed: entry.confirmed,
+            };
+            if (entry.verified !== undefined) {
+                mapping.verified = entry.verified;
+            }
+            saveMapping({ "3120000005": mapping });
+            const result = await resolveShortcut({ appid: 3120000005, name: "Portal" }, baseConfig());
+            assert.equal(result.source, entry.source);
+            assert.equal(result.steamAppId, 400);
+        }
+        assert.equal(calls, 0, "no context lookup and no API call for a final mapping");
+    } finally {
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* context: steamidKnown and account switches (#13)                    */
+/* ------------------------------------------------------------------ */
+
+test("getContext parses steamid_known, including an honest unknown account (#13)", async () => {
+    installStorage();
+    const getContext = exported(contextModule, "getContext");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    resetCallables();
+    clearContextCache();
+
+    try {
+        setCallable("get_context", async () => contextPayload("76561198000000201", true));
+        const known = await getContext();
+        assert.equal(known.steamid64, "76561198000000201");
+        assert.equal(known.steamidKnown, true);
+        assert.equal(known.userdataPath, "C:/Steam/userdata");
+
+        clearContextCache();
+        setCallable("get_context", async () => contextPayload("", false));
+        const unknown = await getContext();
+        assert.ok(unknown, "an empty id with steamid_known=false is a valid unknown context");
+        assert.equal(unknown.steamid64, "");
+        assert.equal(unknown.steamidKnown, false);
+
+        clearContextCache();
+        setCallable("get_context", async () => JSON.stringify({ steamid64: "76561198000000202" }));
+        const legacy = await getContext();
+        assert.equal(legacy.steamidKnown, true, "an older backend has no flag; a non-empty id is its proof");
+
+        clearContextCache();
+        setCallable("get_context", async () => JSON.stringify({ steamid64: "" }));
+        assert.equal(await getContext(), null, "no id and no flag is not a context");
+    } finally {
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("getContext drops the cache when Steam reports another account (#13)", async () => {
+    installStorage();
+    const getContext = exported(contextModule, "getContext");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    resetCallables();
+    clearContextCache();
+
+    setCallable("get_context", async () => contextPayload("76561198000000203", true));
+    const before = await getContext();
+    assert.equal(before.steamid64, "76561198000000203");
+
+    globalThis.SteamClient = {
+        User: {
+            GetCurrentUser: () => ({ steamid: "76561198000000204" }),
+        },
+    };
+    try {
+        setCallable("get_context", async () => contextPayload("76561198000000204", true));
+        const after = await getContext();
+        assert.equal(after.steamid64, "76561198000000204", "the cached previous account must be dropped");
+    } finally {
+        delete globalThis.SteamClient;
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("getContext refuses an in-flight answer for a previous account (#13)", async () => {
+    installStorage();
+    const getContext = exported(contextModule, "getContext");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    resetCallables();
+    clearContextCache();
+
+    let answerStarted = false;
+    let releaseAnswer;
+    const gate = new Promise((resolveGate) => {
+        releaseAnswer = resolveGate;
+    });
+    setCallable("get_context", async () => {
+        answerStarted = true;
+        await gate;
+        return contextPayload("76561198000000205", true);
+    });
+
+    globalThis.SteamClient = {
+        User: {
+            GetCurrentUser: () => ({ steamid: "76561198000000206" }),
+        },
+    };
+    try {
+        const pending = getContext();
+        await waitFor(() => answerStarted, "the context call");
+        releaseAnswer();
+        assert.equal(await pending, null, "an answer for the old account must not be returned");
+
+        setCallable("get_context", async () => contextPayload("76561198000000206", true));
+        const after = await getContext();
+        assert.equal(after.steamid64, "76561198000000206");
+    } finally {
+        delete globalThis.SteamClient;
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("loadAchievementsFor never asks player stats for an unproven account (#13)", async () => {
+    installStorage();
+    const loadAchievementsFor = exported(resolver, "loadAchievementsFor");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    const invalidateOwnedGames = exported(resolver, "invalidateOwnedGames");
+    clearContextCache();
+    invalidateOwnedGames();
+    resetCallables();
+
+    const urls = [];
+    setCallable("get_context", async () => contextPayload("", false));
+    setCallable("api_get", async (args) => {
+        const url = requestedUrl(args);
+        urls.push(url);
+        if (url.includes("GetOwnedGames")) {
+            throw new Error("no owned games request without an account");
+        }
+        if (url.includes("GetSchemaForGame")) {
+            return okEnvelope({
+                game: {
+                    availableGameStats: {
+                        achievements: [
+                            { name: "first", displayName: "First", description: "", icon: "", icongray: "" },
+                        ],
+                    },
+                },
+            });
+        }
+        if (url.includes("GetGlobalAchievementPercentagesForApp")) {
+            return okEnvelope({ achievementpercentages: { achievements: [{ name: "first", percent: "50.0" }] } });
+        }
+        if (url.includes("GetPlayerAchievements")) {
+            throw new Error("player stats must not be requested for an unproven account");
+        }
+        throw new Error("unexpected url " + url);
+    });
+
+    try {
+        const view = await loadAchievementsFor(730, baseConfig({ apiKey: "KEY", readEmulatorStores: false }));
+        assert.equal(view.hasApiKey, true);
+        assert.equal(view.owned, null);
+        assert.equal(view.progressSource, null);
+        assert.equal(view.progressError.kind, "no-context");
+        assert.equal(view.achievements.length, 1);
+        assert.ok(urls.some((url) => url.includes("GetSchemaForGame")), "the list is still loaded");
+    } finally {
+        resetCallables();
+        clearContextCache();
+        invalidateOwnedGames();
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* library: unknown vs empty (#9)                                      */
+/* ------------------------------------------------------------------ */
+
+test("getShortcuts returns null when the library cannot be read (#9)", () => {
+    const getShortcuts = exported(libraryModule, "getShortcuts");
+    try {
+        delete globalThis.collectionStore;
+        delete globalThis.appStore;
+        assert.equal(getShortcuts(), null, "no globals at all is unknown, not empty");
+
+        globalThis.collectionStore = { allAppsCollection: { allApps: "not an array" } };
+        globalThis.appStore = { allApps: 42 };
+        assert.equal(getShortcuts(), null, "non-arrays are unknown");
+
+        globalThis.collectionStore = {
+            get allAppsCollection() {
+                throw new Error("collection store unavailable");
+            },
+        };
+        globalThis.appStore = {
+            get allApps() {
+                throw new Error("app store unavailable");
+            },
+        };
+        assert.equal(getShortcuts(), null, "two throwing globals are unknown");
+    } finally {
+        delete globalThis.collectionStore;
+        delete globalThis.appStore;
+    }
+});
+
+test("getShortcuts returns [] only after a successful empty read (#9)", () => {
+    const getShortcuts = exported(libraryModule, "getShortcuts");
+    try {
+        globalThis.collectionStore = { allAppsCollection: { allApps: [] } };
+        delete globalThis.appStore;
+        assert.deepEqual(getShortcuts(), [], "a successful empty read is an empty library");
+
+        globalThis.collectionStore = {
+            allAppsCollection: {
+                allApps: [
+                    { appid: 3120000000, display_name: "Doom (1993)" },
+                    { appid: 730, display_name: "Counter-Strike 2" },
+                ],
+            },
+        };
+        globalThis.appStore = { allApps: [] };
+        const shortcuts = getShortcuts();
+        assert.equal(shortcuts.length, 1, "only the shortcut AppID survives");
+        assert.equal(shortcuts[0].appid, 3120000000);
+        assert.equal(shortcuts[0].name, "Doom (1993)");
+
+        delete globalThis.collectionStore;
+        globalThis.appStore = { allApps: [{ appid: 3120000001, display_name: "Quake" }] };
+        assert.deepEqual(getShortcuts(), [{ appid: 3120000001, name: "Quake" }], "appStore.allApps is the fallback");
+    } finally {
+        delete globalThis.collectionStore;
+        delete globalThis.appStore;
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* use-store: value-stable snapshots (#26)                             */
+/* ------------------------------------------------------------------ */
+
+test("configsEqual and mappingsEqual compare values, not identity", () => {
+    const configsEqual = exported(useStoreModule, "configsEqual");
+    const mappingsEqual = exported(useStoreModule, "mappingsEqual");
+
+    const config = baseConfig();
+    assert.equal(configsEqual(config, { ...config }), true);
+    assert.equal(configsEqual(config, { ...config, showHiddenAchievements: true }), false);
+    assert.equal(configsEqual(config, { ...config, apiKey: "KEY" }), false);
+
+    const mapping = { appid: 1, steamAppId: 2, name: "Portal", source: "manual", confirmed: true };
+    assert.equal(mappingsEqual({ "1": mapping }, { "1": { ...mapping } }), true);
+    assert.equal(mappingsEqual({ "1": mapping }, { "1": { ...mapping, verified: false } }), false);
+    assert.equal(mappingsEqual({ "1": mapping }, { "1": { ...mapping, name: "Portal 2" } }), false);
+    assert.equal(mappingsEqual({ "1": mapping }, {}), false);
+    assert.equal(mappingsEqual({ "1": mapping }, { "2": { ...mapping } }), false);
+});
+
+test("readStableConfig and readStableMapping keep identity while values are equal (#26)", () => {
+    installStorage();
+    const readStableConfig = exported(useStoreModule, "readStableConfig");
+    const readStableMapping = exported(useStoreModule, "readStableMapping");
+    const saveConfig = exported(store, "saveConfig");
+    const saveMapping = exported(store, "saveMapping");
+
+    const configA = readStableConfig();
+    const configB = readStableConfig();
+    assert.equal(configA, configB, "an unchanged config keeps its previous object");
+
+    saveConfig({ ...configA, apiKey: "STABLE-KEY" });
+    const configC = readStableConfig();
+    assert.notEqual(configC, configA, "a real change produces a new object");
+    assert.equal(configC.apiKey, "STABLE-KEY");
+
+    const mappingA = readStableMapping();
+    const mappingB = readStableMapping();
+    assert.equal(mappingA, mappingB, "an unchanged mapping keeps its previous object");
+
+    saveMapping({
+        "3120000000": { appid: 3120000000, steamAppId: 730, name: "CS", source: "owned", confirmed: true },
+    });
+    const mappingC = readStableMapping();
+    assert.notEqual(mappingC, mappingA);
+    assert.equal(mappingC["3120000000"].steamAppId, 730);
+
+    // A save that repeats the stored values must not disturb identity: that is the
+    // extra refetch this issue is about.
+    saveMapping(mappingC);
+    assert.equal(readStableMapping(), mappingC, "a no-op save must not invalidate the snapshot");
+    saveConfig(configC);
+    assert.equal(readStableConfig(), configC, "a no-op save must not invalidate the config snapshot");
 });

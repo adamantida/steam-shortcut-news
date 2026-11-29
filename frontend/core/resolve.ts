@@ -55,6 +55,11 @@ type OwnedCacheEntry = {
 
 let ownedCache: OwnedCacheEntry | null = null;
 let ownedInFlight: { key: string; promise: Promise<OwnedGamesResult> } | null = null;
+/**
+ * Bumped by invalidateOwnedGames(). A response from an older generation still reaches
+ * its caller but must not repopulate the cache after the user asked for a fresh read.
+ */
+let ownedGeneration = 0;
 
 /**
  * Games in the account's library, cached for an hour per key + account.
@@ -73,6 +78,10 @@ export async function getOwnedGames(
     if (!context) {
         return { games: null, visible: false, error: noContextFailure() };
     }
+    if (!context.steamidKnown || !context.steamid64) {
+        // A valid but unknown account is not an error: ownership simply stays unknown.
+        return { games: null, visible: false, error: null };
+    }
 
     const key = `${apiKey}|${context.steamid64}`;
 
@@ -84,6 +93,7 @@ export async function getOwnedGames(
         return ownedInFlight.promise;
     }
 
+    const generation = ownedGeneration;
     const promise = (async (): Promise<OwnedGamesResult> => {
         const result = await fetchOwnedGames(apiKey, context.steamid64);
         if (result.error) {
@@ -97,7 +107,12 @@ export async function getOwnedGames(
             visible: result.data.visible,
             expires: Date.now() + OWNED_TTL_MS,
         };
-        ownedCache = snapshot;
+        // invalidateOwnedGames() may have run while this request was in flight: a
+        // stale answer must not poison the cache for a fresh hour. The caller still
+        // gets the answer it asked for.
+        if (generation === ownedGeneration) {
+            ownedCache = snapshot;
+        }
 
         return { games: snapshot.games, visible: snapshot.visible, error: null };
     })();
@@ -114,34 +129,62 @@ export async function getOwnedGames(
 
 /** Forget the library cache, e.g. after the user fixes their privacy settings. */
 export function invalidateOwnedGames(): void {
+    ownedGeneration += 1;
     ownedCache = null;
     ownedInFlight = null;
 }
 
+/**
+ * Persist a resolved mapping unless a manual choice arrived while the resolution was
+ * running: an explicit user decision always wins over an in-flight auto guess.
+ */
 function remember(mapping: Mapping): Mapping {
     const all = loadMapping();
-    all[String(mapping.appid)] = mapping;
+    const key = String(mapping.appid);
+    const existing = all[key];
+    if (existing && existing.source === "manual") {
+        return existing;
+    }
+    all[key] = mapping;
     saveMapping(all);
     return mapping;
 }
 
+/** A mapping that must not be re-resolved: explicit, library-confirmed, or verified. */
+function isFinalMapping(mapping: Mapping): boolean {
+    if (mapping.source === "manual" || mapping.source === "owned") {
+        return true;
+    }
+    return mapping.source === "store" && mapping.verified === true;
+}
+
 /**
  * Map a shortcut to a Steam AppID.
- * A cached (possibly manual) mapping always wins; then an exact owned-game match;
- * then the store search, where the best candidate must confirm as a game via appdetails.
+ * A manual/owned/verified mapping always wins. A legacy unverified store guess is
+ * retried once; if the retry fails the old entry is returned unchanged. A fresh
+ * store guess is persisted only after appdetails confirmed it.
  */
 export async function resolveShortcut(
     shortcut: ShortcutRef,
     config: Config,
 ): Promise<Mapping | null> {
     const cached = loadMapping()[String(shortcut.appid)];
-    if (cached) {
+    if (cached && isFinalMapping(cached)) {
         return cached;
     }
     if (!config.autoResolve) {
-        return null;
+        return cached ?? null;
     }
 
+    const resolved = await resolveFromScratch(shortcut, config);
+    return resolved ?? cached ?? null;
+}
+
+/** Owned-game lookup, then the store search, where appdetails must confirm the match. */
+async function resolveFromScratch(
+    shortcut: ShortcutRef,
+    config: Config,
+): Promise<Mapping | null> {
     // Resolve the account first: the owned cache and the player stats share it.
     await getContext();
 
@@ -177,13 +220,11 @@ export async function resolveShortcut(
         return null;
     }
 
-    let answered = false;
     for (const candidate of candidates) {
         const details = await fetchAppDetails(candidate.item.id, config.language);
         if (details.error) {
             continue;
         }
-        answered = true;
 
         const data = details.data;
         if (!data || data.type !== "game") {
@@ -205,20 +246,10 @@ export async function resolveShortcut(
         });
     }
 
-    if (answered) {
-        // Every candidate that reached appdetails was rejected: do not guess.
-        return null;
-    }
-
-    // appdetails is unavailable (older backend); keep the unverified store guess.
-    const best = candidates[0].item;
-    return remember({
-        appid: shortcut.appid,
-        steamAppId: best.id,
-        name: best.name,
-        source: "store",
-        confirmed: false,
-    });
+    // Every candidate was rejected, or appdetails never answered (transient outage,
+    // older backend). Either way this is a guess: never persist it, because a stored
+    // mapping wins forever and would never be retried.
+    return null;
 }
 
 function safeAppId(value: number, fallback: number): number {
@@ -254,7 +285,9 @@ export async function loadAchievementsFor(
         ownedResult.games === null ? null : ownedResult.games.some((game) => game.appid === steamAppId);
 
     const context = await getContext();
-    const askPlayer = owned !== false && context !== null;
+    // Without a proven SteamID, GetPlayerAchievements would describe the wrong account.
+    const steamidKnown = context !== null && context.steamidKnown && context.steamid64.length > 0;
+    const askPlayer = owned !== false && steamidKnown;
 
     const emulatorTask: Promise<ApiResult<EmulatorProgress | null>> =
         config.readEmulatorStores === false
@@ -297,7 +330,8 @@ export async function loadAchievementsFor(
             }
         }
     } else if (!askPlayer) {
-        // "not in library" is explained by owned=false; a missing account is an error.
+        // "not in library" is explained by owned=false; a missing or unproven account
+        // is reported honestly instead of showing fake progress.
         progressError = owned === false ? null : noContextFailure();
     }
 

@@ -21,7 +21,7 @@ const MIN_PLACEHOLDER_WIDTH = 240;
 const MIN_PLACEHOLDER_HEIGHT = 60;
 const MAX_PLACEHOLDER_TEXT = 600;
 
-/** Facts about one element, collected outside the pure predicate (frozen in docs/CONTRACTS.md). */
+/** Facts about one element, collected outside the pure predicate (frozen in docs/CONTRACTS-0.2.0.md). */
 export type PlaceholderMetrics = {
     width: number;
     height: number;

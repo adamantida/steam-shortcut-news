@@ -8,7 +8,10 @@ export type EmulatorStorePath = {
     key: string;
     path: string;
     exists: boolean;
+    /** Wire value is 0 when the file time is unknown (see mtimeKnown). */
     mtime: number;
+    /** False when fs.last_write_time could not answer; mtime is then a placeholder. */
+    mtimeKnown: boolean;
 };
 
 /** Read-only answer from the backend: what the game folder and stores look like. */
@@ -61,11 +64,14 @@ function normalizeStores(value: unknown): EmulatorStorePath[] {
     return value
         .map((entry) => {
             const raw = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+            const mtime = typeof raw.mtime === "number" && Number.isFinite(raw.mtime) ? raw.mtime : 0;
             return {
                 key: asString(raw.key),
                 path: asString(raw.path),
                 exists: raw.exists === true,
-                mtime: typeof raw.mtime === "number" && Number.isFinite(raw.mtime) ? raw.mtime : 0,
+                mtime,
+                // Older backends omit the flag; mtime > 0 was their only known-time signal.
+                mtimeKnown: raw.mtimeKnown === true || (raw.mtimeKnown === undefined && mtime > 0),
             };
         })
         .filter((entry) => entry.key !== "" && entry.path !== "");

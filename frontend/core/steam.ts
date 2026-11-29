@@ -46,7 +46,10 @@ export type Mapping = {
 };
 
 export type Context = {
+    /** Empty when the backend could not prove the signed-in account. */
     steamid64: string;
+    /** True only when the backend proved this SteamID belongs to the current user. */
+    steamidKnown: boolean;
     steamPath: string;
     userdataPath: string;
 };
@@ -94,18 +97,20 @@ export type EmulatorProgress = {
 const DECORATIONS = /[\u00ae\u2122\u00a9]/g;
 const APOSTROPHES = /['\u2019\u0060]/g;
 
-/** Sequals use roman numerals on Steam and arabic ones in shortcut names. */
+/**
+ * Sequals use roman numerals on Steam and arabic ones in shortcut names.
+ * Single letters (i, v, x) are deliberately absent: "Mega Man X" must not
+ * become "Mega Man 10", and "I Am Alive" must keep its article. A lone letter
+ * can never prove a sequel, so it stays as written.
+ */
 const ROMAN: Record<string, string> = {
-    i: "1",
     ii: "2",
     iii: "3",
     iv: "4",
-    v: "5",
     vi: "6",
     vii: "7",
     viii: "8",
     ix: "9",
-    x: "10",
     xi: "11",
     xii: "12",
     xiii: "13",
