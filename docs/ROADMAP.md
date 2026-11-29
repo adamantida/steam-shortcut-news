@@ -112,6 +112,13 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - The test toast takes its icon from the game's achievement schema when one is available instead of drawing an empty square.
 - The overlay honours `sound: false` in its config, and the old GSE-overlay paragraph in the architecture docs is replaced with the current install/test flow.
 
+### 0.7.2: actionable GSE loader notice
+
+- Installing over a regular Goldberg build no longer prints the "experimental build required" warning twice: the install result is shown once by the persistent loader notice.
+- That notice explains the missing `load_dlls` hook, links the official Goldberg page, gives the exact `experimental\steam_api64.dll` swap path and adds a **Check again** action that re-reads the DLL without reopening the page.
+- While the loader is missing the panel hides Enable/Test and keeps Remove for an installed-but-unloadable overlay; the docs explain why the regular build cannot load an external DLL.
+- The panel and docs state that the in-process renderer is D3D11-only, so DX12/Vulkan games keep the Steam-client toast.
+
 ## Next
 
 ### Store media
