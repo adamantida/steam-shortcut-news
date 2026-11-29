@@ -1,0 +1,165 @@
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Config {
+    pub enabled: bool,
+    pub language: String,
+    pub appid: String,
+    pub steam_appid: String,
+    pub game_name: String,
+    pub sound: bool,
+    pub volume: f32,
+    pub position: String,
+    pub demo: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            language: "russian".into(),
+            appid: String::new(),
+            steam_appid: String::new(),
+            game_name: "Shortcut".into(),
+            sound: true,
+            volume: 0.8,
+            position: "bottom-right".into(),
+            demo: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Toast {
+    pub title: String,
+    pub description: String,
+    pub game: String,
+    pub icon: Option<PathBuf>,
+    pub created: Instant,
+    pub duration: Duration,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SchemaEntry {
+    pub name: String,
+    #[serde(default, alias = "displayName")]
+    pub display_name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub icon: String,
+    #[serde(default)]
+    pub icon_gray: String,
+}
+
+static CONFIG: OnceLock<RwLock<Config>> = OnceLock::new();
+static MODULE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+static TOASTS: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
+static SCHEMA: OnceLock<RwLock<HashMap<String, SchemaEntry>>> = OnceLock::new();
+
+pub fn load_config(module_dir: Option<&Path>) {
+    let _ = MODULE_DIR.set(module_dir.map(|p| p.to_path_buf()));
+    let mut config = Config::default();
+    if let Some(dir) = module_dir {
+        let path = dir.join("overlay.json");
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            match serde_json::from_str::<Config>(&text) {
+                Ok(parsed) => config = parsed,
+                Err(error) => crate::log::write(&format!("config parse failed: {error}")),
+            }
+        } else {
+            crate::log::write("config file missing, using defaults");
+        }
+        load_schema(dir);
+    }
+    let lock = CONFIG.get_or_init(|| RwLock::new(Config::default()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = config;
+    }
+}
+
+pub fn reload_config() {
+    let Some(Some(dir)) = MODULE_DIR.get() else { return };
+    let path = dir.join("overlay.json");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let Ok(config) = serde_json::from_str::<Config>(&text) else { return };
+    if let Some(lock) = CONFIG.get() {
+        if let Ok(mut guard) = lock.write() {
+            *guard = config;
+        }
+    }
+}
+
+pub fn config() -> Config {
+    CONFIG
+        .get()
+        .and_then(|lock| lock.read().ok().map(|guard| guard.clone()))
+        .unwrap_or_default()
+}
+
+pub fn module_dir() -> Option<PathBuf> {
+    MODULE_DIR.get().and_then(|value| value.clone())
+}
+
+fn load_schema(module_dir: &Path) {
+    let path = module_dir
+        .parent()
+        .map(|p| p.join("achievements.json"))
+        .unwrap_or_else(|| module_dir.join("achievements.json"));
+    let mut map = HashMap::new();
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(entries) = serde_json::from_str::<Vec<SchemaEntry>>(&text) {
+            for entry in entries {
+                map.insert(entry.name.clone(), entry);
+            }
+        }
+    }
+    let lock = SCHEMA.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = map;
+    }
+}
+
+pub fn schema_entry(name: &str) -> Option<SchemaEntry> {
+    SCHEMA
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|guard| guard.get(name).cloned()))
+}
+
+pub fn push_toast(toast: Toast) {
+    if let Ok(mut toasts) = TOASTS.lock() {
+        toasts.push(toast);
+        while toasts.len() > 3 {
+            toasts.remove(0);
+        }
+    }
+}
+
+pub fn active_toasts() -> Vec<Toast> {
+    let now = Instant::now();
+    let mut result = Vec::new();
+    if let Ok(mut toasts) = TOASTS.lock() {
+        toasts.retain(|toast| now.duration_since(toast.created) < toast.duration + Duration::from_millis(250));
+        result.extend(toasts.iter().cloned());
+    }
+    result
+}
+
+pub fn icon_path(icon: &str) -> Option<PathBuf> {
+    if icon.is_empty() {
+        return None;
+    }
+    let module_dir = module_dir()?;
+    let settings = module_dir.parent()?;
+    let path = settings.join(icon);
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
