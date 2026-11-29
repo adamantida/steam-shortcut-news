@@ -4,6 +4,7 @@ local fs = require("fs")
 local json = require("json")
 
 local steam = require("steam")
+local emulators = require("emulators")
 
 local SECRET_NAMES = { "key", "access_token", "token" }
 
@@ -104,14 +105,68 @@ function api_get(request)
     return encoded
 end
 
----Drop every cached HTTP response. Returns the number of entries removed.
+---Achievement progress from a local emulator store for one real store AppID.
+---Accepts a bare number/string or the table the frontend callable sends
+---({ appid = ... }) and always answers with JSON, never an error.
+---@param request number|string|{ appid: number|string }
+---@return string JSON EmulatorProgress
+function read_emulator_achievements(request)
+    local appid = request
+    if type(request) == "table" then
+        appid = request.appid
+    end
+
+    if type(appid) == "number" then
+        if appid ~= math.floor(appid) or appid <= 0 or appid > 4294967295 then
+            appid = nil
+        else
+            appid = string.format("%d", appid)
+        end
+    elseif type(appid) == "string" then
+        local text = string.gsub(appid, "^%s*(.-)%s*$", "%1")
+        local numeric = string.match(text, "^%d+$") and tonumber(text) or nil
+        if not numeric or numeric <= 0 or numeric > 4294967295 then
+            appid = nil
+        else
+            appid = string.format("%d", numeric)
+        end
+    else
+        appid = nil
+    end
+
+    if not appid then
+        logger:error("[shortcut-news] read_emulator_achievements rejected an invalid appid")
+        return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
+    end
+
+    local called, response = pcall(emulators.read, appid)
+    if not called or type(response) ~= "table" then
+        logger:error("[shortcut-news] read_emulator_achievements failed")
+        return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
+    end
+
+    local encoded_ok, encoded = pcall(json.encode, response)
+    if not encoded_ok or type(encoded) ~= "string" then
+        logger:error("[shortcut-news] read_emulator_achievements could not encode the response")
+        return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
+    end
+
+    return encoded
+end
+
+---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.
 ---@return number
 function cache_clear()
     local called, cleared = pcall(steam.clear_cache)
     if not called then
         logger:error("[shortcut-news] cache_clear failed: " .. redact(cleared))
-        return 0
     end
+
+    local emulators_ok, emulators_cleared = pcall(emulators.clear_cache)
+    if not emulators_ok then
+        logger:error("[shortcut-news] cache_clear failed for emulator stores: " .. redact(emulators_cleared))
+    end
+
     return tonumber(cleared) or 0
 end
 
@@ -275,6 +330,7 @@ return {
     log_frontend = log_frontend,
     api_get = api_get,
     cache_clear = cache_clear,
+    read_emulator_achievements = read_emulator_achievements,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,
