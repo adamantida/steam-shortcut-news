@@ -439,18 +439,8 @@ function emulator_probe(payload)
     end
 
     local dll_path = path_join(exe_dir, "steam_api64.dll")
-    local dll_contents = read_prefix(dll_path, 4 * 1024 * 1024)
-    local dll_exists = dll_contents ~= nil or path_exists(dll_path)
+    local dll_exists = path_exists(dll_path)
     local emulator = ""
-    if dll_contents then
-        if string.find(dll_contents, "GSE", 1, true) then
-            emulator = "gse"
-        elseif string.find(dll_contents, "Goldberg", 1, true) then
-            emulator = "goldberg"
-        elseif string.find(dll_contents, "steam_settings", 1, true) then
-            emulator = "gse"
-        end
-    end
 
     local settings_dir = path_join(exe_dir, "steam_settings")
     local settings_exists = path_exists(settings_dir)

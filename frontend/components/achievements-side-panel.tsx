@@ -2,6 +2,7 @@ import { DialogButton, Focusable, Spinner } from "@steambrew/client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { debugLog, info } from "../core/debug";
 import { formatDate } from "../core/format";
+import { EMULATOR_FIXES_EVENT } from "../core/emulator-schema";
 import {
     enableEmulatorOverlay,
     getEmulatorFixDecision,
@@ -243,6 +244,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [overlayProbe, setOverlayProbe] = useState<EmulatorProbe | null>(null);
     const [overlayStage, setOverlayStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
     const [overlayMessage, setOverlayMessage] = useState("");
+    const [probeTick, setProbeTick] = useState(0);
     const fixProbedRef = useRef<string>("");
 
     useEffect(() => subscribeToRoute(setAppid), []);
@@ -401,6 +403,26 @@ export function AchievementsSidePanel(): JSX.Element | null {
         }
     }, [progressSource]);
 
+    // The settings panel can clear the decisions; re-probe immediately when that happens.
+    useEffect(() => {
+        const handler = (): void => {
+            fixProbedRef.current = "";
+            setProbeTick((value) => value + 1);
+        };
+        window.addEventListener(EMULATOR_FIXES_EVENT, handler);
+        return (): void => {
+            window.removeEventListener(EMULATOR_FIXES_EVENT, handler);
+        };
+    }, []);
+
+    // Files can be deleted or restored while the page stays open; re-check every 15 s.
+    useEffect(() => {
+        const timer = setInterval(() => setProbeTick((value) => value + 1), 15000);
+        return (): void => {
+            clearInterval(timer);
+        };
+    }, []);
+
     // Offer the emulator schema fix once per game. Nothing is written before consent.
     useEffect(() => {
         if (!config.readEmulatorStores || appid === null || steamAppId === null || steamAppId === appid) {
@@ -409,7 +431,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (achievementCount === 0) {
             return undefined;
         }
-        const key = appid + ":" + steamAppId;
+        const key = appid + ":" + steamAppId + ":" + probeTick;
         if (fixProbedRef.current === key) {
             return undefined;
         }
@@ -432,13 +454,12 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 || localSource === "goldberg"
                 || result.emulator === "gse"
                 || result.emulator === "goldberg";
-            if (
-                !result.schemaExists
-                && Boolean(result.exePath)
-                && decision !== "declined"
-                && (progressSource === null || gseLike)
-            ) {
-                setFixProbe(result);
+            if (!result.schemaExists) {
+                // A deleted schema must bring the offer back even after a stored "done".
+                setFixStage((stage) => (stage === "done" ? "idle" : stage));
+                if (Boolean(result.exePath) && decision !== "declined" && (progressSource === null || gseLike)) {
+                    setFixProbe(result);
+                }
             }
             // With working local progress, offer the emulator's in-game overlay.
             if (progressSource === "emulator" && !result.overlayEnabled && Boolean(result.exePath)) {
@@ -448,7 +469,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         return (): void => {
             cancelled = true;
         };
-    }, [appid, steamAppId, achievementCount, progressSource, localSource, config.readEmulatorStores]);
+    }, [appid, steamAppId, achievementCount, progressSource, localSource, probeTick, config.readEmulatorStores]);
 
     if (appid === null || !isShortcut(appid) || !storedMapping) {
         return null;

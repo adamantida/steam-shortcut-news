@@ -24,6 +24,8 @@ export function schemaFromAchievements(achievements: Achievement[]): SchemaAchie
 /* ------------------------------------------------------------------ */
 
 export const EMULATOR_FIXES_KEY = "steam-shortcut-news.emulator-fixes";
+/** Fired after a decision changes so the open panel can re-probe without a reload. */
+export const EMULATOR_FIXES_EVENT = "steam-shortcut-news.emulator-fixes-changed";
 
 /** done = we wrote the schema; declined = the user said no and should not be nagged. */
 export type EmulatorFixDecision = "done" | "declined";
@@ -63,6 +65,9 @@ export function rememberEmulatorFix(appid: number, decision: EmulatorFixDecision
         const all = loadEmulatorFixes();
         all[String(appid)] = decision;
         localStorage.setItem(EMULATOR_FIXES_KEY, JSON.stringify(all));
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event(EMULATOR_FIXES_EVENT));
+        }
     } catch {
         // storage is optional
     }
@@ -71,6 +76,9 @@ export function rememberEmulatorFix(appid: number, decision: EmulatorFixDecision
 export function clearEmulatorFixes(): void {
     try {
         localStorage.removeItem(EMULATOR_FIXES_KEY);
+        if (typeof window !== "undefined") {
+            window.dispatchEvent(new Event(EMULATOR_FIXES_EVENT));
+        }
     } catch {
         // storage is optional
     }
