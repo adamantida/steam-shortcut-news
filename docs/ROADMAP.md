@@ -99,12 +99,18 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 
 ### 0.7.0: in-process achievement overlay
 
-- The old GSE overlay offer and the `emulator_overlay` endpoint are gone. The plugin now ships `overlay/ShortcutNewsOverlay.dll`, a Rust in-process renderer loaded through GSE's experimental `steam_settings\load_dlls`.
+- The old GSE overlay offer and the `emulator_overlay` endpoint are gone. The plugin now ships `overlay/shortcut_news_overlay.dll`, a Rust in-process renderer loaded through GSE's experimental `steam_settings\load_dlls`.
 - It hooks `IDXGISwapChain::Present`, renders a compact Steam-style toast (icon, name, description, game) into a BGRA texture and blits it with a D3D11 shader, so 10-bit/HDR swapchains work; DirectWrite keeps Cyrillic readable.
 - It watches GSE saves for the shortcut, real and extra AppIDs, primes a baseline, suppresses imports and old unlocks, dedupes, queues up to three toasts and plays a bundled WAV.
 - The achievements panel installs, removes and tests the overlay per game; `overlay_status` reports whether the installed GSE build has the `load_dlls` hook.
 - Broken Steam CDN icons are fixed by rewriting legacy `steamcdn-a...` URLs to `shared.fastly...` and https.
 - Limit: the renderer targets D3D11 swapchains; DX12/Vulkan games fall back to the client-window toast for now.
+
+### 0.7.1: repeatable overlay test
+
+- The achievements panel's Test button now bumps `testSeq` in `overlay.json`. The renderer shows a test toast only on a rising value, so the action can be repeated and a stale test flag never replays on the next game launch.
+- The test toast takes its icon from the game's achievement schema when one is available instead of drawing an empty square.
+- The overlay honours `sound: false` in its config, and the old GSE-overlay paragraph in the architecture docs is replaced with the current install/test flow.
 
 ## Next
 
