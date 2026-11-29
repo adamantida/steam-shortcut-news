@@ -1,7 +1,15 @@
-import { Focusable, Spinner } from "@steambrew/client";
-import { useEffect, useMemo, useState } from "react";
+import { DialogButton, Focusable, Spinner } from "@steambrew/client";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { info } from "../core/debug";
 import { formatDate } from "../core/format";
-import { getAppName, isShortcut } from "../core/library";
+import {
+    getEmulatorFixDecision,
+    probeEmulatorFix,
+    rememberEmulatorFix,
+    writeEmulatorSchema,
+    type EmulatorProbe,
+} from "../core/emulator-fix";
+import { getAppName, getShortcutExe, isShortcut } from "../core/library";
 import { openAchievementsPage } from "../core/navigation";
 import { loadAchievementsFor, resolveShortcut } from "../core/resolve";
 import type { AchievementView } from "../core/resolve";
@@ -228,6 +236,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [fatal, setFatal] = useState(false);
     const [refresh, setRefresh] = useState(0);
     const [language, setLanguage] = useState<string>(() => detectLanguage());
+    const [fixProbe, setFixProbe] = useState<EmulatorProbe | null>(null);
+    const [fixStage, setFixStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
+    const [fixMessage, setFixMessage] = useState("");
+    const fixProbedRef = useRef<string>("");
 
     useEffect(() => subscribeToRoute(setAppid), []);
 
@@ -284,7 +296,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setLoading(true);
         void (async () => {
             try {
-                const loaded = await loadAchievementsFor(stored.steamAppId, config);
+                const loaded = await loadAchievementsFor(stored.steamAppId, config, appid);
                 if (!cancelled) {
                     setView(loaded);
                     setLoading(false);
@@ -305,15 +317,93 @@ export function AchievementsSidePanel(): JSX.Element | null {
     // Panel labels follow the Steam client language, not the API language setting.
     const strings = useMemo(() => achievementPanelStrings(language), [language]);
 
+    const declineFix = (): void => {
+        if (appid !== null) {
+            rememberEmulatorFix(appid, "declined");
+        }
+        setFixProbe(null);
+        setFixStage("idle");
+    };
+
+    const confirmFix = async (): Promise<void> => {
+        if (!fixProbe?.exePath || !view || appid === null) {
+            return;
+        }
+        setFixStage("working");
+        const result = await writeEmulatorSchema(fixProbe.exePath, view.achievements);
+        if (result.ok) {
+            rememberEmulatorFix(appid, "done");
+            info("emulator fix wrote schema", result.path || fixProbe.exePath);
+            setFixStage("done");
+            setFixMessage(result.wrote ? strings.fixDone(result.count ?? view.achievements.length) : strings.fixExists);
+        } else {
+            setFixStage("error");
+            setFixMessage(strings.fixFailed);
+        }
+    };
+
     // Live toasts while this shortcut page is open; the watcher diffs the store file.
     useUnlockWatcher({
         appid,
         steamAppId,
+        shortcutAppId: appid,
         gameName: appid !== null ? getAppName(appid) : "",
         view,
         enabled: Boolean(config.readEmulatorStores) && Boolean(config.showUnlockToasts),
         onRefresh: () => setRefresh((value) => value + 1),
     });
+
+    const achievementCount = view?.achievements.length ?? 0;
+
+    // A different shortcut starts with a clean offer.
+    useEffect(() => {
+        setFixProbe(null);
+        setFixStage("idle");
+        setFixMessage("");
+        fixProbedRef.current = "";
+    }, [appid]);
+
+    // Offer the emulator schema fix once per game. Nothing is written before consent.
+    useEffect(() => {
+        if (!config.readEmulatorStores || appid === null || steamAppId === null || steamAppId === appid) {
+            return undefined;
+        }
+        if (achievementCount === 0 || getEmulatorFixDecision(appid)) {
+            return undefined;
+        }
+        const key = appid + ":" + steamAppId;
+        if (fixProbedRef.current === key) {
+            return undefined;
+        }
+        const exe = getShortcutExe(appid);
+        if (!exe) {
+            info("emulator fix: no launch path for shortcut", appid);
+            return undefined;
+        }
+        fixProbedRef.current = key;
+        let cancelled = false;
+        void probeEmulatorFix(appid, steamAppId, exe).then((result) => {
+            if (cancelled || !result || !result.ok) {
+                return;
+            }
+            info(
+                "emulator fix probe",
+                JSON.stringify({
+                    appid,
+                    suggested: result.suggested,
+                    emulator: result.emulator,
+                    exe: Boolean(result.exePath),
+                    schema: result.schemaExists,
+                }),
+            );
+            if (result.suggested) {
+                setFixProbe(result);
+            }
+        });
+        return (): void => {
+            cancelled = true;
+        };
+    }, [appid, steamAppId, achievementCount, config.readEmulatorStores]);
 
     if (appid === null || !isShortcut(appid) || !storedMapping) {
         return null;
@@ -384,6 +474,58 @@ export function AchievementsSidePanel(): JSX.Element | null {
     return (
         <Section strings={strings}>
             <>
+                {fixProbe ? (
+                    <div
+                        style={{
+                            border: "1px solid rgba(228,167,74,0.35)",
+                            background: "rgba(228,167,74,0.08)",
+                            borderRadius: 2,
+                            padding: 10,
+                            marginBottom: 10,
+                        }}
+                    >
+                        {fixStage === "idle" ? (
+                            <>
+                                <div style={{ color: "#e4a74a", fontSize: 12, fontWeight: 500 }}>
+                                    {strings.fixTitle}
+                                </div>
+                                <div style={{ color: "#8f98a0", fontSize: 11, lineHeight: "15px", margin: "4px 0 8px" }}>
+                                    {strings.fixBody}
+                                </div>
+                                <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                                    <Focusable
+                                        onActivate={() => setFixStage("confirm")}
+                                        onClick={() => setFixStage("confirm")}
+                                    >
+                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{strings.fixAction}</span>
+                                    </Focusable>
+                                    <Focusable onActivate={declineFix} onClick={declineFix}>
+                                        <span style={{ color: "#8f98a0", fontSize: 12 }}>{strings.fixDecline}</span>
+                                    </Focusable>
+                                </div>
+                            </>
+                        ) : fixStage === "confirm" ? (
+                            <>
+                                <div style={{ color: "#ccc", fontSize: 11, lineHeight: "16px", marginBottom: 8 }}>
+                                    {strings.fixConfirmBody(fixProbe.schemaPath || "", achievementCount)}
+                                </div>
+                                <div style={{ display: "flex", gap: 8 }}>
+                                    <DialogButton onClick={() => void confirmFix()}>{strings.fixConfirm}</DialogButton>
+                                    <DialogButton onClick={() => setFixStage("idle")}>{strings.fixCancel}</DialogButton>
+                                </div>
+                            </>
+                        ) : fixStage === "working" ? (
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
+                                <Spinner style={{ width: 16, height: 16 }} /> {strings.loading}
+                            </div>
+                        ) : (
+                            <div style={{ color: fixStage === "done" ? "#a4d007" : "#d94126", fontSize: 12 }}>
+                                {fixMessage}
+                            </div>
+                        )}
+                    </div>
+                ) : null}
+
                 {listOnly ? (
                     <div style={{ color: "#8f98a0", fontSize: 12, marginBottom: 8 }}>{strings.listOnly}</div>
                 ) : (

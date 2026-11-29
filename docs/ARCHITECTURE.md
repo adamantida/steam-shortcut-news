@@ -41,6 +41,8 @@ Lua backend (millennium.luavm64.exe)
 | `frontend/core/errors.ts` | Failure kinds, `classifyFailure`, secret redaction. Pure. |
 | `frontend/core/backend.ts` | `callable` wrappers around the Lua methods, including `read_emulator_achievements` and `emulator_stamp`. |
 | `frontend/core/unlocks.ts` | Pure snapshot diff (`earnedNames`, `newEarnedNames`) and the unlock event bus with duplicate suppression. |
+| `frontend/core/emulator-fix.ts` | Backend probe/write wrappers for the emulator achievement repair: probe result types, schema write call. |
+| `frontend/core/emulator-schema.ts` | Pure `schemaFromAchievements` mapping and the per-shortcut done/declined decisions in localStorage. |
 | `frontend/core/unlock-watch.ts` | The 60 second watcher hook: stamp check, store re-read only on change, freshness and burst guards, toast emission. |
 | `frontend/core/context.ts` | Cached `getContext`: SteamID64 and the Steam paths. Retries after a failure. |
 | `frontend/core/resolve.ts` | Shortcut to AppID matching, owned games cache, achievements loader. Reads local emulator stores only when the setting is on. |
@@ -59,7 +61,7 @@ Lua backend (millennium.luavm64.exe)
 
 | Path | Responsibility |
 |---|---|
-| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
+| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `emulator_probe`, `emulator_write_schema`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
 | `backend/steam.lua` | Whitelist, cache, negative cache and HTTP. The only place that builds requests. |
 | `backend/emulator_formats.lua` | Pure parsers for the emulator formats: INI with BOM/CRLF/comments/quotes, GSE JSON rows, the RUNE time-only rule. No filesystem, network or Steam globals, so the file is unit tested directly. |
 | `backend/emulators.lua` | Read-only access to the five fixed Windows store locations, AppID validation, newest-file choice, a 10 second per-AppID cache, and `stamp` (file times only, no parsing). Never writes. |
@@ -97,6 +99,18 @@ Rules:
 - The newest file by modification time wins; equal timestamps break in the order GSE, Goldberg, OnlineFix, RUNE, CODEX. `sources` lists every store that had data, newest first.
 - Only the AppID is read from the request. The paths are built from `%APPDATA%`/`%PUBLIC%`, so no free-form path and no account name ever reaches the reader or comes back out.
 - The plugin is read-only. No store file is created, changed or deleted, and `steam_api64.dll` is never touched or shipped.
+
+## Emulator repair
+
+Emulator stores are read for two AppIDs. The real Steam AppID is asked first; if it has no entries, the shortcut AppID is tried. GSE and Goldberg key their saves and achievements by the AppID the game process actually saw, and for a Steam shortcut that is the shortcut AppID (for example `3941135223` rather than `3204330`). The unlock watcher polls the stamp pair and diffs the merged snapshot.
+
+GSE/Goldberg also need a schema to answer `GetAchievement`: with an empty defined-achievements list the call returns false and the game refuses to unlock anything. The schema is the array in `steam_settings\achievements.json` next to the game executable.
+
+The panel probes this read-only: it takes the shortcut's launch path from `appDetailsStore.GetAppDetails`, checks for `steam_api64.dll`, whether it looks like GSE/Goldberg, which store folders exist for either AppID, and whether a schema file is already present. Only when the emulator has store data but no schema does the panel show the offer.
+
+Nothing is written before an explicit confirmation that names the target file and what stays untouched. The write itself creates only `steam_settings\achievements.json` from the Steam schema already loaded for the game; an existing file is never overwritten, and the AppID, saves and binaries are not touched. Deleting the file undoes the change. The choice (done or declined) is stored per shortcut so the panel does not ask again; the settings panel can clear those decisions.
+
+The probe and the write are the only backend methods that touch a file outside the plugin's own storage, and the write only creates one JSON file in the game folder.
 
 ## Unlock watch and toasts
 
@@ -201,6 +215,7 @@ localStorage keys:
 | `steam-shortcut-news.open-tab` | Card/side panel to page tab selection |
 | `steam-shortcut-news.card-collapsed` | Floating card state |
 | `steam-shortcut-news.debug` | `1` turns on debug logging |
+| `steam-shortcut-news.emulator-fixes` | Per-shortcut decision for the achievement schema offer: `done` or `declined` |
 
 Both stores are sanitised on read: unknown fields are dropped, wrong types fall back to the defaults and mapping entries without a usable AppID are discarded. Old mappings written by 0.1.0 stay valid and read as unverified.
 

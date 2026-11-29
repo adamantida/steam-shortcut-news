@@ -1,6 +1,6 @@
 import {
     fetchAppDetails,
-    fetchEmulatorAchievements,
+    fetchEmulatorProgress,
     fetchGlobalPercentages,
     fetchOwnedGames,
     fetchPlayerStats,
@@ -233,6 +233,7 @@ function safeAppId(value: number, fallback: number): number {
 export async function loadAchievementsFor(
     steamAppId: number,
     config: Config,
+    shortcutAppId?: number | null,
 ): Promise<AchievementView> {
     const hasApiKey = (config.apiKey || "").trim().length > 0;
 
@@ -256,7 +257,9 @@ export async function loadAchievementsFor(
     const askPlayer = owned !== false && context !== null;
 
     const emulatorTask: Promise<ApiResult<EmulatorProgress | null>> =
-        config.readEmulatorStores === false ? Promise.resolve(ok(null)) : fetchEmulatorAchievements(steamAppId);
+        config.readEmulatorStores === false
+            ? Promise.resolve(ok(null))
+            : fetchEmulatorProgress(steamAppId, shortcutAppId);
     const playerTask: Promise<ApiResult<PlayerPayload> | null> = askPlayer
         ? fetchPlayerStats(config.apiKey, steamAppId, context ? context.steamid64 : "", config.language)
         : Promise.resolve(null);

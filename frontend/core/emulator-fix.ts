@@ -1,0 +1,149 @@
+import { emulator_probe, emulator_write_schema } from "./backend";
+import { schemaFromAchievements, type SchemaAchievement } from "./emulator-schema";
+import type { Achievement } from "./steam";
+
+/** One fixed emulator store location for a given AppID. */
+export type EmulatorStorePath = {
+    key: string;
+    path: string;
+    exists: boolean;
+    mtime: number;
+};
+
+/** Read-only answer from the backend: what the game folder and stores look like. */
+export type EmulatorProbe = {
+    ok: boolean;
+    reason?: string;
+    exePath?: string;
+    exeDir?: string;
+    emulator?: string;
+    dllPath?: string;
+    dllExists?: boolean;
+    steamSettings?: string;
+    steamSettingsExists?: boolean;
+    schemaPath?: string;
+    schemaExists?: boolean;
+    schemaCount?: number;
+    steamAppidPath?: string;
+    appidState?: string;
+    shortcutStores?: EmulatorStorePath[];
+    realStores?: EmulatorStorePath[];
+    suggested?: boolean;
+};
+
+export type SchemaWriteResult = {
+    ok: boolean;
+    wrote?: boolean;
+    reason?: string;
+    path?: string;
+    count?: number;
+};
+
+function asString(value: unknown): string {
+    return typeof value === "string" ? value : "";
+}
+
+function asBool(value: unknown): boolean {
+    return value === true;
+}
+
+function normalizeStores(value: unknown): EmulatorStorePath[] {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    return value
+        .map((entry) => {
+            const raw = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+            return {
+                key: asString(raw.key),
+                path: asString(raw.path),
+                exists: raw.exists === true,
+                mtime: typeof raw.mtime === "number" && Number.isFinite(raw.mtime) ? raw.mtime : 0,
+            };
+        })
+        .filter((entry) => entry.key !== "" && entry.path !== "");
+}
+
+function normalizeProbe(value: unknown): EmulatorProbe | null {
+    if (!value || typeof value !== "object") {
+        return null;
+    }
+    const raw = value as Record<string, unknown>;
+    return {
+        ok: raw.ok === true,
+        reason: asString(raw.reason),
+        exePath: asString(raw.exePath),
+        exeDir: asString(raw.exeDir),
+        emulator: asString(raw.emulator),
+        dllPath: asString(raw.dllPath),
+        dllExists: asBool(raw.dllExists),
+        steamSettings: asString(raw.steamSettings),
+        steamSettingsExists: asBool(raw.steamSettingsExists),
+        schemaPath: asString(raw.schemaPath),
+        schemaExists: asBool(raw.schemaExists),
+        schemaCount: typeof raw.schemaCount === "number" && Number.isFinite(raw.schemaCount) ? raw.schemaCount : 0,
+        steamAppidPath: asString(raw.steamAppidPath),
+        appidState: asString(raw.appidState),
+        shortcutStores: normalizeStores(raw.shortcutStores),
+        realStores: normalizeStores(raw.realStores),
+        suggested: asBool(raw.suggested),
+    };
+}
+
+/** Ask the backend what the game folder and emulator stores look like. Never throws. */
+export async function probeEmulatorFix(
+    shortcutAppId: number,
+    steamAppId: number,
+    exePath: string,
+): Promise<EmulatorProbe | null> {
+    if (!exePath) {
+        return null;
+    }
+    try {
+        const raw = await Promise.resolve(emulator_probe({ shortcutAppId, steamAppId, exePath }));
+        const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
+        return normalizeProbe(parsed);
+    } catch {
+        return null;
+    }
+}
+
+/** Create steam_settings/achievements.json after the user agreed. Never overwrites. */
+export async function writeEmulatorSchema(
+    exePath: string,
+    achievements: Achievement[],
+): Promise<SchemaWriteResult> {
+    const schema: SchemaAchievement[] = schemaFromAchievements(achievements);
+    if (!exePath || schema.length === 0) {
+        return { ok: false, reason: "nothing-to-write" };
+    }
+
+    try {
+        const raw = await Promise.resolve(
+            emulator_write_schema({ exePath, achievements: JSON.stringify(schema) }),
+        );
+        const parsed: unknown = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (!parsed || typeof parsed !== "object") {
+            return { ok: false, reason: "invalid-answer" };
+        }
+        const value = parsed as Record<string, unknown>;
+        return {
+            ok: value.ok === true,
+            wrote: value.wrote === true,
+            reason: asString(value.reason),
+            path: asString(value.path),
+            count: typeof value.count === "number" && Number.isFinite(value.count) ? value.count : schema.length,
+        };
+    } catch {
+        return { ok: false, reason: "call-failed" };
+    }
+}
+
+export {
+    clearEmulatorFixes,
+    EMULATOR_FIXES_KEY,
+    getEmulatorFixDecision,
+    loadEmulatorFixes,
+    rememberEmulatorFix,
+} from "./emulator-schema";
+export type { EmulatorFixDecision } from "./emulator-schema";

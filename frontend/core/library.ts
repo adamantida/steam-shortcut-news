@@ -72,6 +72,45 @@ export function getAppName(appid: number): string {
     return `App ${appid}`;
 }
 
+/**
+ * Launch path of one shortcut, used to find the game folder for an emulator fix.
+ * Steam keeps it in the app details store; the overview is the fallback.
+ */
+export function getShortcutExe(appid: number): string {
+    const clean = (value: unknown): string => {
+        if (typeof value !== "string") {
+            return "";
+        }
+        const text = value.trim().replace(/^"/, "").replace(/"$/, "");
+        return text.length > 3 ? text : "";
+    };
+
+    try {
+        const store = (window as unknown as {
+            appDetailsStore?: {
+                GetAppDetails?: (id: number) => { strShortcutExe?: string; strExePath?: string } | null;
+                GetAppData?: (id: number) => { strShortcutExe?: string; strExePath?: string } | null;
+            };
+        }).appDetailsStore;
+        const details = store?.GetAppDetails?.(appid) ?? store?.GetAppData?.(appid) ?? null;
+        const exe = clean(details?.strShortcutExe) || clean(details?.strExePath);
+        if (exe) {
+            return exe;
+        }
+    } catch {
+        // fall through to the overview
+    }
+
+    try {
+        const overview = (window as unknown as {
+            appStore?: { GetAppOverviewByAppID?: (id: number) => { strShortcutExe?: string; strExePath?: string } | null };
+        }).appStore?.GetAppOverviewByAppID?.(appid);
+        return clean(overview?.strShortcutExe) || clean(overview?.strExePath);
+    } catch {
+        return "";
+    }
+}
+
 /** Every non-Steam shortcut in the library, alphabetically. */
 export function getShortcuts(): ShortcutInfo[] {
     let apps: Array<{ appid: number; display_name?: string }> = [];

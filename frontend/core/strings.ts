@@ -110,6 +110,17 @@ export type AchievementPanelStrings = {
     hidden: string;
     unlockedOn: (date: string) => string;
     error: string;
+    fixTitle: string;
+    fixBody: string;
+    fixAction: string;
+    fixDecline: string;
+    fixConfirmBody: (path: string, count: number) => string;
+    fixConfirm: string;
+    fixCancel: string;
+    fixDone: (count: number) => string;
+    fixExists: string;
+    fixFailed: string;
+    fixNoExe: string;
 };
 
 const PANEL_EN: AchievementPanelStrings = {
@@ -129,6 +140,18 @@ const PANEL_EN: AchievementPanelStrings = {
     hidden: "Hidden achievement",
     unlockedOn: (date) => `Unlocked ${date}`,
     error: "Achievements could not be loaded.",
+    fixTitle: "Achievements are not being recorded",
+    fixBody: "The emulator does not know this game's achievement list, so the game cannot unlock them.",
+    fixAction: "Fix…",
+    fixDecline: "Don't ask again",
+    fixConfirmBody: (path, count) =>
+        `This creates ${path} with ${count} achievements. The AppID, saves and game files stay untouched. Close the game first. Delete the file to undo.`,
+    fixConfirm: "Create the file",
+    fixCancel: "Cancel",
+    fixDone: (count) => `Done: wrote ${count} achievements. Restart the game; progress appears after the first unlock.`,
+    fixExists: "The achievement file already exists, nothing was changed.",
+    fixFailed: "Could not create the achievement file.",
+    fixNoExe: "Could not find the game folder for this shortcut.",
 };
 
 const PANEL_RU: AchievementPanelStrings = {
@@ -148,6 +171,18 @@ const PANEL_RU: AchievementPanelStrings = {
     hidden: "Скрытое достижение",
     unlockedOn: (date) => `Получено ${date}`,
     error: "Не удалось загрузить достижения.",
+    fixTitle: "Достижения не записываются",
+    fixBody: "Эмулятор не знает список достижений этой игры, поэтому игра не может их разблокировать.",
+    fixAction: "Исправить…",
+    fixDecline: "Не предлагать",
+    fixConfirmBody: (path, count) =>
+        `Будет создан файл ${path} со списком достижений (${count}). AppID, сейвы и файлы игры не изменяются. Игру лучше закрыть. Удаление файла отменяет изменение.`,
+    fixConfirm: "Создать файл",
+    fixCancel: "Отмена",
+    fixDone: (count) => `Готово: записано ${count} достижений. Перезапусти игру — прогресс появится после первого анлока.`,
+    fixExists: "Файл достижений уже есть, ничего не изменено.",
+    fixFailed: "Не удалось создать файл достижений.",
+    fixNoExe: "Не удалось определить папку игры для этого ярлыка.",
 };
 
 /** Panel labels follow the Steam client language; the rest of the plugin stays English for now. */

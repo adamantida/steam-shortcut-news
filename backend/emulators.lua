@@ -279,6 +279,36 @@ local function build(appid)
     }
 end
 
+---Fixed store paths for one AppID, without reading or parsing any file.
+---@param appid number|string
+---@return table[] { key = string, path = string, exists = boolean, mtime = number }
+function M.paths(appid)
+    local identifier = normalize_appid(appid)
+    local result = {}
+    if not identifier then
+        return result
+    end
+
+    for _, store in ipairs(STORES) do
+        local path = store_path(store, identifier)
+        if path then
+            local exists = false
+            if type(fs.exists) == "function" then
+                local called, value = pcall(fs.exists, path)
+                exists = called and value == true
+            end
+            result[#result + 1] = {
+                key = store.key,
+                path = path,
+                exists = exists,
+                mtime = last_write_time(path),
+            }
+        end
+    end
+
+    return result
+end
+
 ---Cheap change detector for the emulator stores: the newest file time and its store.
 ---Reads no file contents, so it is safe to poll once a minute.
 ---Never throws: unreadable or missing stores simply produce an empty stamp.

@@ -188,6 +188,290 @@ function emulator_stamp(request)
     return encoded
 end
 
+---Plain existence check that never throws.
+---@param path string|nil
+---@return boolean
+local function path_exists(path)
+    if type(path) ~= "string" or path == "" then
+        return false
+    end
+    if type(fs.exists) == "function" then
+        local called, value = pcall(fs.exists, path)
+        return called and value == true
+    end
+    local called, handle = pcall(io.open, path, "rb")
+    if called and handle then
+        pcall(handle.close, handle)
+        return true
+    end
+    return false
+end
+
+---Absolute Windows path validation: no traversal and no control characters.
+---@param value any
+---@return string|nil
+local function request_path(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    local path = string.gsub(value, "^%s*(.-)%s*$", "%1")
+    path = string.gsub(path, '^"', "")
+    path = string.gsub(path, '"$', "")
+    if path == "" or #path > 1024 then
+        return nil
+    end
+    if string.find(path, "%.%.", 1, true) or string.find(path, "%c") then
+        return nil
+    end
+    if not string.match(path, "^[A-Za-z]:[\\/]") and not string.match(path, "^\\\\") then
+        return nil
+    end
+    return path
+end
+
+---Directory part of an absolute path, nil for a drive root.
+---@param path string
+---@return string|nil
+local function path_dirname(path)
+    local cut = nil
+    for index = #path, 1, -1 do
+        local char = string.sub(path, index, index)
+        if char == "\\" or char == "/" then
+            cut = index
+            break
+        end
+    end
+    if not cut or cut <= 1 then
+        return nil
+    end
+    local dir = string.sub(path, 1, cut - 1)
+    if string.match(dir, "^[A-Za-z]:$") then
+        return nil
+    end
+    return dir
+end
+
+---@param dir string
+---@param name string
+---@return string
+local function path_join(dir, name)
+    local last = string.sub(dir, -1)
+    if last == "\\" or last == "/" then
+        return dir .. name
+    end
+    return dir .. "\\" .. name
+end
+
+---Read at most `limit` bytes, nil when the file cannot be opened.
+local function read_prefix(path, limit)
+    local called, handle = pcall(io.open, path, "rb")
+    if not called or not handle then
+        return nil
+    end
+    local read_ok, contents = pcall(handle.read, handle, limit)
+    pcall(handle.close, handle)
+    if not read_ok or type(contents) ~= "string" then
+        return nil
+    end
+    return contents
+end
+
+---Read a whole file, nil when it cannot be opened.
+local function read_text(path)
+    local called, handle = pcall(io.open, path, "rb")
+    if not called or not handle then
+        return nil
+    end
+    local read_ok, contents = pcall(handle.read, handle, "*a")
+    pcall(handle.close, handle)
+    if not read_ok or type(contents) ~= "string" then
+        return nil
+    end
+    return contents
+end
+
+---Explain how a shortcut's game talks to the local emulator and what is missing
+---for achievements. Read-only: nothing is created or changed here.
+---@param request { shortcutAppId: number, steamAppId: number, exePath: string }
+---@return string JSON
+function emulator_probe(request)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+
+    local shortcut_appid = request_appid({ appid = request.shortcutAppId })
+    local steam_appid = request_appid({ appid = request.steamAppId })
+    local exe_path = request_path(request.exePath)
+    if not shortcut_appid or not steam_appid or not exe_path then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    if shortcut_appid == steam_appid then
+        return json.encode({ ok = false, reason = "same-appid" })
+    end
+    if not path_exists(exe_path) then
+        return json.encode({ ok = false, reason = "exe-missing", exePath = exe_path })
+    end
+
+    local exe_dir = path_dirname(exe_path)
+    if not exe_dir then
+        return json.encode({ ok = false, reason = "exe-dir-missing", exePath = exe_path })
+    end
+
+    local dll_path = path_join(exe_dir, "steam_api64.dll")
+    local dll_contents = read_prefix(dll_path, 4 * 1024 * 1024)
+    local dll_exists = dll_contents ~= nil or path_exists(dll_path)
+    local emulator = ""
+    if dll_contents then
+        if string.find(dll_contents, "GSE", 1, true) then
+            emulator = "gse"
+        elseif string.find(dll_contents, "Goldberg", 1, true) then
+            emulator = "goldberg"
+        elseif string.find(dll_contents, "steam_settings", 1, true) then
+            emulator = "gse"
+        end
+    end
+
+    local settings_dir = path_join(exe_dir, "steam_settings")
+    local settings_exists = path_exists(settings_dir)
+    local schema_path = path_join(settings_dir, "achievements.json")
+    local schema_exists = path_exists(schema_path)
+    local schema_count = 0
+    if schema_exists then
+        local contents = read_text(schema_path)
+        if contents then
+            local decoded_ok, decoded = pcall(json.decode, contents)
+            if decoded_ok and type(decoded) == "table" then
+                schema_count = #decoded
+            end
+        end
+    end
+
+    local appid_path = path_join(settings_dir, "steam_appid.txt")
+    local appid_state = "missing"
+    if path_exists(appid_path) then
+        local contents = read_text(appid_path) or ""
+        local text = string.gsub(contents, "%s+", "")
+        appid_state = (text == steam_appid) and "correct" or ("other:" .. text)
+    end
+
+    local shortcut_stores = emulators.paths(shortcut_appid)
+    local real_stores = emulators.paths(steam_appid)
+    local shortcut_any = false
+    for _, item in ipairs(shortcut_stores) do
+        if item.exists then
+            shortcut_any = true
+        end
+    end
+    local real_any = false
+    for _, item in ipairs(real_stores) do
+        if item.exists then
+            real_any = true
+        end
+    end
+
+    return json.encode({
+        ok = true,
+        exePath = exe_path,
+        exeDir = exe_dir,
+        emulator = emulator,
+        dllPath = dll_path,
+        dllExists = dll_exists,
+        steamSettings = settings_dir,
+        steamSettingsExists = settings_exists,
+        schemaPath = schema_path,
+        schemaExists = schema_exists,
+        schemaCount = schema_count,
+        steamAppidPath = appid_path,
+        appidState = appid_state,
+        shortcutStores = shortcut_stores,
+        realStores = real_stores,
+        suggested = dll_exists and not schema_exists and (shortcut_any or real_any),
+    })
+end
+
+---Write the Steam achievement schema next to the game so the emulator can answer
+---GetAchievement. Creates only steam_settings/achievements.json and never
+---overwrites an existing schema.
+---@param request { exePath: string, achievements: table[] }
+---@return string JSON
+function emulator_write_schema(request)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+
+    local exe_path = request_path(request.exePath)
+    local list = request.achievements
+    if type(list) == "string" then
+        local decoded_ok, decoded = pcall(json.decode, list)
+        list = decoded_ok and decoded or nil
+    end
+    if not exe_path or type(list) ~= "table" or #list < 1 or #list > 500 then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    if not path_exists(exe_path) then
+        return json.encode({ ok = false, reason = "exe-missing" })
+    end
+
+    local exe_dir = path_dirname(exe_path)
+    if not exe_dir then
+        return json.encode({ ok = false, reason = "exe-dir-missing" })
+    end
+    if not path_exists(path_join(exe_dir, "steam_api64.dll")) then
+        return json.encode({ ok = false, reason = "no-emulator" })
+    end
+
+    local normalized = {}
+    for index = 1, #list do
+        local item = list[index]
+        if type(item) ~= "table" or type(item.name) ~= "string" or item.name == "" or #item.name > 256 then
+            return json.encode({ ok = false, reason = "invalid-achievement" })
+        end
+        normalized[index] = {
+            name = item.name,
+            displayName = type(item.displayName) == "string" and item.displayName or item.name,
+            description = type(item.description) == "string" and item.description or "",
+            hidden = (item.hidden == true or item.hidden == 1 or item.hidden == "1") and "1" or "0",
+        }
+    end
+
+    local settings_dir = path_join(exe_dir, "steam_settings")
+    local schema_path = path_join(settings_dir, "achievements.json")
+    if path_exists(schema_path) then
+        return json.encode({ ok = true, wrote = false, reason = "exists", path = schema_path, count = #normalized })
+    end
+
+    if not path_exists(settings_dir) then
+        local created = false
+        if type(fs.create_directories) == "function" then
+            local called, value = pcall(fs.create_directories, settings_dir)
+            created = called and value ~= false
+        elseif type(fs.create_directory) == "function" then
+            local called, value = pcall(fs.create_directory, settings_dir)
+            created = called and value ~= false
+        end
+        if not created and not path_exists(settings_dir) then
+            return json.encode({ ok = false, reason = "mkdir-failed", path = settings_dir })
+        end
+    end
+
+    local encoded_ok, encoded = pcall(json.encode, normalized)
+    if not encoded_ok or type(encoded) ~= "string" then
+        return json.encode({ ok = false, reason = "encode-failed" })
+    end
+
+    local opened, handle = pcall(io.open, schema_path, "wb")
+    if not opened or not handle then
+        return json.encode({ ok = false, reason = "open-failed", path = schema_path })
+    end
+    local wrote = pcall(handle.write, handle, encoded)
+    pcall(handle.close, handle)
+    if not wrote then
+        return json.encode({ ok = false, reason = "write-failed", path = schema_path })
+    end
+
+    return json.encode({ ok = true, wrote = true, path = schema_path, count = #normalized })
+end
+
 ---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.
 ---@return number
 function cache_clear()
@@ -366,6 +650,8 @@ return {
     cache_clear = cache_clear,
     read_emulator_achievements = read_emulator_achievements,
     emulator_stamp = emulator_stamp,
+    emulator_probe = emulator_probe,
+    emulator_write_schema = emulator_write_schema,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,

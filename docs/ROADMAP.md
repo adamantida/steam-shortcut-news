@@ -74,6 +74,15 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - A new setting, "Achievement toasts", defaults to on and can be turned off; the settings panel also has a "Show test toast" preview that does not need a real unlock.
 - Limits: the watcher runs while the shortcut page is open, reads emulator files only, and the toast shows in the Steam client window rather than the in-game overlay.
 
+### 0.5.0: emulator achievement repair, with consent
+
+- The panel now reads emulator stores under both the real Steam AppID and the shortcut AppID. GSE and Goldberg key their files by the AppID the game process saw, which for a Steam shortcut is the shortcut AppID; progress that used to stay invisible now appears, and the unlock watcher polls both.
+- A read-only backend probe explains the game folder: the executable, `steam_api64.dll`, whether it looks like GSE/Goldberg, which store folders exist for either AppID, and whether `steam_settings\achievements.json` is present.
+- When the emulator has saves but no achievement schema, the achievements panel says so in plain words and offers a fix. Nothing is written until the user confirms, after reading what will change.
+- The fix writes only `steam_settings\achievements.json`, built from the Steam schema already loaded for the panel (names, display names, descriptions, hidden flag). It never overwrites an existing file, never changes the AppID, saves or game binaries, and deleting the file undoes it.
+- Decisions are stored per shortcut (done or declined), so the panel does not nag; the settings panel has a Reset emulator fixes action.
+- Limit: it repairs the missing achievement list for GSE/Goldberg. A game that ignores `steam_settings` or uses another emulator still needs its own setup.
+
 ## Next
 
 ### Store media

@@ -230,7 +230,7 @@ export function ShortcutNewsPage(): JSX.Element {
         setAchievementsLoading(true);
         void (async () => {
             try {
-                const view = await loadAchievementsFor(currentMapping.steamAppId, config);
+                const view = await loadAchievementsFor(currentMapping.steamAppId, config, currentMapping.appid);
                 if (token !== achievementsToken.current) {
                     return;
                 }

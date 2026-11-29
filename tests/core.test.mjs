@@ -27,6 +27,7 @@ const store = await load("../frontend/core/store.ts");
 const model = await load("../frontend/core/achievements-model.ts");
 const dom = await load("../frontend/core/dom.ts");
 const unlocks = await load("../frontend/core/unlocks.ts");
+const emulatorSchema = await load("../frontend/core/emulator-schema.ts");
 
 /** Assert a module loaded and exports a function, then return it. */
 function exported(module, name) {
@@ -770,4 +771,76 @@ test("emitUnlock delivers once and survives a throwing listener", () => {
     reset();
     emit({ ...event, achievement: { ...event.achievement, apiname: "ACH_TEST" } });
     assert.equal(seen.length, 2, "with every listener unsubscribed nothing is delivered");
+});
+
+/* ------------------------------------------------------------------ */
+/* emulator schema and per-game fix decisions                          */
+/* ------------------------------------------------------------------ */
+
+test("schemaFromAchievements builds the emulator achievements.json shape", () => {
+    const toSchema = exported(emulatorSchema, "schemaFromAchievements");
+    const rows = toSchema([
+        {
+            apiname: "class_0_unlocked",
+            displayName: "Peasant",
+            description: "Reach the first class",
+            icon: "https://cdn/icon.jpg",
+            icongray: "https://cdn/gray.jpg",
+            hidden: true,
+            unlocked: false,
+        },
+        {
+            apiname: "finish_the_game",
+            displayName: "",
+            description: "",
+            icon: "",
+            icongray: "",
+            hidden: false,
+            unlocked: true,
+        },
+    ]);
+    assert.deepEqual(rows, [
+        {
+            name: "class_0_unlocked",
+            displayName: "Peasant",
+            description: "Reach the first class",
+            hidden: "1",
+        },
+        {
+            name: "finish_the_game",
+            displayName: "finish_the_game",
+            description: "",
+            hidden: "0",
+        },
+    ]);
+});
+
+test("emulator fix decisions sanitise, persist and clear", () => {
+    const data = new Map();
+    globalThis.localStorage = {
+        getItem: (key) => (data.has(key) ? data.get(key) : null),
+        setItem: (key, value) => data.set(key, String(value)),
+        removeItem: (key) => data.delete(key),
+    };
+
+    const remember = exported(emulatorSchema, "rememberEmulatorFix");
+    const get = exported(emulatorSchema, "getEmulatorFixDecision");
+    const loadAll = exported(emulatorSchema, "loadEmulatorFixes");
+    const clear = exported(emulatorSchema, "clearEmulatorFixes");
+
+    remember(3204330, "done");
+    remember(-123, "declined");
+    remember(0, "done");
+
+    const all = loadAll();
+    assert.deepEqual(all, { "3204330": "done" }, "only positive numeric keys with known states survive");
+    assert.equal(get(3204330), "done");
+    assert.equal(get(42), null);
+
+    localStorage.setItem("steam-shortcut-news.emulator-fixes", JSON.stringify({ "1": "nonsense", "2": "declined" }));
+    assert.deepEqual(loadAll(), { "2": "declined" });
+
+    clear();
+    assert.deepEqual(loadAll(), {});
+    delete globalThis.localStorage;
 });

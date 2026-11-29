@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { fetchEmulatorAchievements, fetchEmulatorStamp } from "./api";
+import { fetchEmulatorProgress, fetchEmulatorStamps } from "./api";
 import type { AchievementView } from "./resolve";
 import type { Achievement } from "./steam";
 import { earnedNames, emitUnlock, newEarnedNames } from "./unlocks";
@@ -14,6 +14,8 @@ const FRESH_WINDOW_SECONDS = 15 * 60;
 export type UnlockWatcherOptions = {
     appid: number | null;
     steamAppId: number | null;
+    /** The shortcut AppID; emulators launched through Steam key their files by it. */
+    shortcutAppId: number | null;
     gameName: string;
     view: AchievementView | null;
     /** Off when the user disabled emulator reads or unlock toasts. */
@@ -28,7 +30,7 @@ export type UnlockWatcherOptions = {
  * it never reports an error: a missing API key, mapping or backend is normal.
  */
 export function useUnlockWatcher(options: UnlockWatcherOptions): void {
-    const { appid, steamAppId, view, enabled } = options;
+    const { appid, steamAppId, shortcutAppId, view, enabled } = options;
 
     const viewRef = useRef(view);
     viewRef.current = view;
@@ -39,13 +41,13 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
 
     /** Null until the first snapshot; an empty set is a legitimate baseline. */
     const baselineRef = useRef<Set<string> | null>(null);
-    const stampRef = useRef<number>(0);
+    const stampRef = useRef<string>("");
 
     // A different shortcut must not diff its store against the previous game.
     useEffect(() => {
         baselineRef.current = null;
-        stampRef.current = 0;
-    }, [appid, steamAppId]);
+        stampRef.current = "";
+    }, [appid, steamAppId, shortcutAppId]);
 
     useEffect(() => {
         if (!enabled || appid === null || steamAppId === null) {
@@ -61,13 +63,13 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
             }
             running = true;
             try {
-                const stamp = await fetchEmulatorStamp(steamAppId);
-                if (cancelled || stamp.mtime <= 0 || stamp.mtime === stampRef.current) {
+                const stamp = await fetchEmulatorStamps(steamAppId, shortcutAppId);
+                if (cancelled || stamp.mtime <= 0 || stamp.key === stampRef.current) {
                     return;
                 }
-                stampRef.current = stamp.mtime;
+                stampRef.current = stamp.key;
 
-                const result = await fetchEmulatorAchievements(steamAppId);
+                const result = await fetchEmulatorProgress(steamAppId, shortcutAppId);
                 if (cancelled || result.error || !result.data || result.data.entries <= 0) {
                     return;
                 }
@@ -146,5 +148,5 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
             cancelled = true;
             clearInterval(timer);
         };
-    }, [appid, steamAppId, enabled]);
+    }, [appid, steamAppId, shortcutAppId, enabled]);
 }

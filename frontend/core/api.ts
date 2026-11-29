@@ -605,6 +605,73 @@ export async function fetchEmulatorStamp(appid: number): Promise<EmulatorStamp> 
 }
 
 /**
+ * Emulator progress for a shortcut: the real Steam AppID first, and the shortcut
+ * AppID as a fallback. GSE and Goldberg key their files by the AppID the game
+ * process actually saw, which for a Steam shortcut is the shortcut AppID.
+ */
+export async function fetchEmulatorProgress(
+    steamAppId: number,
+    shortcutAppId?: number | null,
+): Promise<ApiResult<EmulatorProgress | null>> {
+    const real = await fetchEmulatorAchievements(steamAppId);
+    const usable = !real.error && real.data !== null && real.data.entries > 0;
+    if (usable) {
+        return real;
+    }
+    if (
+        shortcutAppId
+        && Number.isSafeInteger(shortcutAppId)
+        && shortcutAppId > 0
+        && shortcutAppId !== steamAppId
+    ) {
+        const fallback = await fetchEmulatorAchievements(shortcutAppId);
+        if (!fallback.error && fallback.data !== null && fallback.data.entries > 0) {
+            return fallback;
+        }
+    }
+    return real;
+}
+
+export type EmulatorStampPair = {
+    /** Stable string for change detection; one entry per looked-up AppID. */
+    key: string;
+    mtime: number;
+    source: string;
+    stamps: EmulatorStamp[];
+};
+
+/** Stamps for both the real and the shortcut AppID, newest first in `stamps`. */
+export async function fetchEmulatorStamps(
+    steamAppId: number,
+    shortcutAppId?: number | null,
+): Promise<EmulatorStampPair> {
+    const ids = [steamAppId];
+    if (
+        shortcutAppId
+        && Number.isSafeInteger(shortcutAppId)
+        && shortcutAppId > 0
+        && shortcutAppId !== steamAppId
+    ) {
+        ids.push(shortcutAppId);
+    }
+
+    const stamps = await Promise.all(ids.map((id) => fetchEmulatorStamp(id)));
+    let best = stamps[0] ?? { mtime: 0, source: "", sources: [] };
+    for (const stamp of stamps) {
+        if (stamp.mtime > best.mtime) {
+            best = stamp;
+        }
+    }
+
+    return {
+        key: stamps.map((stamp) => stamp.mtime + ":" + stamp.source).join("|"),
+        mtime: best.mtime,
+        source: best.source,
+        stamps,
+    };
+}
+
+/**
  * Local emulator progress for a store AppID. The backend method ships with 0.3.0,
  * so a missing callable or file simply means "unknown" rather than an error.
  */

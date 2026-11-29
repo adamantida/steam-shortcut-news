@@ -4,6 +4,7 @@ import { clearApiCaches } from "../core/api";
 import { openNewsPage } from "../core/navigation";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
 import { defaultConfig, detectLanguage, detectLanguageAsync, saveConfig, saveMapping } from "../core/store";
+import { clearEmulatorFixes } from "../core/emulator-schema";
 import { failureText } from "../core/strings";
 import type { UnlockEvent } from "../core/unlocks";
 import { AchievementToastCard } from "./unlock-toast";
@@ -269,6 +270,14 @@ export function SettingsContent(): JSX.Element {
                 ) : (
                     <DialogButton onClick={() => setConfirm("mapping")}>Reset game matches</DialogButton>
                 )}
+                <DialogButton
+                    onClick={() => {
+                        clearEmulatorFixes();
+                        setStatus("Emulator fix decisions cleared. The panel will ask again on the next game page.");
+                    }}
+                >
+                    Reset emulator fixes
+                </DialogButton>
                 {confirm === "settings" ? (
                     <>
                         <DialogButton onClick={resetSettings}>Confirm reset settings</DialogButton>

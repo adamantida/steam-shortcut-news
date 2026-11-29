@@ -113,7 +113,7 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
 
         // Achievements do not wait for the news request: a slow or failed news call
         // must not hide progress.
-        void loadAchievementsFor(stored.steamAppId, config)
+        void loadAchievementsFor(stored.steamAppId, config, appid)
             .then((achievementView) => {
                 if (cancelled) {
                     return;
