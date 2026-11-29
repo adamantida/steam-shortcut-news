@@ -6,7 +6,7 @@ import { ErrorBoundary } from "./components/error-boundary";
 import { ShortcutNewsPage } from "./components/page";
 import { SettingsContent } from "./components/settings";
 import { log_frontend } from "./core/backend";
-import { debugLog, reportError, warn } from "./core/debug";
+import { debugLog, info, reportError, warn } from "./core/debug";
 import {
     CARD_ATTRIBUTE,
     findPlaceholder,
@@ -16,7 +16,12 @@ import {
 } from "./core/dom";
 import { isShortcut } from "./core/library";
 import { currentAppId } from "./core/router";
-import { findRightColumnAnchor, getSteamAchievementStyles } from "./core/steam-layout";
+import {
+    describeRightColumnLayout,
+    describeSteamStyles,
+    findRightColumnAnchor,
+    getSteamAchievementStyles,
+} from "./core/steam-layout";
 
 const ROUTE = "/shortcut-news";
 const PLACEMENT_INTERVAL_MS = 2000;
@@ -193,7 +198,12 @@ function mountSidePanel(doc: Document): void {
     if (!anchor || !anchor.parent.isConnected) {
         if (!sidePanelAnchorWarned) {
             sidePanelAnchorWarned = true;
-            warn("achievements side panel: right column not found, keeping the inline achievements strip");
+            warn(
+                "achievements side panel: right column not found; keeping inline strip; styles="
+                + describeSteamStyles()
+                + "; layout="
+                + describeRightColumnLayout(doc, styles),
+            );
         }
         return;
     }
@@ -231,6 +241,17 @@ function mountSidePanel(doc: Document): void {
 
     sideHost = host;
     sideRoot = root;
+    try {
+        const rect = host.getBoundingClientRect();
+        info("achievements side panel mounted", JSON.stringify({
+            x: Math.round(rect.x),
+            y: Math.round(rect.y),
+            w: Math.round(rect.width),
+            h: Math.round(rect.height),
+        }), "parent=" + (host.parentElement?.className ?? "").slice(0, 120));
+    } catch {
+        // logging must never break the mount
+    }
     try {
         renderInlineCard();
     } catch (error) {

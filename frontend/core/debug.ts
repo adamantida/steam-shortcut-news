@@ -16,6 +16,11 @@ export function debugLog(...args: unknown[]): void {
     }
 }
 
+/** Always-on informational output; Steam writes it to the webhelper log. */
+export function info(...args: unknown[]): void {
+    console.log(PREFIX, ...args);
+}
+
 export function warn(...args: unknown[]): void {
     console.warn(PREFIX, ...args);
 }
