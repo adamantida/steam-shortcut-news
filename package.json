@@ -10,7 +10,7 @@
         "dev": "millennium-ttc --build dev",
         "build": "millennium-ttc --build prod",
         "typecheck": "tsc -p frontend --noEmit",
-        "test": "node --test tests/core.test.mjs",
+        "test": "node --import ./tests/helpers/register.mjs --test \"tests/**/*.test.mjs\"",
         "test:lua": "luajit tests/lua/run.lua"
     },
     "dependencies": {

@@ -13,7 +13,7 @@
 
 ```
 pnpm install            # dependencies
-pnpm test               # node --test tests/core.test.mjs
+pnpm test               # every tests/**/*.test.mjs through tests/helpers/register.mjs
 pnpm test:lua           # luajit tests/lua/run.lua
 pnpm run dev            # development bundle into .millennium/Dist/index.js
 pnpm run build          # production bundle
@@ -26,7 +26,7 @@ CI, in `.github/workflows/build.yml`, runs in this order: `pnpm install --frozen
 
 ## Tests
 
-### Frontend core: `tests/core.test.mjs`
+### Frontend core: `tests/*.test.mjs`
 
 The suite imports the real TypeScript modules; there is no build step and no Steam client:
 
@@ -35,18 +35,82 @@ import * as steam from "../frontend/core/steam.ts";
 import * as errors from "../frontend/core/errors.ts";
 ```
 
-Covered modules are the pure ones: `core/steam.ts`, `core/errors.ts`, `core/store.ts`, `core/achievements-model.ts`, `core/unlocks.ts`, `core/emulator-schema.ts` and `core/dom.ts`. Everything else needs Steam globals or React and is not imported directly.
+`pnpm test` runs every `tests/**/*.test.mjs` through a small ESM loader, so a module
+whose runtime imports are extensionless or point at Steam packages can be imported
+too. The current files are `tests/core.test.mjs` (pure helpers), `tests/loader.test.mjs`
+(the loader's own smoke test: `core/api.ts`, `resolve.ts`, `context.ts`, `library.ts`,
+`emulator-fix.ts` and `router.ts` load and keep their function exports) and
+`tests/strings.test.mjs` (EN/RU dictionary parity). Any other `tests/**/*.test.mjs` is
+picked up automatically.
 
-Rules that keep the suite loadable:
+#### The loader
 
-- A tested module must not touch `window`, `localStorage`, `document` or Steam globals at import time. Calls inside functions are fine, because the tests only call the pure parts.
-- Cross-module type imports must stay type-only (`import type { ... }`), or a module that is only used for types gets loaded at runtime. Node resolves relative imports by exact path, so a runtime cross-module import would need an explicit `.ts` extension.
-- Type stripping erases types but not syntax: no `enum`, no `namespace`, no parameter properties. Keep to erasable TypeScript.
-- Modules still being moved between agents load lazily in the test file, so a broken import fails only its own group with the real error instead of collapsing the whole run.
+`package.json` starts Node with `--import ./tests/helpers/register.mjs`, and Node runs
+the same `--import` in every test file process the runner spawns.
 
-When a helper is added, add it to the matching `frontend/core` module and one test block here. Do not add a test dependency: the suite uses `node:test` and `node:assert/strict` only.
+- `tests/helpers/register.mjs` imports `setup.mjs`, then calls
+  `module.register("./ts-resolver.mjs", import.meta.url)`.
+- `tests/helpers/setup.mjs` installs the globals the core expects: `window` is
+  `globalThis`, `localStorage` is a Map-backed `Storage` and `navigator.language` is
+  `en-US`. It only defines globals, so importing it is safe. It also exports
+  `installTestGlobals()`, which re-installs them when a test deletes one.
+- `tests/helpers/ts-resolver.mjs` is the resolve hook. From a `.ts`/`.tsx` module, an
+  extensionless relative specifier resolves to `<spec>.ts`, then `<spec>.tsx`, then
+  `<spec>/index.ts`. `@steambrew/client` and `react` alias to the local stubs below,
+  because the real packages need a Steam client or a React renderer.
 
-DOM-level behaviour (`findPlaceholder`, marking and restoring the host) needs a document and is not covered yet; only the pure `isPlaceholderCandidate` predicate is. A small fake document is the natural next step if that code starts changing often.
+#### The stubs
+
+`tests/helpers/steambrew-stub.mjs` stands in for `@steambrew/client`. `backend.ts`
+calls `callable(name)` once per binding at import time, so the stub returns an async
+function that delegates to a registry:
+
+```js
+import { setCallable, resetCallables } from "./helpers/steambrew-stub.mjs";
+
+setCallable("api_get", async ({ url }) => JSON.stringify({ ok: true, status: 200, body: "{}" }));
+// ... call the code under test ...
+resetCallables(); // between tests, so one fake cannot leak into the next
+```
+
+An unregistered binding rejects and names the binding; it never returns an empty
+value that a test could mistake for a real answer. `Navigation`, `findModule` (always
+`null`), `routerHook` and `toast` are no-ops.
+
+`tests/helpers/react-stub.mjs` covers the hooks the modules import (`useEffect`,
+`useRef`, `useState`, `useMemo`, `useCallback`). It is for imports only: there is no
+renderer, hooks do not run, `useRef()` is `{ current: undefined }` and `useState`
+returns `[initial, () => {}]`. Test the pure helpers around a hook, not the hook.
+
+Rules that still keep the suite loadable:
+
+- A tested module must not use a Steam global at import time. `window` and
+  `localStorage` exist, but `SteamClient`, `appStore` and the other client globals do
+  not, so a lookup inside a function is fine and a top-level call is not.
+- Imports may be extensionless from a `.ts`/`.tsx` module; the hook resolves them.
+  Nothing resolves an extensionless import from an `.mjs` test file, so write the
+  `.ts` extension there (`import * as steam from "../frontend/core/steam.ts"`).
+- Type stripping erases types but not syntax: no `enum`, no `namespace`, no parameter
+  properties. Keep to erasable TypeScript.
+- Modules still being moved between agents load lazily in `core.test.mjs`, so a broken
+  import fails only its own group with the real error instead of collapsing the whole
+  run.
+- Node 26 prints `DEP0205: module.register() is deprecated` once per test process;
+  Node 24, which CI uses, does not. The hook still runs: `module.register` is the API
+  available since Node 20.6, while `registerHooks` needs synchronous hooks and a newer
+  runtime. The warning is noise, not a failure.
+
+#### Adding a test file
+
+Create `tests/<area>.test.mjs`; the glob picks it up with no registration step. Import
+`node:test` and `node:assert/strict` only, import the module under test with its
+`.ts` extension, and stub every backend call with `setCallable`/`resetCallables`.
+Do not add a test dependency.
+
+When a helper is added, add it to the matching `frontend/core` module and one test
+block. DOM-level behaviour (`findPlaceholder`, marking and restoring the host) needs
+a document and is still covered only by the pure `isPlaceholderCandidate` predicate.
+A small fake document is the natural next step if that code starts changing often.
 
 ### Backend: `tests/lua/run.lua`
 
@@ -108,6 +172,11 @@ node --input-type=module -e "import('./frontend/core/steam.ts').then(m => consol
 ```
 
 That is the same mechanism `pnpm test` uses, useful for checking one helper while iterating.
+For a module with runtime imports, add the loader the same way:
+
+```sh
+node --import ./tests/helpers/register.mjs --input-type=module -e "import('./frontend/core/resolve.ts').then(m => console.log(typeof m.resolveShortcut))"
+```
 
 ## Release
 
@@ -124,6 +193,8 @@ frontend/components/     UI
 frontend/index.tsx       plugin entry point
 docs/                    architecture, development, roadmap, contracts
 tests/core.test.mjs      frontend core behaviour under Node
+tests/loader.test.mjs    loader smoke test: six modules with runtime imports
+tests/helpers/           loader: register, resolver, setup and the package stubs
 tests/lua/run.lua        backend syntax, whitelist and emulator checks under LuaJIT
 tests/lua/emulator_formats_test.lua  pure emulator parsers and reader contract
 tests/lua/fixtures/      realistic INI store files for the parser tests
