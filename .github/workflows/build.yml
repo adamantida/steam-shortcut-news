@@ -29,13 +29,18 @@ jobs:
       - name: Build the overlay DLL
         run: cargo build --manifest-path overlay/Cargo.toml --release
 
+      - name: Stage the overlay
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force overlay-dist | Out-Null
+          Copy-Item overlay/target/release/shortcut_news_overlay.dll overlay-dist/
+          Copy-Item overlay/notification.wav overlay-dist/
+
       - name: Upload the overlay
         uses: actions/upload-artifact@v4
         with:
           name: shortcut-news-overlay
-          path: |
-            overlay/target/release/shortcut_news_overlay.dll
-            overlay/notification.wav
+          path: overlay-dist/
           if-no-files-found: error
 
   build:
