@@ -27,7 +27,7 @@ Lua backend (millennium.luavm64.exe)
 
 | Path | Responsibility |
 |---|---|
-| `frontend/index.tsx` | Plugin entry: registers the route and the panel, hooks window creation, runs the single placement watcher. No rendering logic. |
+| `frontend/index.tsx` | Plugin entry: registers the route and the panel, hooks window creation, runs the single placement watcher and wraps the panel. Rendering lives in `components/`. |
 | `frontend/components/page.tsx` | The full page: shortcut list, selection, news and achievements tabs. |
 | `frontend/components/app-card.tsx` | The block that sits on the game page, inline or floating. Owns the fetch cycle for the selected game and its empty, loading and error states. |
 | `frontend/components/news-row.tsx` | One news entry with a thumbnail, date and source. |

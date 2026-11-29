@@ -16,7 +16,7 @@
 - Store guesses are verified against the store's `appdetails` (name and type) before they are trusted; a DLC or a soundtrack is no longer accepted as the game, and old mappings stay readable as unverified.
 - An honest achievements model: Steam progress is used only when Steam actually answered, a matching local emulator store can supply it, and otherwise the list and the worldwide rarity are shown without a bar. A missing key, a private profile and an empty list are separate states.
 - Placement: one watcher for the client, a pure candidate predicate based on layout metrics rather than Steam's hashed class names, a borrowed, CSS-marked host that is given back to Steam on dismount, and a floating card after three misses without a placeholder.
-- Settings: language, save-and-test for the API key, cache reset, rescan of the shortcut list and per-game AppID overrides. Config and mappings are sanitised on read and subscribe the UI to changes.
+- Settings: language, save-and-test for the API key, cache reset and reset actions. The full page adds a shortcut rescan and per-game AppID overrides. Config and mappings are sanitised on read and subscribe the UI to changes.
 - Tests and CI: `tests/core.test.mjs` for the pure frontend core under Node 24, `tests/lua/run.lua` for backend syntax and whitelist rules under LuaJIT, and a workflow that runs both, type checks and builds the package.
 
 ### 0.3.0: achievements from local emulator stores
@@ -59,7 +59,7 @@ Watch the newest emulator file while the game runs (poll the modification time o
 
 ### Store media
 
-Screenshots and trailers from the store page, shown under the news block. Deferred; the news thumbnails cover the visual part for now.
+Screenshots and trailers from the store page, shown under the news block. Deferred; the news previews cover the visual part for now.
 
 ### Translations
 
