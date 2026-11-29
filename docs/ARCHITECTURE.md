@@ -46,13 +46,13 @@ Lua backend (millennium.luavm64.exe)
 | `frontend/core/emulator-fix.ts` | Backend probe/write wrappers for the emulator achievement repair: probe result types, schema write call. |
 | `frontend/core/emulator-schema.ts` | Pure `schemaFromAchievements` mapping and the per-shortcut done/declined decisions in localStorage. |
 | `frontend/core/unlock-watch.ts` | The 60 second watcher hook: stamp check, store re-read only on change, freshness and burst guards, toast emission. |
-| `frontend/core/context.ts` | Cached `getContext`: SteamID64 and the Steam paths. Retries after a failure. |
+| `frontend/core/context.ts` | Cached `getContext`: SteamID64, `steamidKnown` and the Steam paths. An empty SteamID with `steamidKnown = false` is a valid "account unknown" context (a non-empty id from an older backend is its only proof); retries after a failure. |
 | `frontend/core/resolve.ts` | Shortcut to AppID matching, owned games cache, achievements loader. Reads local emulator stores only when the setting is on. |
 | `frontend/core/achievements-model.ts` | Merges schema, player progress, worldwide rarity and local emulator progress into one list, with Steam first. |
 | `frontend/core/steam.ts` | Types and pure helpers: name normalisation, noise, scoring, text cleanup, first image, AppID parsing. |
 | `frontend/core/store.ts` | localStorage: config and mappings, sanitising, subscriptions. |
 | `frontend/core/use-store.ts` | React bindings for the config and mapping stores. |
-| `frontend/core/library.ts` | Thin wrappers over `appStore` and `collectionStore`. |
+| `frontend/core/library.ts` | Thin wrappers over `appStore` and `collectionStore`. `getShortcuts(): ShortcutInfo[] \| null`: `null` means the library could not be read (unknown), never an empty library. |
 | `frontend/core/router.ts` | Current AppID and route subscriptions. |
 | `frontend/core/steam-layout.ts` | Looks up Steam's hashed right-column/achievement CSS modules and finds the right-column anchor, with a text fallback. |
 | `frontend/core/dom.ts` | Finding, marking and restoring the placeholder box, plus the pure `isPlaceholderCandidate` predicate. |
@@ -143,7 +143,7 @@ Backend, keyed by host plus path with the API key stripped:
 
 Failures are cached too, so a broken key or a rate limit does not turn into a request storm: 401/403 and 429 for 60 seconds, 5xx and network errors for 30 seconds. The HTTP cache is capped at 256 entries and evicts the oldest. A 15 second timeout applies to every request, and `cache_clear` empties the HTTP cache and the emulator cache together.
 
-Frontend: in-flight requests are deduplicated by URL with a 20 second timeout. The owned-games list is cached for 1 hour, keyed by `apiKey + steamid64`, and `invalidateOwnedGames()` drops it after the key changes or the user asks for a test.
+Frontend: in-flight requests are deduplicated by URL with a 20 second timeout. The owned-games list is cached for 1 hour, keyed by `apiKey + steamid64`, and `invalidateOwnedGames()` drops it after the key changes or the user asks for a test. A generation counter makes sure an answer that was in flight when the cache was cleared still reaches its caller but cannot repopulate the stale cache.
 
 ## Error model
 
@@ -159,13 +159,18 @@ Frontend: in-flight requests are deduplicated by URL with a 20 second timeout. T
 | `http` | Anything else, including a broad 403 | Generic refusal, ownership decides the wording |
 | `parse` | Answer was not the expected JSON | Offers a retry |
 | `no-context` | SteamID64 was not found | Points at the Steam installation |
+| `invalid-url` | The plugin asked the proxy for an address it refuses | Says the link is invalid; no request reached Steam |
+| `internal` | The plugin backend failed before Steam answered | Says something inside the plugin failed |
+| `not-allowed` | The backend whitelist blocked the request | Says the request is not allowed |
 
 403 is deliberately broad: it can mean a rejected key, private game details or a game that is not in the library. The caller combines it with the owned-games result instead of inventing a reason.
+
+The last three kinds describe the local proxy (an address outside the whitelist, a backend error before the request, a refused address), not an answer from Steam. The proxy's reason word never becomes user text; the message comes from Steam's body only.
 
 ## Data flow
 
 1. The router reports a page change; `core/router.ts` turns the path into an AppID.
-2. `resolve.ts` maps the shortcut to a Steam AppID: manual override, exact name among owned games, then store search with scoring. A store guess is verified against `appdetails` (name and type) before it is trusted and marked `verified`.
+2. `resolve.ts` maps the shortcut to a Steam AppID: manual override, exact name among owned games, then store search with scoring. Manual, owned and verified mappings always win. A fresh store guess is verified against `appdetails` (name and type) before it is trusted, marked `verified` and persisted; a legacy unverified store guess is re-resolved once and the old entry is kept if that retry fails.
 3. `api.ts` asks the backend for `GetNewsForApp`, the achievement schema, player progress, worldwide rarity and local emulator progress (only when the setting is on).
 4. The backend serves from cache or fetches, and returns the envelope.
 5. `achievements-model.ts` merges the payloads; components render. The page and the game page block share the same leaves, so they always look the same.

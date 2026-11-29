@@ -1,20 +1,13 @@
 # Contracts: 0.2.0 / 0.3.0 (historical)
 
-> Historical design contract for the 0.2.0/0.3.0 waves, kept for reference. The
-> code is the current source of truth; the two facts below were corrected after
-> the fact and the ownership rules are no longer in use.
+> **Historical design contract for 0.2.0 and 0.3.0.** This file is kept for
+> reference only: the code, tests and README are the current source of truth.
+> The agent ownership rules and the "change only through the lead" instruction
+> recorded here are no longer in use. The file was previously `docs/CONTRACTS.md`.
 
-Frozen interfaces for the implementation wave. Change them only through the lead; every agent codes against this file and checks call sites with CodeGraph before editing shared symbols.
-
-## Ownership
-
-| Agent | Files |
-|---|---|
-| lead | `frontend/core/steam.ts`, `frontend/core/errors.ts`, `docs/CONTRACTS.md`, `.gitignore`, `package.json`, `plugin.json` |
-| backend-lua | `backend/**` |
-| frontend-core | `frontend/core/api.ts`, `context.ts`, `resolve.ts`, `achievements-model.ts`, `store.ts`, `use-store.ts`, `backend.ts` |
-| frontend-ui | `frontend/index.tsx`, `frontend/components/**`, `frontend/core/dom.ts`, `router.ts`, `theme.ts`, `format.ts`, `navigation.ts`, `strings.ts`, `selection.ts` |
-| qa-docs | `tests/**`, `.github/**`, `README.md`, `docs/**` except this file |
+These notes recorded the interfaces that the 0.2.0 and 0.3.0 implementation
+waves agreed on. Where this document and the current code disagree, the code
+wins.
 
 ## Shared types (already in `frontend/core/steam.ts`)
 
@@ -131,13 +124,6 @@ New method (0.3.0):
 ```ts
 read_emulator_achievements({ appid: number }): string // JSON EmulatorProgress or {"source":"","entries":0,"earned":{},"sources":{}}
 ```
-
-## CodeGraph workflow
-
-1. `codegraph_explore` before locating/understanding code; pass the worktree path when the default resolves to the main checkout.
-2. Before editing shared symbols, inspect blast radius (`AchievementView`, `buildAchievements`, `getOwnedGames`, `api_get`, `createRoot`) and update all callers.
-3. `codegraph_sync` after each edit batch; `codegraph_status` must show `pendingChanges = 0` before task completion.
-4. Reviewers verify call paths with CodeGraph, not only by reading the diff.
 
 ## Additional pure signatures (tests depend on these)
 

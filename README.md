@@ -84,7 +84,6 @@ No Steam client is needed for the tests. See [docs/DEVELOPMENT.md](docs/DEVELOPM
 - [Architecture](docs/ARCHITECTURE.md): modules, data flow, caches, where the plugin hooks into Steam.
 - [Development](docs/DEVELOPMENT.md): toolchain, tests, build, install, debugging.
 - [Roadmap](docs/ROADMAP.md): what is done and what is planned.
-- [Contracts](docs/CONTRACTS.md): the frozen interfaces the 0.2.0 and 0.3.0 work follows.
 
 ## License
 

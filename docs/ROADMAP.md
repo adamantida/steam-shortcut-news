@@ -90,15 +90,18 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - The confirmation says plainly that the overlay is experimental, may conflict with the Steam overlay and needs a game restart; setting the value back to 0 disables it.
 - Limit: this is GSE/Goldberg's overlay, not Steam's. A game played with another emulator or with no emulator keeps only the client-window toast.
 
+### 0.6.0: honest data, translations and release hygiene
+
+- Honest states: `getShortcuts()` tells an unreadable library (`null`) apart from an empty one; a SteamID the backend cannot prove is no longer treated as the signed-in account, so ownership and personal progress stay unknown; store guesses are persisted only after `appdetails` confirmed them and old unverified guesses are re-resolved; an account switch or a cache reset can no longer repopulate stale data.
+- Failure kinds `invalid-url`, `internal` and `not-allowed` describe the local proxy, and user text comes from Steam's body only.
+- One EN/RU dictionary drives every user-facing surface, following the Steam client language, with localized dates and plurals.
+- Release and tests: the archive contains a `steam-shortcut-news/` folder with LICENSE and README, the installer stages the new copy and rolls back on failure, CI guards the version/tag consistency, the old contracts doc is historical, and the TypeScript core loads under a plain Node test runner.
+
 ## Next
 
 ### Store media
 
 Screenshots and trailers from the store page, shown under the news block. Deferred; the news previews cover the visual part for now.
-
-### Translations
-
-The plugin UI is English only. Strings to a small dictionary, Russian first.
 
 ### Smaller items
 
