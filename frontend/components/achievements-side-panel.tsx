@@ -5,7 +5,6 @@ import { formatDate } from "../core/format";
 import { EMULATOR_FIXES_EVENT } from "../core/emulator-schema";
 import {
     enableEmulatorOverlay,
-    getEmulatorFixDecision,
     probeEmulatorFix,
     rememberEmulatorFix,
     writeEmulatorSchema,
@@ -244,6 +243,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [overlayProbe, setOverlayProbe] = useState<EmulatorProbe | null>(null);
     const [overlayStage, setOverlayStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
     const [overlayMessage, setOverlayMessage] = useState("");
+    const [fixDismissed, setFixDismissed] = useState(false);
     const [probeTick, setProbeTick] = useState(0);
     const fixProbedRef = useRef<string>("");
 
@@ -324,9 +324,8 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const strings = useMemo(() => achievementPanelStrings(language), [language]);
 
     const declineFix = (): void => {
-        if (appid !== null) {
-            rememberEmulatorFix(appid, "declined");
-        }
+        // Session-only: the offer must return on the next page or restart.
+        setFixDismissed(true);
         setFixProbe(null);
         setFixStage("idle");
     };
@@ -386,6 +385,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setOverlayProbe(null);
         setOverlayStage("idle");
         setOverlayMessage("");
+        setFixDismissed(false);
         fixProbedRef.current = "";
     }, [appid]);
 
@@ -449,7 +449,6 @@ export function AchievementsSidePanel(): JSX.Element | null {
             }
             // The offer is about the missing achievement schema; AppID and saves stay untouched.
             // A stored "done" must not hide the offer after the user deletes the file again.
-            const decision = getEmulatorFixDecision(appid);
             const gseLike = localSource === "gse"
                 || localSource === "goldberg"
                 || result.emulator === "gse"
@@ -457,7 +456,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
             if (!result.schemaExists) {
                 // A deleted schema must bring the offer back even after a stored "done".
                 setFixStage((stage) => (stage === "done" ? "idle" : stage));
-                if (Boolean(result.exePath) && decision !== "declined" && (progressSource === null || gseLike)) {
+                if (Boolean(result.exePath) && (progressSource === null || gseLike)) {
                     setFixProbe(result);
                 }
             }
@@ -540,7 +539,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     return (
         <Section strings={strings}>
             <>
-                {fixProbe && progressSource === null ? (
+                {fixProbe && !fixDismissed ? (
                     <div
                         style={{
                             border: "1px solid rgba(228,167,74,0.35)",
