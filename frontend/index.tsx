@@ -57,6 +57,7 @@ let floatingRoot: ReactRoot | null = null;
 let sideHost: HTMLElement | null = null;
 let sideRoot: ReactRoot | null = null;
 let sidePanelAnchorWarned = false;
+let sidePanelAnchorAttempts = 0;
 
 let placementMadeFor: number | null = null;
 let placeholderMisses = 0;
@@ -196,7 +197,10 @@ function mountSidePanel(doc: Document): void {
     const styles = getSteamAchievementStyles();
     const anchor = findRightColumnAnchor(doc, styles.section.RightColumnSection);
     if (!anchor || !anchor.parent.isConnected) {
-        if (!sidePanelAnchorWarned) {
+        // The right column appears a few ticks after the route changes; only
+        // warn once the placement watcher has really given up on it.
+        sidePanelAnchorAttempts += 1;
+        if (!sidePanelAnchorWarned && sidePanelAnchorAttempts >= 20) {
             sidePanelAnchorWarned = true;
             warn(
                 "achievements side panel: right column not found; keeping inline strip; styles="
@@ -207,6 +211,7 @@ function mountSidePanel(doc: Document): void {
         }
         return;
     }
+    sidePanelAnchorAttempts = 0;
 
     const host = createMountHost(doc, SIDE_HOST_ID);
     try {

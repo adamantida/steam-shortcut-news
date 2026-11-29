@@ -57,6 +57,14 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - The panel uses Steam's `AppDetailsSection`/`RightColumnSection` and achievement CSS modules, so spacing, typography and icon treatment match the client; if Steam changes the class hashes the layout falls back to a plain panel and the compact news-block strip remains as a fallback.
 - The full page opens directly on the Achievements tab when the panel's link is used.
 
+### 0.3.2: the panel actually appears
+
+- The right column is now found on the live client: the section class is matched against every visible right-column section, with weaker geometry, heading-text and tallest-container fallbacks when Steam changes the class hashes or renders the column late.
+- The panel is retried on every placement tick and only logs a warning after twenty failed attempts, so a late-rendered column no longer reports a false failure.
+- Layout now mirrors the native section: Steam's highlight box around the progress summary, 48px icon cells in a grid with the native "+N" overflow tile, featured unlocks with the icon/text row, and the "My achievements" link inside the section body.
+- List-only games (a Steam match without personal progress) show the achievement grid without claiming a "Locked achievements" count the plugin cannot know.
+- Panel labels follow the real Steam client language: the client language API is asynchronous, so the panel now resolves it instead of always falling back to English.
+
 ## Next
 
 ### 0.4.0: live unlock toast

@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import { clearApiCaches } from "../core/api";
 import { openNewsPage } from "../core/navigation";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
-import { defaultConfig, detectLanguage, saveConfig, saveMapping } from "../core/store";
+import { defaultConfig, detectLanguage, detectLanguageAsync, saveConfig, saveMapping } from "../core/store";
 import { failureText } from "../core/strings";
 import { ACCENT, DANGER, MUTED, SUCCESS } from "../core/theme";
 import { useConfig } from "../core/use-store";
@@ -60,10 +60,24 @@ export function SettingsContent(): JSX.Element {
     const [test, setTest] = useState<KeyTest>({ kind: "idle", message: "" });
     const [status, setStatus] = useState<string | null>(null);
     const [confirm, setConfirm] = useState<"mapping" | "settings" | null>(null);
+    const [clientLanguage, setClientLanguage] = useState<string>(() => detectLanguage());
 
     useEffect(() => {
         setKeyDraft(config.apiKey);
     }, [config.apiKey]);
+
+    // The Steam language API is async; show the real client language once it resolves.
+    useEffect(() => {
+        let alive = true;
+        void detectLanguageAsync().then((value) => {
+            if (alive) {
+                setClientLanguage(value);
+            }
+        });
+        return (): void => {
+            alive = false;
+        };
+    }, []);
 
     const update = (patch: Partial<typeof config>): void => {
         saveConfig({ ...config, ...patch });
@@ -161,10 +175,10 @@ export function SettingsContent(): JSX.Element {
                             onChange={(option) => update({ language: String(option.data) })}
                         />
                     </div>
-                    <DialogButton onClick={() => update({ language: detectLanguage() })}>Use client language</DialogButton>
+                    <DialogButton onClick={() => update({ language: clientLanguage })}>Use client language</DialogButton>
                 </div>
                 <div style={{ color: MUTED, fontSize: "11px", marginTop: "4px" }}>
-                    Client reports: {detectLanguage()}
+                    Client reports: {clientLanguage}
                 </div>
             </SettingRow>
 

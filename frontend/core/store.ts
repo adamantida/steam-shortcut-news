@@ -148,6 +148,33 @@ export function detectLanguage(): string {
     return normalizeLanguageName(raw);
 }
 
+/**
+ * Steam's language call is asynchronous, so the synchronous helper above only
+ * sees a cached or default value. This resolves the real client language once.
+ */
+export async function detectLanguageAsync(): Promise<string> {
+    try {
+        const client = (window as unknown as {
+            SteamClient?: { Settings?: { GetCurrentLanguage?: () => Promise<unknown> | unknown } };
+        }).SteamClient;
+        const value = await client?.Settings?.GetCurrentLanguage?.();
+        if (typeof value === "string" && value.trim()) {
+            return normalizeLanguageName(value);
+        }
+    } catch {
+        // fall through to the navigator hint
+    }
+    try {
+        const nav = typeof navigator !== "undefined" ? navigator.language : "";
+        if (nav) {
+            return normalizeLanguageName(nav);
+        }
+    } catch {
+        // ignore a missing navigator
+    }
+    return defaultConfig.language;
+}
+
 function normalizeLanguage(value: unknown): string {
     const raw = asString(value);
     return raw ? normalizeLanguageName(raw) : detectLanguage();

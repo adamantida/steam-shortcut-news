@@ -8,12 +8,15 @@ import type { AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
 import { getSteamAchievementStyles } from "../core/steam-layout";
 import type { Achievement, Mapping } from "../core/steam";
-import { detectLanguage } from "../core/store";
+import { detectLanguage, detectLanguageAsync } from "../core/store";
 import { achievementPanelStrings, sourceLabel, type AchievementPanelStrings } from "../core/strings";
 import { useConfig, useMapping } from "../core/use-store";
 
-const MAX_UNLOCKED_ICONS = 10;
-const MAX_LOCKED_ICONS = 9;
+/** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
+const ICON_SIZE = 48;
+const GRID_GAP = 6;
+/** One row of the right column fits eight 48px cells plus the overflow cell. */
+const MAX_ICONS = 8;
 const RARE_PERCENT = 10;
 
 function cn(...values: Array<string | false | null | undefined>): string {
@@ -24,22 +27,30 @@ function isConcealed(achievement: Achievement, showHidden: boolean): boolean {
     return achievement.hidden && !achievement.unlocked && !showHidden;
 }
 
+/**
+ * One Steam achievement icon: the same wrapper, grayscale and rare glow Steam
+ * uses, with the icon module's classes when the client exposes them.
+ */
 function AchievementIcon(props: {
     achievement: Achievement;
     size: number;
-    className?: string;
+    locked: boolean;
     showHidden: boolean;
     labels: AchievementPanelStrings;
 }): JSX.Element {
-    const { achievement, size, className, showHidden, labels } = props;
-    const styles = getSteamAchievementStyles().icon;
+    const { achievement, size, locked, showHidden, labels } = props;
+    const styles = getSteamAchievementStyles().achievement;
+    const iconStyles = getSteamAchievementStyles().icon;
     const source = achievement.unlocked ? achievement.icon : achievement.icongray;
     const concealed = isConcealed(achievement, showHidden);
     const title = concealed ? labels.hidden : achievement.displayName;
+    const rare = achievement.unlocked
+        && achievement.globalPercent !== undefined
+        && achievement.globalPercent <= RARE_PERCENT;
 
     return (
         <div
-            className={cn(styles.AchievementIconWrapper, className)}
+            className={cn(iconStyles.AchievementIconWrapper, locked && styles.NotAchieved)}
             title={title}
             style={{
                 width: size,
@@ -47,67 +58,97 @@ function AchievementIcon(props: {
                 display: "inline-block",
                 position: "relative",
                 flexShrink: 0,
+                overflow: "hidden",
             }}
         >
             {source ? (
                 <img
                     src={source}
                     alt=""
-                    className={styles.Icon}
-                    style={{ width: "100%", height: "100%", objectFit: "contain" }}
+                    className={iconStyles.Icon}
+                    style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                 />
             ) : (
-                <div style={{ width: "100%", height: "100%", borderRadius: 2, background: "rgba(0,0,0,0.35)" }} />
+                <div style={{ width: "100%", height: "100%", background: "linear-gradient(to right, #3b414a 0%, #2c3138 95%)" }} />
             )}
-        </div>
-    );
-}
-
-function IconStrip(props: {
-    achievements: Achievement[];
-    limit: number;
-    locked: boolean;
-    showHidden: boolean;
-    labels: AchievementPanelStrings;
-}): JSX.Element | null {
-    const { achievements, limit, locked, showHidden, labels } = props;
-    if (achievements.length === 0) {
-        return null;
-    }
-
-    const styles = getSteamAchievementStyles().achievement;
-    const visible = achievements.slice(0, limit);
-    const remaining = achievements.length - visible.length;
-
-    return (
-        <div className={styles.IconRow} style={!styles.IconRow ? { display: "flex", flexWrap: "wrap", gap: 4 } : undefined}>
-            {visible.map((achievement) => (
-                <AchievementIcon
-                    key={achievement.apiname}
-                    achievement={achievement}
-                    size={32}
-                    showHidden={showHidden}
-                    labels={labels}
-                    className={cn(locked && styles.NotAchieved)}
-                />
-            ))}
-            {remaining > 0 ? (
-                <div
-                    className={cn(styles.Remainder, locked && styles.NotAchieved)}
-                    style={{ width: 32, height: 32, display: "flex", alignItems: "center", justifyContent: "center" }}
-                >
-                    <span
-                        className={styles.RemainderText}
-                        style={{ lineHeight: "32px", ...(styles.RemainderText ? {} : { color: "#fff", fontSize: 13 }) }}
-                    >
-                        +{remaining}
-                    </span>
+            {rare && iconStyles.RareAchievementIconGlowContainerRoot ? (
+                <div className={iconStyles.RareAchievementIconGlowContainerRoot}>
+                    <div className={iconStyles.RareAchievementIconGlowContainer}>
+                        <div className={iconStyles.RareAchievementIconGlow} />
+                    </div>
                 </div>
             ) : null}
         </div>
     );
 }
 
+/** A Steam icon row: fixed 48px cells with the native "+N" overflow tile. */
+function IconGrid(props: {
+    achievements: Achievement[];
+    locked: boolean;
+    showHidden: boolean;
+    labels: AchievementPanelStrings;
+    onOpen: () => void;
+}): JSX.Element | null {
+    const { achievements, locked, showHidden, labels, onOpen } = props;
+    if (achievements.length === 0) {
+        return null;
+    }
+
+    const styles = getSteamAchievementStyles().achievement;
+    const visible = achievements.slice(0, MAX_ICONS);
+    const remaining = achievements.length - visible.length;
+
+    return (
+        <div
+            className={styles.IconRow}
+            style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fill, " + ICON_SIZE + "px)",
+                gap: GRID_GAP,
+                justifyContent: "start",
+                marginBottom: 10,
+            }}
+        >
+            {visible.map((achievement) => (
+                <Focusable
+                    key={achievement.apiname}
+                    role="link"
+                    onActivate={onOpen}
+                    onClick={onOpen}
+                    style={{ width: ICON_SIZE, height: ICON_SIZE }}
+                >
+                    <AchievementIcon
+                        achievement={achievement}
+                        size={ICON_SIZE}
+                        locked={locked}
+                        showHidden={showHidden}
+                        labels={labels}
+                    />
+                </Focusable>
+            ))}
+            {remaining > 0 ? (
+                <Focusable
+                    role="link"
+                    onActivate={onOpen}
+                    onClick={onOpen}
+                    style={{ width: ICON_SIZE, height: ICON_SIZE }}
+                >
+                    <div className={styles.Remainder} style={{ width: ICON_SIZE, height: ICON_SIZE }}>
+                        <div className={styles.RemainderText} style={{ lineHeight: ICON_SIZE + "px" }}>
+                            +{remaining}
+                        </div>
+                    </div>
+                </Focusable>
+            ) : null}
+        </div>
+    );
+}
+
+/**
+ * Steam's right-column section: an AppDetails section with its native heading,
+ * bordered right-column container and padded body.
+ */
 function Section(props: {
     strings: AchievementPanelStrings;
     children: JSX.Element;
@@ -124,8 +165,7 @@ function Section(props: {
             style={
                 fallbackSection
                     ? {
-                          marginBottom: 12,
-                          padding: 12,
+                          marginBottom: 16,
                           background: "rgba(0,0,0,0.2)",
                           border: "1px solid rgba(255,255,255,0.1)",
                           borderRadius: 4,
@@ -134,27 +174,38 @@ function Section(props: {
                     : undefined
             }
         >
-            <div
+            <h2
                 className={cn(header.SectionHeader, header.PadLeft)}
                 style={
                     fallbackHeader
-                        ? { color: "#8f98a0", fontSize: 11, fontWeight: 600, letterSpacing: "0.08em", marginBottom: 8 }
+                        ? {
+                              color: "#94a1a6",
+                              fontSize: 14,
+                              fontWeight: 400,
+                              letterSpacing: "1px",
+                              textTransform: "uppercase",
+                              margin: 0,
+                              paddingLeft: 10,
+                          }
                         : undefined
                 }
             >
                 <div className={header.Label}>
                     <div className={header.LabelText}>{props.strings.title}</div>
                 </div>
-            </div>
+            </h2>
             <div
                 className={cn(
                     section.AppDetailsSectionContainer,
                     section.AppDetailsSectionHasLabel,
                     section.RightColumnSection,
                 )}
-                style={!section.RightColumnSection ? { padding: 0 } : undefined}
+                style={!section.RightColumnSection ? { marginTop: 6 } : undefined}
             >
-                <div className={section.Body} style={!section.Body ? { padding: 10 } : undefined}>
+                <div
+                    className={section.Body}
+                    style={!section.Body ? { padding: 10, display: "flex", flexDirection: "column" } : undefined}
+                >
                     {props.children}
                 </div>
             </div>
@@ -164,8 +215,8 @@ function Section(props: {
 
 /**
  * The right-column achievements panel, shaped like Steam's own section:
- * summary/progress, one featured unlock, icon rows and a link to the full page.
- * It borrows Steam's CSS modules when available and falls back to a plain panel.
+ * progress highlight, one or two featured unlocks, icon rows and a link to the
+ * full achievements page. It borrows Steam's CSS modules when available.
  */
 export function AchievementsSidePanel(): JSX.Element | null {
     const config = useConfig();
@@ -175,8 +226,23 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [loading, setLoading] = useState(false);
     const [fatal, setFatal] = useState(false);
     const [refresh, setRefresh] = useState(0);
+    const [language, setLanguage] = useState<string>(() => detectLanguage());
 
     useEffect(() => subscribeToRoute(setAppid), []);
+
+    // Steam's language API is async; the first paint uses the fallback, then
+    // the panel switches to the client language.
+    useEffect(() => {
+        let alive = true;
+        void detectLanguageAsync().then((value) => {
+            if (alive) {
+                setLanguage(value);
+            }
+        });
+        return (): void => {
+            alive = false;
+        };
+    }, []);
 
     const storedMapping: Mapping | null = appid !== null ? mappingTable[String(appid)] ?? null : null;
     const steamAppId = storedMapping ? storedMapping.steamAppId : null;
@@ -236,17 +302,31 @@ export function AchievementsSidePanel(): JSX.Element | null {
     }, [appid, config, mappingTable, steamAppId, refresh]);
 
     // Panel labels follow the Steam client language, not the API language setting.
-    const strings = useMemo(() => achievementPanelStrings(detectLanguage()), []);
+    const strings = useMemo(() => achievementPanelStrings(language), [language]);
 
     if (appid === null || !isShortcut(appid) || !storedMapping) {
         return null;
     }
 
     const styles = getSteamAchievementStyles();
+    const section = styles.section;
     const achievementStyles = styles.achievement;
 
     const retry = (): void => setRefresh((value) => value + 1);
     const openAll = (): void => openAchievementsPage(appid);
+
+    const message = (text: string, action?: JSX.Element): JSX.Element => (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
+            <span style={{ flex: 1 }}>{text}</span>
+            {action ?? null}
+        </div>
+    );
+
+    const retryLink = (
+        <Focusable className={achievementStyles.Clickable} onActivate={retry} onClick={retry}>
+            <span style={{ color: "#66c0f4" }}>{strings.retry}</span>
+        </Focusable>
+    );
 
     if (loading && !view) {
         return (
@@ -259,16 +339,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     }
 
     if (fatal || (!view && !loading)) {
-        return (
-            <Section strings={strings}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
-                    <span style={{ flex: 1 }}>{strings.error}</span>
-                    <Focusable className={achievementStyles.Clickable} onActivate={retry} onClick={retry}>
-                        <span className={achievementStyles.Desc}>{strings.retry}</span>
-                    </Focusable>
-                </div>
-            </Section>
-        );
+        return <Section strings={strings}>{message(strings.error, retryLink)}</Section>;
     }
 
     if (!view) {
@@ -276,28 +347,13 @@ export function AchievementsSidePanel(): JSX.Element | null {
     }
 
     if (!view.hasApiKey) {
-        return (
-            <Section strings={strings}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
-                    <span style={{ flex: 1 }}>{strings.noKey}</span>
-                </div>
-            </Section>
-        );
+        return <Section strings={strings}>{message(strings.noKey)}</Section>;
     }
 
     const total = view.achievements.length;
     if (total === 0) {
         if (view.listError) {
-            return (
-                <Section strings={strings}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
-                        <span style={{ flex: 1 }}>{strings.error}</span>
-                        <Focusable className={achievementStyles.Clickable} onActivate={retry} onClick={retry}>
-                            <span className={achievementStyles.Desc}>{strings.retry}</span>
-                        </Focusable>
-                    </div>
-                </Section>
-            );
+            return <Section strings={strings}>{message(strings.error, retryLink)}</Section>;
         }
         return null;
     }
@@ -305,66 +361,83 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const unlocked = view.achievements.filter((achievement) => achievement.unlocked);
     const locked = view.achievements.filter((achievement) => !achievement.unlocked);
     const source = view.progressSource;
+    const listOnly = source === null;
     const percent = Math.max(0, Math.min(100, Math.round((unlocked.length / total) * 100)));
     const rare = unlocked.filter(
         (achievement) => achievement.globalPercent !== undefined && achievement.globalPercent <= RARE_PERCENT,
     ).length;
+    // Steam shows two featured unlocks only when there are exactly two.
     const featured = unlocked.length === 2 ? unlocked.slice(0, 2) : unlocked.slice(0, 1);
     const remainingUnlocked = unlocked.slice(featured.length);
 
     return (
         <Section strings={strings}>
             <>
-                <div
-                    className={achievementStyles.HighlightDiv}
-                    style={!achievementStyles.HighlightDiv ? { display: "flex", flexDirection: "column" } : undefined}
-                >
-                    {source !== null ? (
-                        <div className={achievementStyles.UnlockedLabel} style={!achievementStyles.UnlockedLabel ? { color: "#ccc" } : undefined}>
+                {listOnly ? (
+                    <div style={{ color: "#8f98a0", fontSize: 12, marginBottom: 8 }}>{strings.listOnly}</div>
+                ) : (
+                    <div
+                        className={cn(section.Highlight, achievementStyles.HighlightDiv)}
+                        style={
+                            !section.Highlight
+                                ? {
+                                      background: "linear-gradient(to right, #3b414a 0%, #2c3138 95%)",
+                                      padding: 10,
+                                      marginBottom: 8,
+                                      borderRadius: 2,
+                                      fontSize: 13,
+                                      color: "#ccc",
+                                  }
+                                : undefined
+                        }
+                    >
+                        <div
+                            className={achievementStyles.UnlockedLabel}
+                            style={!achievementStyles.UnlockedLabel ? { color: "#ccc" } : undefined}
+                        >
                             <span>
                                 {unlocked.length === total
                                     ? strings.allUnlocked(total)
                                     : strings.unlocked(unlocked.length, total, percent)}
                             </span>
                             {unlocked.length < total ? (
-                                <span className={achievementStyles.UnlockedLabelPercent} style={!achievementStyles.UnlockedLabelPercent ? { color: "#888" } : undefined}>
+                                <span
+                                    className={achievementStyles.UnlockedLabelPercent}
+                                    style={!achievementStyles.UnlockedLabelPercent ? { color: "#888" } : undefined}
+                                >
                                     {" (" + percent + "%)"}
                                 </span>
                             ) : null}
                         </div>
-                    ) : (
-                        <div style={{ color: "#808eaa", fontSize: 12 }}>{strings.listOnly}</div>
-                    )}
-
-                    {source !== null ? (
-                        <div className={achievementStyles.ProgressRow} style={!achievementStyles.ProgressRow ? { display: "flex", gap: 8, alignItems: "center" } : undefined}>
+                        <div
+                            className={achievementStyles.ProgressRow}
+                            style={!achievementStyles.ProgressRow ? { display: "flex", gap: 8, alignItems: "center", margin: "6px 0" } : undefined}
+                        >
                             <div
                                 className={achievementStyles.ProgressBar}
-                                style={!achievementStyles.ProgressBar ? { flex: 1, height: 4, background: "#000" } : undefined}
+                                style={{ flex: 1, height: 4, background: "#000", overflow: "hidden" }}
                             >
                                 <div
                                     className={achievementStyles.AchievementProgress}
-                                    style={{
-                                        width: percent + "%",
-                                        height: "100%",
-                                        ...(achievementStyles.AchievementProgress ? {} : { background: "#808eaa" }),
-                                    }}
+                                    style={{ width: percent + "%", height: "100%", background: "#808eaa" }}
                                 />
                             </div>
                             {rare > 0 ? (
-                                <span className={achievementStyles.RareLabel} style={!achievementStyles.RareLabel ? { color: "#e4a74a" } : undefined}>
+                                <span
+                                    className={achievementStyles.RareLabel}
+                                    style={!achievementStyles.RareLabel ? { color: "#e4a74a" } : undefined}
+                                >
                                     {strings.rare(rare)}
                                 </span>
                             ) : null}
                         </div>
-                    ) : null}
-
-                    {source === "emulator" && view.localStore ? (
-                        <div style={{ color: "#e4a74a", fontSize: 11, marginTop: 4 }}>
-                            {strings.local(sourceLabel(view.localStore.source))}
-                        </div>
-                    ) : null}
-                </div>
+                        {source === "emulator" && view.localStore ? (
+                            <div style={{ color: "#e4a74a", fontSize: 11, marginTop: 4 }}>
+                                {strings.local(sourceLabel(view.localStore.source))}
+                            </div>
+                        ) : null}
+                    </div>
+                )}
 
                 {featured.map((achievement) => (
                     <Focusable
@@ -372,29 +445,32 @@ export function AchievementsSidePanel(): JSX.Element | null {
                         role="link"
                         onActivate={openAll}
                         onClick={openAll}
-                        className={cn(achievementStyles.Featured, achievementStyles.RightAchievementSection, achievementStyles.Clickable)}
-                        style={!achievementStyles.Featured ? { display: "flex", alignItems: "center", gap: 8, marginBottom: 8 } : undefined}
+                        className={cn(
+                            achievementStyles.Featured,
+                            achievementStyles.RightAchievementSection,
+                            achievementStyles.Clickable,
+                        )}
                     >
                         <AchievementIcon
                             achievement={achievement}
-                            size={48}
+                            size={ICON_SIZE}
+                            locked={false}
                             showHidden={config.showHiddenAchievements}
                             labels={strings}
-                            className={achievementStyles.Icon}
                         />
-                        <div className={achievementStyles.TextSection} style={!achievementStyles.TextSection ? { minWidth: 0 } : undefined}>
-                            <div className={achievementStyles.Name} style={!achievementStyles.Name ? { color: "#fff", fontSize: 14 } : undefined}>
+                        <div className={achievementStyles.TextSection}>
+                            <div className={achievementStyles.Name}>
                                 {isConcealed(achievement, config.showHiddenAchievements)
                                     ? strings.hidden
                                     : achievement.displayName}
                             </div>
-                            <div className={achievementStyles.Desc} style={!achievementStyles.Desc ? { color: "#8f98a0", fontSize: 12 } : undefined}>
+                            <div className={achievementStyles.Desc}>
                                 {isConcealed(achievement, config.showHiddenAchievements)
                                     ? ""
                                     : achievement.description}
                             </div>
                             {achievement.unlockTime ? (
-                                <div className={achievementStyles.Stats} style={!achievementStyles.Stats ? { color: "#717070", fontSize: 11 } : undefined}>
+                                <div className={achievementStyles.Stats}>
                                     {strings.unlockedOn(formatDate(achievement.unlockTime))}
                                 </div>
                             ) : null}
@@ -403,49 +479,54 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 ))}
 
                 {remainingUnlocked.length > 0 ? (
-                    <IconStrip
+                    <IconGrid
                         achievements={remainingUnlocked}
-                        limit={MAX_UNLOCKED_ICONS}
                         locked={false}
                         showHidden={config.showHiddenAchievements}
                         labels={strings}
+                        onOpen={openAll}
                     />
                 ) : null}
 
-                {locked.length > 0 ? (
+                {!listOnly && locked.length > 0 ? (
                     <div
                         className={cn(
                             achievementStyles.UnachievedSection,
                             featured.length > 0 && achievementStyles.ShowDivider,
                         )}
-                        style={!achievementStyles.UnachievedSection ? { marginTop: 8 } : undefined}
                     >
-                        <div className={achievementStyles.Label} style={!achievementStyles.Label ? { color: "#8c8d8d", fontSize: 12, marginBottom: 6 } : undefined}>
+                        <div
+                            className={achievementStyles.Label}
+                            style={!achievementStyles.Label ? { color: "#8c8d8d", fontSize: 12, marginBottom: 6 } : undefined}
+                        >
                             {strings.locked}
                         </div>
-                        <IconStrip
+                        <IconGrid
                             achievements={locked}
-                            limit={MAX_LOCKED_ICONS}
                             locked
                             showHidden={config.showHiddenAchievements}
                             labels={strings}
+                            onOpen={openAll}
                         />
                     </div>
                 ) : null}
 
-                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-                    <Focusable
-                        className={achievementStyles.Clickable}
-                        onActivate={openAll}
-                        onClick={openAll}
-                        style={{ cursor: "pointer" }}
-                    >
-                        <span
-                            className={achievementStyles.Desc}
-                            style={!achievementStyles.Desc ? { color: "#66c0f4", fontSize: 12 } : undefined}
-                        >
-                            {strings.viewAll}
-                        </span>
+                {listOnly ? (
+                    <IconGrid
+                        achievements={view.achievements}
+                        locked
+                        showHidden={config.showHiddenAchievements}
+                        labels={strings}
+                        onOpen={openAll}
+                    />
+                ) : null}
+
+                <div
+                    className={section.ButtonContainer}
+                    style={!section.ButtonContainer ? { display: "flex", justifyContent: "flex-start" } : undefined}
+                >
+                    <Focusable onActivate={openAll} onClick={openAll} style={{ cursor: "pointer" }}>
+                        <span style={{ color: "#66c0f4", fontSize: 13 }}>{strings.viewAll}</span>
                     </Focusable>
                 </div>
             </>
