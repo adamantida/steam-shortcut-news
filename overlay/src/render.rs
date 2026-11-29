@@ -464,7 +464,7 @@ unsafe fn draw_toasts(
     height: f32,
 ) {
     let now = Instant::now();
-    for (index, toast) in toasts.iter().enumerate() {
+    for (index, toast) in toasts.iter().rev().enumerate() {
         let age = now.duration_since(toast.created).as_secs_f32();
         let total = toast.duration.as_secs_f32();
         let appear = (age / ANIMATION_SECONDS).min(1.0);
@@ -539,7 +539,7 @@ unsafe fn draw_toasts(
 
         text(
             context,
-            &toast.title,
+            &clip(&toast.title, 34),
             title_format,
             D2D_RECT_F {
                 left: text_left,
@@ -553,7 +553,7 @@ unsafe fn draw_toasts(
         if !toast.description.is_empty() {
             text(
                 context,
-                &toast.description,
+                &clip(&toast.description, 58),
                 small_format,
                 D2D_RECT_F {
                     left: text_left,
@@ -568,7 +568,7 @@ unsafe fn draw_toasts(
         if !toast.game.is_empty() {
             text(
                 context,
-                &toast.game,
+                &clip(&toast.game, 34),
                 small_format,
                 D2D_RECT_F {
                     left: text_left,
@@ -627,6 +627,15 @@ unsafe fn stroke(context: &ID2D1DeviceContext, rect: &D2D1_ROUNDED_RECT, color: 
 
 unsafe fn solid(context: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> windows::core::Result<ID2D1SolidColorBrush> {
     context.CreateSolidColorBrush(&color, None)
+}
+
+fn clip(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 fn rounded(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {

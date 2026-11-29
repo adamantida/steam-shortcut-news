@@ -11,6 +11,8 @@ pub struct Config {
     pub language: String,
     pub appid: String,
     pub steam_appid: String,
+    #[serde(default)]
+    pub appids: Vec<String>,
     pub game_name: String,
     pub sound: bool,
     pub volume: f32,
@@ -25,6 +27,7 @@ impl Default for Config {
             language: "russian".into(),
             appid: String::new(),
             steam_appid: String::new(),
+            appids: Vec::new(),
             game_name: "Shortcut".into(),
             sound: true,
             volume: 0.8,
@@ -92,6 +95,24 @@ pub fn reload_config() {
         if let Ok(mut guard) = lock.write() {
             *guard = config;
         }
+    }
+}
+
+impl Config {
+    /// Every GSE save folder this game may write: the shortcut AppID, the real
+    /// AppID and any extra IDs the plugin supplied.
+    pub fn watch_ids(&self) -> Vec<String> {
+        let mut ids = Vec::new();
+        for id in std::iter::once(&self.appid)
+            .chain(std::iter::once(&self.steam_appid))
+            .chain(self.appids.iter())
+        {
+            let id = id.trim();
+            if !id.is_empty() && !ids.iter().any(|existing| existing == id) {
+                ids.push(id.to_string());
+            }
+        }
+        ids
     }
 }
 
