@@ -374,6 +374,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
     const achievementCount = view?.achievements.length ?? 0;
     const progressSource = view?.progressSource ?? null;
+    const localSource = view?.localStore?.source ?? "";
 
     // A different shortcut starts with a clean offer.
     useEffect(() => {
@@ -425,11 +426,17 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 return;
             }
             // The offer is about the missing achievement schema; AppID and saves stay untouched.
+            // A stored "done" must not hide the offer after the user deletes the file again.
+            const decision = getEmulatorFixDecision(appid);
+            const gseLike = localSource === "gse"
+                || localSource === "goldberg"
+                || result.emulator === "gse"
+                || result.emulator === "goldberg";
             if (
                 !result.schemaExists
-                && progressSource === null
                 && Boolean(result.exePath)
-                && !getEmulatorFixDecision(appid)
+                && decision !== "declined"
+                && (progressSource === null || gseLike)
             ) {
                 setFixProbe(result);
             }
@@ -441,7 +448,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         return (): void => {
             cancelled = true;
         };
-    }, [appid, steamAppId, achievementCount, progressSource, config.readEmulatorStores]);
+    }, [appid, steamAppId, achievementCount, progressSource, localSource, config.readEmulatorStores]);
 
     if (appid === null || !isShortcut(appid) || !storedMapping) {
         return null;

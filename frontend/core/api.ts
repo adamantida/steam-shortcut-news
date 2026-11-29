@@ -472,7 +472,7 @@ export async function fetchGlobalPercentages(appid: number): Promise<ApiResult<G
 }
 
 /** Store details with filters=basic; also the verification step for a store match. */
-export async function fetchAppDetails(
+async function fetchAppDetailsOnce(
     appid: number,
     language: string,
 ): Promise<ApiResult<AppDetails | null>> {
@@ -520,6 +520,27 @@ export async function fetchAppDetails(
         shortDescription: typeof data.short_description === "string" ? data.short_description : "",
         screenshots,
     });
+}
+
+/**
+ * Store details for one AppID. Some pages return success:false for a localized
+ * request (age gates, region locks), but do answer in English; that must not
+ * turn a valid AppID into "no store page".
+ */
+export async function fetchAppDetails(
+    appid: number,
+    language: string,
+): Promise<ApiResult<AppDetails | null>> {
+    const localized = await fetchAppDetailsOnce(appid, language);
+    if (localized.error) {
+        return localized;
+    }
+    if (localized.data || (language || "").toLowerCase() === "english") {
+        return localized;
+    }
+
+    const fallback = await fetchAppDetailsOnce(appid, "english");
+    return fallback.data ? fallback : localized;
 }
 
 function normalizeEmulator(value: unknown): EmulatorProgress | null {

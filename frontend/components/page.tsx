@@ -291,8 +291,11 @@ export function ShortcutNewsPage(): JSX.Element {
         if (details.error) {
             setActionNotice("Could not verify AppID " + steamAppId + " with Steam (" + failureText(details.error) + "). Saved as a manual match.");
         } else if (!details.data) {
-            setActionNotice("Steam has no store page for AppID " + steamAppId + ". Check the number.");
-            return;
+            // Age gates and region locks make appdetails answer success:false for
+            // a perfectly valid AppID. The user typed it on purpose: keep it.
+            setActionNotice(
+                "Steam did not confirm AppID " + steamAppId + " (age or region gate). Saved as a manual match.",
+            );
         } else if (details.data.type !== "game") {
             setActionNotice("AppID " + steamAppId + " is a " + (details.data.type || "non-game entry") + ", not a game.");
             return;
