@@ -1,5 +1,5 @@
 import { definePlugin, IconsModule, Millennium, routerHook, type Plugin } from "@steambrew/client";
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
 import { AchievementsSidePanel } from "./components/achievements-side-panel";
 import { AppPageNewsCard } from "./components/app-card";
 import { ErrorBoundary } from "./components/error-boundary";
@@ -23,6 +23,17 @@ import {
     findRightColumnAnchor,
     getSteamAchievementStyles,
 } from "./core/steam-layout";
+import { useUiStrings } from "./core/use-language";
+
+/** #20: the boundary's fallback is rendered in the client language. */
+function LocalizedBoundary(props: { label: string; children?: ReactNode }): JSX.Element {
+    const ui = useUiStrings();
+    return (
+        <ErrorBoundary label={props.label} fallbackText={ui.errorBoundary}>
+            {props.children}
+        </ErrorBoundary>
+    );
+}
 
 const ROUTE = "/shortcut-news";
 const PLACEMENT_INTERVAL_MS = 2000;
@@ -242,9 +253,9 @@ function mountToastHost(doc: Document): void {
 
     try {
         root.render(
-            <ErrorBoundary label="achievement toast">
+            <LocalizedBoundary label="achievement toast">
                 <UnlockToastHost />
-            </ErrorBoundary>,
+            </LocalizedBoundary>,
         );
     } catch (error) {
         reportError("could not render the achievement toast host", error);
@@ -308,9 +319,9 @@ function mountSidePanel(doc: Document): void {
 
     try {
         root.render(
-            <ErrorBoundary label="achievements side panel">
+            <LocalizedBoundary label="achievements side panel">
                 <AchievementsSidePanel />
-            </ErrorBoundary>,
+            </LocalizedBoundary>,
         );
     } catch (error) {
         reportError("could not render the achievements side panel", error);
@@ -350,9 +361,9 @@ function renderInlineCard(): void {
         return;
     }
     inlineRoot.render(
-        <ErrorBoundary label="inline news block">
+        <LocalizedBoundary label="inline news block">
             <AppPageNewsCard inline hideAchievements={Boolean(sideRoot)} />
-        </ErrorBoundary>,
+        </LocalizedBoundary>,
     );
 }
 
@@ -431,9 +442,9 @@ function mountFloating(doc: Document): void {
 
     try {
         root.render(
-            <ErrorBoundary label="floating news card">
+            <LocalizedBoundary label="floating news card">
                 <AppPageNewsCard />
-            </ErrorBoundary>,
+            </LocalizedBoundary>,
         );
     } catch (error) {
         reportError("could not render the floating news card", error);
@@ -641,16 +652,16 @@ async function log(message: string): Promise<void> {
 }
 
 const SettingsPanel = () => {
+    const ui = useUiStrings();
+
     useEffect(() => {
         void log("settings panel mounted");
     }, []);
 
     return (
         <div style={{ padding: "16px", color: "#b8b6b4" }}>
-            <h2 style={{ marginTop: 0, color: "#ffffff" }}>Shortcut News</h2>
-            <p style={{ marginTop: 0 }}>
-                News and achievements for non-Steam shortcuts. News are public, achievements need a Steam Web API key.
-            </p>
+            <h2 style={{ marginTop: 0, color: "#ffffff" }}>{ui.pluginTitle}</h2>
+            <p style={{ marginTop: 0 }}>{ui.settingsIntro}</p>
             <SettingsContent />
         </div>
     );
@@ -697,9 +708,9 @@ export default definePlugin(() => {
         title: "Shortcut News",
         icon: <IconsModule.Settings />,
         content: (
-            <ErrorBoundary label="settings panel">
+            <LocalizedBoundary label="settings panel">
                 <SettingsPanel />
-            </ErrorBoundary>
+            </LocalizedBoundary>
         ),
         onDismount() {
             disposed = true;

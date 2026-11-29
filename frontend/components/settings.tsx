@@ -1,15 +1,16 @@
 import { DialogButton, Dropdown, Field, TextField, Toggle } from "@steambrew/client";
 import React, { useEffect, useState } from "react";
 import { clearApiCaches } from "../core/api";
+import { clearContextCache, getContext } from "../core/context";
+import { clearEmulatorFixes } from "../core/emulator-schema";
 import { openNewsPage } from "../core/navigation";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
-import { defaultConfig, detectLanguage, detectLanguageAsync, saveConfig, saveMapping } from "../core/store";
-import { clearEmulatorFixes } from "../core/emulator-schema";
-import { failureText } from "../core/strings";
-import type { UnlockEvent } from "../core/unlocks";
-import { AchievementToastCard } from "./unlock-toast";
+import { defaultConfig, saveConfig, saveMapping } from "../core/store";
 import { ACCENT, DANGER, MUTED, SUCCESS } from "../core/theme";
+import type { UnlockEvent } from "../core/unlocks";
+import { useClientLanguage, useUiStrings } from "../core/use-language";
 import { useConfig } from "../core/use-store";
+import { AchievementToastCard } from "./unlock-toast";
 
 const LANGUAGE_OPTIONS = [
     { data: "english", label: "English" },
@@ -58,30 +59,18 @@ function SettingRow(props: { label: string; description: string; children: React
 }
 
 export function SettingsContent(): JSX.Element {
+    const ui = useUiStrings();
     const config = useConfig();
+    const clientLanguage = useClientLanguage();
     const [keyDraft, setKeyDraft] = useState(config.apiKey);
     const [test, setTest] = useState<KeyTest>({ kind: "idle", message: "" });
     const [status, setStatus] = useState<string | null>(null);
     const [confirm, setConfirm] = useState<"mapping" | "settings" | null>(null);
-    const [clientLanguage, setClientLanguage] = useState<string>(() => detectLanguage());
     const [toastPreview, setToastPreview] = useState<UnlockEvent | null>(null);
 
     useEffect(() => {
         setKeyDraft(config.apiKey);
     }, [config.apiKey]);
-
-    // The Steam language API is async; show the real client language once it resolves.
-    useEffect(() => {
-        let alive = true;
-        void detectLanguageAsync().then((value) => {
-            if (alive) {
-                setClientLanguage(value);
-            }
-        });
-        return (): void => {
-            alive = false;
-        };
-    }, []);
 
     // The preview behaves like the real toast: it disappears after a few seconds.
     useEffect(() => {
@@ -105,43 +94,46 @@ export function SettingsContent(): JSX.Element {
         if (!apiKey) {
             saveConfig({ ...config, apiKey: "" });
             invalidateOwnedGames();
-            setTest({ kind: "error", message: "Paste a Steam Web API key first. News works without one." });
+            setTest({ kind: "error", message: ui.pasteKeyFirst });
             return;
         }
 
         const next = { ...config, apiKey };
         saveConfig(next);
         invalidateOwnedGames();
-        setTest({ kind: "testing", message: "Checking the key against your Steam library…" });
+        setTest({ kind: "testing", message: ui.checkingKey });
 
         // A previous key may have left a 403 in the backend cache; clear it before testing.
         await clearApiCaches();
         const result = await getOwnedGames(next, { force: true });
         if (result.error) {
-            setTest({ kind: "error", message: failureText(result.error) });
+            setTest({ kind: "error", message: ui.failureText(result.error) });
             return;
         }
         if (result.games === null) {
+            // "Private profile" and "the account could not be determined" both end
+            // as unknown ownership; do not blame privacy settings for the latter.
+            const context = await getContext();
+            const accountKnown = context !== null && context.steamidKnown && context.steamid64.length > 0;
             setTest({
                 kind: "error",
-                message: result.visible
-                    ? "Steam did not return your library. Try again later."
-                    : "Steam did not share your library. Check the profile privacy settings and try again.",
+                message: accountKnown
+                    ? (result.visible ? ui.libraryUnavailable : ui.libraryPrivate)
+                    : ui.failureText({ kind: "no-context" }),
             });
             return;
         }
-        setTest({ kind: "ok", message: "Key works — " + result.games.length + " games visible." });
+        setTest({ kind: "ok", message: ui.keyWorks(result.games.length) });
     };
 
     const showTestToast = (): void => {
-        const russian = clientLanguage.startsWith("russian") || clientLanguage.startsWith("ru");
         setToastPreview({
             appid: 0,
             steamAppId: 0,
-            gameName: "Shortcut News",
+            gameName: ui.pluginTitle,
             achievement: {
                 apiname: "shortcut-news.test." + Date.now(),
-                displayName: russian ? "Тестовое достижение" : "Test achievement",
+                displayName: ui.testAchievement,
                 description: "",
                 icon: "",
                 icongray: "",
@@ -157,23 +149,21 @@ export function SettingsContent(): JSX.Element {
     const clearCache = async (): Promise<void> => {
         const cleared = await clearApiCaches();
         invalidateOwnedGames();
-        setStatus(
-            cleared
-                ? "Cache cleared. The owned-games cache was reset too."
-                : "Local caches were reset, but the plugin backend did not answer.",
-        );
+        // #13: the cached SteamID context must not survive a "Switch User".
+        clearContextCache();
+        setStatus(cleared ? ui.cacheCleared : ui.cacheBackendDown);
     };
 
     const resetMatches = (): void => {
         saveMapping({});
         setConfirm(null);
-        setStatus("Game matches reset. News will be matched again on the next visit.");
+        setStatus(ui.matchesReset);
     };
 
     const resetSettings = (): void => {
         saveConfig(defaultConfig);
         setConfirm(null);
-        setStatus("Settings restored to defaults.");
+        setStatus(ui.settingsReset);
     };
 
     const testStyle: React.CSSProperties = {
@@ -183,10 +173,7 @@ export function SettingsContent(): JSX.Element {
 
     return (
         <div style={rowStyle}>
-            <SettingRow
-                label="Steam Web API key"
-                description="Only needed for achievements. News works without it. Create a free key at steamcommunity.com/dev/apikey."
-            >
+            <SettingRow label={ui.apiKeyLabel} description={ui.apiKeyDescription}>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                     <div style={{ flex: 1, minWidth: "220px" }}>
                         <TextField
@@ -196,16 +183,13 @@ export function SettingsContent(): JSX.Element {
                         />
                     </div>
                     <DialogButton onClick={() => void saveAndTest()} disabled={test.kind === "testing"}>
-                        {test.kind === "testing" ? "Testing…" : "Save & test"}
+                        {test.kind === "testing" ? ui.testing : ui.saveAndTest}
                     </DialogButton>
                 </div>
                 {test.message ? <div style={testStyle}>{test.message}</div> : null}
             </SettingRow>
 
-            <SettingRow
-                label="Language"
-                description="Used for news, achievement text and the store search when matching names. Defaults to the Steam client language."
-            >
+            <SettingRow label={ui.languageLabel} description={ui.languageDescription}>
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                     <div style={{ minWidth: "220px" }}>
                         <Dropdown
@@ -215,80 +199,65 @@ export function SettingsContent(): JSX.Element {
                             onChange={(option) => update({ language: String(option.data) })}
                         />
                     </div>
-                    <DialogButton onClick={() => update({ language: clientLanguage })}>Use client language</DialogButton>
+                    <DialogButton onClick={() => update({ language: clientLanguage })}>{ui.useClientLanguage}</DialogButton>
                 </div>
                 <div style={{ color: MUTED, fontSize: "11px", marginTop: "4px" }}>
-                    Client reports: {clientLanguage}
+                    {ui.clientReports(clientLanguage)}
                 </div>
             </SettingRow>
 
-            <SettingRow
-                label="Find games on Steam automatically"
-                description="Shortcut names are searched on the Steam store and checked against appdetails. You can always correct the match per game."
-            >
+            <SettingRow label={ui.autoResolveLabel} description={ui.autoResolveDescription}>
                 <Toggle value={config.autoResolve} onChange={(value: boolean) => update({ autoResolve: value })} />
             </SettingRow>
 
-            <SettingRow
-                label="Reveal hidden achievements"
-                description="Show the description of secret achievements even before they are unlocked."
-            >
+            <SettingRow label={ui.hiddenLabel} description={ui.hiddenDescription}>
                 <Toggle
                     value={config.showHiddenAchievements}
                     onChange={(value: boolean) => update({ showHiddenAchievements: value })}
                 />
             </SettingRow>
 
-            <SettingRow
-                label="Read local emulator progress"
-                description="Read-only progress from Steam API emulators (GSE, Goldberg, RUNE, CODEX, OnlineFix). Works only for games run through such an emulator, and needs a Steam match plus an API key because names and icons come from Steam. Nothing is ever written to those files."
-            >
+            <SettingRow label={ui.emulatorLabel} description={ui.emulatorDescription}>
                 <Toggle
                     value={config.readEmulatorStores}
                     onChange={(value: boolean) => update({ readEmulatorStores: value })}
                 />
             </SettingRow>
 
-            <SettingRow
-                label="Achievement toasts"
-                description="Show a Steam-style toast when a watched local emulator store earns an achievement while the shortcut page is open."
-            >
+            <SettingRow label={ui.toastsLabel} description={ui.toastsDescription}>
                 <Toggle value={config.showUnlockToasts} onChange={(value: boolean) => update({ showUnlockToasts: value })} />
             </SettingRow>
 
-            <SettingRow
-                label="Toast preview"
-                description="Show a sample toast to check the look without waiting for an unlock."
-            >
-                <DialogButton onClick={showTestToast}>Show test toast</DialogButton>
+            <SettingRow label={ui.toastPreviewLabel} description={ui.toastPreviewDescription}>
+                <DialogButton onClick={showTestToast}>{ui.showTestToast}</DialogButton>
             </SettingRow>
 
             <div style={actionsStyle}>
-                <DialogButton onClick={() => openNewsPage()}>Open news page</DialogButton>
-                <DialogButton onClick={() => void clearCache()}>Clear cache</DialogButton>
+                <DialogButton onClick={() => openNewsPage()}>{ui.openNewsPage}</DialogButton>
+                <DialogButton onClick={() => void clearCache()}>{ui.clearCache}</DialogButton>
                 {confirm === "mapping" ? (
                     <>
-                        <DialogButton onClick={resetMatches}>Confirm reset matches</DialogButton>
-                        <DialogButton onClick={() => setConfirm(null)}>Cancel</DialogButton>
+                        <DialogButton onClick={resetMatches}>{ui.confirmResetMatches}</DialogButton>
+                        <DialogButton onClick={() => setConfirm(null)}>{ui.cancel}</DialogButton>
                     </>
                 ) : (
-                    <DialogButton onClick={() => setConfirm("mapping")}>Reset game matches</DialogButton>
+                    <DialogButton onClick={() => setConfirm("mapping")}>{ui.resetMatches}</DialogButton>
                 )}
                 <DialogButton
                     onClick={() => {
                         clearEmulatorFixes();
-                        setStatus("Emulator fix decisions cleared. The panel will ask again on the next game page.");
+                        setStatus(ui.emulatorFixesCleared);
                     }}
                 >
-                    Reset emulator fixes
+                    {ui.resetEmulatorFixes}
                 </DialogButton>
                 {confirm === "settings" ? (
                     <>
-                        <DialogButton onClick={resetSettings}>Confirm reset settings</DialogButton>
-                        <DialogButton onClick={() => setConfirm(null)}>Cancel</DialogButton>
+                        <DialogButton onClick={resetSettings}>{ui.confirmResetSettings}</DialogButton>
+                        <DialogButton onClick={() => setConfirm(null)}>{ui.cancel}</DialogButton>
                     </>
                 ) : (
-                    <DialogButton onClick={() => setConfirm("settings")}>Reset settings</DialogButton>
+                    <DialogButton onClick={() => setConfirm("settings")}>{ui.resetSettings}</DialogButton>
                 )}
             </div>
 
@@ -306,7 +275,7 @@ export function SettingsContent(): JSX.Element {
                 >
                     <AchievementToastCard
                         event={toastPreview}
-                        language={clientLanguage}
+                        actionLabel={ui.cancel}
                         onClick={() => setToastPreview(null)}
                     />
                 </div>

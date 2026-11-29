@@ -1,6 +1,6 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchAppDetails, fetchNews } from "../core/api";
+import { clearApiCaches, fetchAppDetails, fetchNews } from "../core/api";
 import { debugLog, warn } from "../core/debug";
 import type { ApiFailure } from "../core/errors";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
@@ -8,7 +8,7 @@ import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../c
 import { takeSelection, takeTab } from "../core/selection";
 import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
 import { loadMapping, saveMapping } from "../core/store";
-import { failureText, STRINGS } from "../core/strings";
+import type { UiStrings } from "../core/strings";
 import {
     ACCENT,
     CARD_BORDER,
@@ -25,22 +25,41 @@ import {
     sidebarStyle,
     contentStyle,
 } from "../core/theme";
+import { useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
 import { AchievementsView } from "./achievements-view";
 import { NewsList, UpdatesList } from "./news-list";
 
 type Tab = "news" | "updates" | "achievements";
 
+/** #9/#21: how long the page keeps retrying an unreadable library before saying so. */
+const LIBRARY_RETRY_INTERVAL_MS = 1000;
+const LIBRARY_RETRY_ATTEMPTS = 15;
+
 const tabStyleBase: React.CSSProperties = {
     padding: "6px 12px",
     cursor: "pointer",
 };
 
+function isActivationKey(event: React.KeyboardEvent): boolean {
+    return event.key === "Enter" || event.key === " " || event.key === "Spacebar";
+}
+
+/** #24: a real tab, focusable and announced with its selected state. */
 function TabButton(props: { active: boolean; onClick: () => void; children: React.ReactNode }): JSX.Element {
+    const activate = (): void => props.onClick();
     return (
         <Focusable
-            onActivate={props.onClick}
-            onClick={props.onClick}
+            role="tab"
+            aria-selected={props.active}
+            onActivate={activate}
+            onClick={activate}
+            onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
+                if (isActivationKey(event)) {
+                    event.preventDefault();
+                    activate();
+                }
+            }}
             style={{
                 ...tabStyleBase,
                 color: props.active ? HEADING : MUTED,
@@ -61,20 +80,33 @@ function LoadingLine(props: { text: string }): JSX.Element {
     );
 }
 
-function mappingDescription(mapping: Mapping | null, autoResolve: boolean): string {
+function mappingDescription(mapping: Mapping | null, autoResolve: boolean, ui: UiStrings): string {
     if (!mapping) {
-        return autoResolve ? "No Steam match yet" : "Automatic matching is off — set the AppID by hand";
+        return autoResolve ? ui.mappingNoneAuto : ui.mappingNoneManual;
     }
     const verified =
-        mapping.source === "store" ? (mapping.verified ? " · verified via appdetails" : " · unverified store match") : "";
-    return "Steam: " + mapping.name + " (AppID " + mapping.steamAppId + ")" + verified;
+        mapping.source === "store" ? (mapping.verified ? ui.mappingVerified : ui.mappingUnverified) : "";
+    return ui.mappingSummary(mapping.name, mapping.steamAppId) + verified;
 }
 
 export function ShortcutNewsPage(): JSX.Element {
+    const ui = useUiStrings();
     const config = useConfig();
     const mappingTable = useMapping();
+    // #26: display-only config fields are read through this ref, so saving e.g.
+    // showHiddenAchievements does not re-run the news/achievement loads.
+    const configRef = useRef(config);
+    configRef.current = config;
 
-    const [shortcuts, setShortcuts] = useState<ShortcutInfo[]>(() => getShortcuts());
+    // #9/#21: null means "Steam's library could not be read", which is not an
+    // empty library. Only a proven [] may claim there are no shortcuts.
+    const [shortcuts, setShortcuts] = useState<ShortcutInfo[] | null>(() => getShortcuts());
+    const [libraryGaveUp, setLibraryGaveUp] = useState(false);
+    const [libraryRetry, setLibraryRetry] = useState(0);
+    // #21: an empty array is only *proven* empty once the collection store had time to fill.
+    // A non-empty first read is proof on its own; anything else keeps the retry loop running
+    // so the page never claims "no shortcuts" while Steam is still hydrating.
+    const [librarySettled, setLibrarySettled] = useState(() => shortcuts !== null && shortcuts.length > 0);
     const [pendingSelection] = useState<number | null>(() => takeSelection());
     const [pendingTab] = useState<Tab | null>(() => takeTab());
     const [selected, setSelected] = useState<number | null>(null);
@@ -83,6 +115,8 @@ export function ShortcutNewsPage(): JSX.Element {
     const [matchNotice, setMatchNotice] = useState<string | null>(null);
 
     const [news, setNews] = useState<NewsItem[]>([]);
+    // #25: the AppID the items/error/loading belong to; rendering is keyed on it.
+    const [newsOwner, setNewsOwner] = useState<number | null>(null);
     const [newsLoading, setNewsLoading] = useState(false);
     const [newsError, setNewsError] = useState<ApiFailure | null>(null);
     const [newsRefresh, setNewsRefresh] = useState(0);
@@ -100,34 +134,50 @@ export function ShortcutNewsPage(): JSX.Element {
     const achievementsToken = useRef(0);
 
     const selectedShortcut = useMemo(
-        () => shortcuts.find((shortcut) => shortcut.appid === selected) ?? null,
+        () => (shortcuts === null ? null : shortcuts.find((shortcut) => shortcut.appid === selected) ?? null),
         [shortcuts, selected],
     );
     const currentMapping = selected !== null ? mappingTable[String(selected)] ?? null : null;
+    // #26: the news load depends on this AppID, not on the identity of the whole mapping table.
+    const selectedSteamAppId = selectedShortcut ? mappingTable[String(selectedShortcut.appid)]?.steamAppId ?? null : null;
 
-    // The collection store may still be filling when the page mounts. Retry briefly
-    // instead of showing "no shortcuts" on a healthy library.
+    // The collection store may still be filling when the page mounts. Retry until a
+    // non-empty read proves the library, or until the window closes; only then may an
+    // empty array be shown as "no shortcuts". An unknown (null) read keeps its own state.
     useEffect(() => {
-        if (shortcuts.length > 0) {
+        if (librarySettled) {
+            setLibraryGaveUp(false);
             return (): void => undefined;
         }
+        setLibraryGaveUp(false);
         let attempts = 0;
+        let missing = shortcuts === null;
         const timer = setInterval(() => {
             attempts += 1;
             const list = getShortcuts();
-            if (list.length > 0) {
+            if (list !== null) {
+                missing = false;
                 setShortcuts(list);
-                clearInterval(timer);
-            } else if (attempts >= 10) {
-                clearInterval(timer);
+                if (list.length > 0) {
+                    clearInterval(timer);
+                    setLibrarySettled(true);
+                    // A "library could not be read" notice is no longer true.
+                    setActionNotice(null);
+                    return;
+                }
             }
-        }, 1000);
+            if (attempts >= LIBRARY_RETRY_ATTEMPTS) {
+                clearInterval(timer);
+                setLibrarySettled(true);
+                setLibraryGaveUp(missing && list === null);
+            }
+        }, LIBRARY_RETRY_INTERVAL_MS);
         return (): void => clearInterval(timer);
-    }, [shortcuts.length]);
+    }, [librarySettled, libraryRetry]);
 
     // Preselect the shortcut the card handed over, or the first one in the library.
     useEffect(() => {
-        if (shortcuts.length === 0) {
+        if (shortcuts === null || shortcuts.length === 0) {
             return;
         }
         if (selected !== null && shortcuts.some((shortcut) => shortcut.appid === selected)) {
@@ -148,6 +198,7 @@ export function ShortcutNewsPage(): JSX.Element {
         setMatchNotice(null);
 
         if (!selectedShortcut) {
+            setNewsOwner(null);
             setNews([]);
             setNewsError(null);
             setNewsLoading(false);
@@ -156,14 +207,16 @@ export function ShortcutNewsPage(): JSX.Element {
             };
         }
 
-        const stored = mappingTable[String(selectedShortcut.appid)] ?? null;
+        // #25: claim the AppID before the request so the previous game's items,
+        // error and spinner can never render under this shortcut's header.
+        setNewsOwner(selectedSteamAppId);
         setNews([]);
         setNewsError(null);
 
-        if (!stored) {
+        if (selectedSteamAppId === null) {
             if (!config.autoResolve) {
                 setNewsLoading(false);
-                setMatchNotice("No Steam match yet. Set the AppID by hand, or enable automatic matching in the settings.");
+                setMatchNotice(ui.noMatchYetNotice);
                 return (): void => {
                     newsToken.current += 1;
                 };
@@ -171,14 +224,14 @@ export function ShortcutNewsPage(): JSX.Element {
 
             setNewsLoading(true);
             void (async () => {
-                const resolved = await resolveShortcut(selectedShortcut, config);
+                const resolved = await resolveShortcut(selectedShortcut, configRef.current);
                 if (token !== newsToken.current) {
                     return;
                 }
                 if (!resolved) {
                     warn("no Steam match for", selectedShortcut.name);
                     setNewsLoading(false);
-                    setMatchNotice("This shortcut could not be matched to Steam. Set the AppID by hand.");
+                    setMatchNotice(ui.noMatchFailedNotice);
                 }
                 // On success the mapping subscription re-runs this effect and fetches news.
             })();
@@ -189,7 +242,7 @@ export function ShortcutNewsPage(): JSX.Element {
 
         setNewsLoading(true);
         void (async () => {
-            const result = await fetchNews(stored.steamAppId, config.language);
+            const result = await fetchNews(selectedSteamAppId, config.language);
             if (token !== newsToken.current) {
                 return;
             }
@@ -198,7 +251,7 @@ export function ShortcutNewsPage(): JSX.Element {
                 setNewsLoading(false);
                 return;
             }
-            debugLog(selectedShortcut.name, "->", stored.steamAppId, "news:", result.data.length);
+            debugLog(selectedShortcut.name, "->", selectedSteamAppId, "news:", result.data.length);
             setNews(result.data);
             setNewsLoading(false);
         })();
@@ -206,7 +259,7 @@ export function ShortcutNewsPage(): JSX.Element {
         return (): void => {
             newsToken.current += 1;
         };
-    }, [selectedShortcut, mappingTable, config, newsRefresh]);
+    }, [selectedShortcut, selectedSteamAppId, config.autoResolve, config.language, newsRefresh]);
 
     // Achievements: clear the previous game's view before every load, and only accept
     // the answer of the latest token.
@@ -230,14 +283,18 @@ export function ShortcutNewsPage(): JSX.Element {
         setAchievementsLoading(true);
         void (async () => {
             try {
-                const view = await loadAchievementsFor(currentMapping.steamAppId, config, currentMapping.appid);
+                const view = await loadAchievementsFor(
+                    currentMapping.steamAppId,
+                    configRef.current,
+                    currentMapping.appid,
+                );
                 if (token !== achievementsToken.current) {
                     return;
                 }
                 setAchievementView(view);
             } catch {
                 if (token === achievementsToken.current) {
-                    setActionNotice("Achievements could not be loaded. Try again.");
+                    setActionNotice(ui.achievementsLoadFailedNotice);
                 }
             } finally {
                 if (token === achievementsToken.current) {
@@ -249,25 +306,41 @@ export function ShortcutNewsPage(): JSX.Element {
         return (): void => {
             achievementsToken.current += 1;
         };
-    }, [tab, currentMapping, config, achievementsRefresh]);
+    }, [tab, currentMapping, config.apiKey, config.language, config.readEmulatorStores, achievementsRefresh]);
 
+    // #21: the empty and unknown branches render actionNotice, so a rescan always answers.
     const rescan = useCallback(() => {
         const list = getShortcuts();
         setShortcuts(list);
-        setActionNotice(
-            list.length === 0
-                ? "No non-Steam shortcuts found yet. Add one through Steam, then rescan."
-                : "Found " + list.length + " non-Steam shortcut" + (list.length === 1 ? "" : "s") + ".",
-        );
-    }, []);
+        setLibraryGaveUp(false);
+        if (list === null) {
+            // Unknown is not empty: keep the unknown state, restart the read and say so.
+            setLibrarySettled(false);
+            setActionNotice(ui.libraryUnknownBody);
+            setLibraryRetry((value) => value + 1);
+            return;
+        }
+        // The user asked for a read and it succeeded; an empty answer is now an answer.
+        setLibrarySettled(true);
+        setActionNotice(list.length === 0 ? ui.rescanEmpty : ui.rescanFound(list.length));
+    }, [ui]);
 
-    const refreshAll = useCallback(() => {
+    const refreshAll = useCallback(async () => {
+        // #11: an explicit refresh must bypass the positive/negative HTTP caches.
+        const cleared = await clearApiCaches();
+        setActionNotice(cleared ? ui.refreshedNotice : ui.refreshFailedNotice);
         setNewsRefresh((value) => value + 1);
         setAchievementsRefresh((value) => value + 1);
-    }, []);
+    }, [ui]);
 
     const selectShortcut = useCallback((appid: number) => {
         setSelected(appid);
+        // Drop the previous game's news on the spot, not one paint later.
+        setNewsOwner(null);
+        setNews([]);
+        setNewsError(null);
+        setNewsLoading(false);
+        setMatchNotice(null);
         setActionNotice(null);
         setEditorOpen(false);
     }, []);
@@ -279,7 +352,7 @@ export function ShortcutNewsPage(): JSX.Element {
 
         const steamAppId = parseAppIdInput(manualValue);
         if (!steamAppId) {
-            setActionNotice("That does not look like a Steam AppID or a store link.");
+            setActionNotice(ui.invalidAppId);
             return;
         }
 
@@ -289,19 +362,17 @@ export function ShortcutNewsPage(): JSX.Element {
 
         let name = selectedShortcut.name;
         if (details.error) {
-            setActionNotice("Could not verify AppID " + steamAppId + " with Steam (" + failureText(details.error) + "). Saved as a manual match.");
+            setActionNotice(ui.manualVerifyFailed(steamAppId, ui.failureText(details.error)));
         } else if (!details.data) {
             // Age gates and region locks make appdetails answer success:false for
             // a perfectly valid AppID. The user typed it on purpose: keep it.
-            setActionNotice(
-                "Steam did not confirm AppID " + steamAppId + " (age or region gate). Saved as a manual match.",
-            );
+            setActionNotice(ui.manualGated(steamAppId));
         } else if (details.data.type !== "game") {
-            setActionNotice("AppID " + steamAppId + " is a " + (details.data.type || "non-game entry") + ", not a game.");
+            setActionNotice(ui.manualNotGame(steamAppId, details.data.type));
             return;
         } else {
             name = details.data.name || name;
-            setActionNotice("Matched to " + name + ".");
+            setActionNotice(ui.manualMatched(name));
         }
 
         // appdetails may take a moment; re-read the mapping so a card write is not lost.
@@ -316,7 +387,7 @@ export function ShortcutNewsPage(): JSX.Element {
         saveMapping(next);
         setEditorOpen(false);
         setManualValue(String(steamAppId));
-    }, [selectedShortcut, manualValue, config.language, mappingTable]);
+    }, [selectedShortcut, manualValue, config.language, mappingTable, ui]);
 
     const clearMapping = useCallback(() => {
         if (!selectedShortcut) {
@@ -326,8 +397,8 @@ export function ShortcutNewsPage(): JSX.Element {
         delete next[String(selectedShortcut.appid)];
         saveMapping(next);
         setEditorOpen(false);
-        setActionNotice("Match cleared. Automatic matching can run again on the next refresh.");
-    }, [selectedShortcut, mappingTable]);
+        setActionNotice(ui.matchClearedNotice);
+    }, [selectedShortcut, mappingTable, ui]);
 
     const toggleEditor = useCallback(() => {
         setEditorOpen((value) => {
@@ -339,15 +410,59 @@ export function ShortcutNewsPage(): JSX.Element {
         });
     }, [currentMapping]);
 
-    if (shortcuts.length === 0) {
+    if (shortcuts === null) {
         return (
             <div style={{ padding: "24px", color: TEXT }}>
                 <div style={{ ...panelStyle, maxWidth: "640px" }}>
-                    <div style={{ color: HEADING, fontWeight: 600, marginBottom: 6 }}>No non-Steam shortcuts yet</div>
-                    <div style={{ ...mutedStyle, marginBottom: 10 }}>
-                        Add a game through Steam (Games → Add a Non-Steam Game), then come back and rescan the library.
+                    {libraryGaveUp ? (
+                        <>
+                            <div style={{ color: HEADING, fontWeight: 600, marginBottom: 6 }}>
+                                {ui.libraryUnknownTitle}
+                            </div>
+                            <div style={{ ...mutedStyle, marginBottom: 10 }}>{ui.libraryUnknownBody}</div>
+                        </>
+                    ) : (
+                        <div style={{ marginBottom: 10 }}>
+                            <LoadingLine text={ui.libraryLoading} />
+                        </div>
+                    )}
+                    <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
+                    {actionNotice ? (
+                        <div style={{ color: MUTED, fontSize: "12px", marginTop: 10 }}>{actionNotice}</div>
+                    ) : null}
+                </div>
+            </div>
+        );
+    }
+
+    if (shortcuts.length === 0) {
+        if (!librarySettled) {
+            return (
+                <div style={{ padding: "24px", color: TEXT }}>
+                    <div style={{ ...panelStyle, maxWidth: "640px" }}>
+                        <div style={{ marginBottom: 10 }}>
+                            <LoadingLine text={ui.libraryLoading} />
+                        </div>
+                        <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
+                        {actionNotice ? (
+                            <div style={{ color: MUTED, fontSize: "12px", marginTop: 10 }}>{actionNotice}</div>
+                        ) : null}
                     </div>
-                    <DialogButton onClick={rescan}>{STRINGS.rescan}</DialogButton>
+                </div>
+            );
+        }
+        return (
+            <div style={{ padding: "24px", color: TEXT }}>
+                <div style={{ ...panelStyle, maxWidth: "640px" }}>
+                    <div style={{ color: HEADING, fontWeight: 600, marginBottom: 6 }}>{ui.noShortcutsTitle}</div>
+                    <div style={{ ...mutedStyle, marginBottom: 10 }}>{ui.noShortcutsBody}</div>
+                    <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
+                    {actionNotice ? (
+                        <div style={{ color: MUTED, fontSize: "12px", marginTop: 10 }}>{actionNotice}</div>
+                    ) : null}
+                    {matchNotice ? (
+                        <div style={{ color: MUTED, fontSize: "12px", marginTop: 6 }}>{matchNotice}</div>
+                    ) : null}
                 </div>
             </div>
         );
@@ -377,7 +492,7 @@ export function ShortcutNewsPage(): JSX.Element {
                         >
                             <span style={{ fontWeight: active ? 600 : 400 }}>{shortcut.name}</span>
                             <span style={{ fontSize: "11px", color: mapped ? MUTED : FAINT }}>
-                                {mapped ? mapped.name : "not linked to Steam"}
+                                {mapped ? mapped.name : ui.notLinkedToSteam}
                             </span>
                         </Focusable>
                     );
@@ -388,16 +503,18 @@ export function ShortcutNewsPage(): JSX.Element {
                 <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                     <div style={{ flex: 1, minWidth: "200px" }}>
                         <div style={{ color: HEADING, fontSize: "18px", fontWeight: 600 }}>
-                            {selectedShortcut ? selectedShortcut.name : STRINGS.pluginTitle}
+                            {selectedShortcut ? selectedShortcut.name : ui.pluginTitle}
                         </div>
-                        <div style={{ fontSize: "12px", color: MUTED }}>{mappingDescription(currentMapping, config.autoResolve)}</div>
+                        <div style={{ fontSize: "12px", color: MUTED }}>
+                            {mappingDescription(currentMapping, config.autoResolve, ui)}
+                        </div>
                     </div>
                     <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                        <DialogButton onClick={refreshAll} disabled={newsLoading}>
-                            {STRINGS.refresh}
+                        <DialogButton onClick={() => void refreshAll()} disabled={newsLoading}>
+                            {ui.refresh}
                         </DialogButton>
-                        <DialogButton onClick={toggleEditor}>{STRINGS.setAppId}</DialogButton>
-                        <DialogButton onClick={rescan}>{STRINGS.rescan}</DialogButton>
+                        <DialogButton onClick={toggleEditor}>{ui.setAppId}</DialogButton>
+                        <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
                     </div>
                 </div>
 
@@ -410,26 +527,24 @@ export function ShortcutNewsPage(): JSX.Element {
                             />
                         </div>
                         <DialogButton onClick={() => void applyManual()} disabled={manualBusy}>
-                            {manualBusy ? "Checking…" : "Apply"}
+                            {manualBusy ? ui.checking : ui.apply}
                         </DialogButton>
                         <DialogButton onClick={clearMapping} disabled={!currentMapping}>
-                            {STRINGS.clearMatch}
+                            {ui.clearMatch}
                         </DialogButton>
-                        <span style={{ fontSize: "12px", color: MUTED }}>
-                            AppID or a store link, for example 2054970 or store.steampowered.com/app/2054970
-                        </span>
+                        <span style={{ fontSize: "12px", color: MUTED }}>{ui.setAppIdHint}</span>
                     </div>
                 ) : null}
 
-                <div style={{ display: "flex", gap: "4px", borderBottom: DIVIDER }}>
+                <div role="tablist" aria-label={ui.pluginTitle} style={{ display: "flex", gap: "4px", borderBottom: DIVIDER }}>
                     <TabButton active={tab === "news"} onClick={() => setTab("news")}>
-                        {STRINGS.news}
+                        {ui.news}
                     </TabButton>
                     <TabButton active={tab === "updates"} onClick={() => setTab("updates")}>
-                        {STRINGS.updates}
+                        {ui.updates}
                     </TabButton>
                     <TabButton active={tab === "achievements"} onClick={() => setTab("achievements")}>
-                        {STRINGS.achievements}
+                        {ui.achievements}
                     </TabButton>
                 </div>
 
@@ -438,40 +553,49 @@ export function ShortcutNewsPage(): JSX.Element {
                 ) : null}
 
                 {tab === "news" ? (
-                    <>
-                        {newsLoading ? <LoadingLine text="Loading news…" /> : null}
-                        {!newsLoading && newsError ? (
-                            <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                                <div style={{ flex: 1, minWidth: "180px" }}>{failureText(newsError)}</div>
-                                <DialogButton onClick={refreshAll}>{STRINGS.retry}</DialogButton>
-                            </div>
-                        ) : null}
-                        {!newsLoading && !newsError ? (
-                            <NewsList
-                                items={news}
-                                big
-                                emptyText={currentMapping ? STRINGS.noNews : "No Steam match yet. Set the AppID to load news."}
-                            />
-                        ) : null}
-                    </>
+                    !currentMapping ? (
+                        <div style={mutedStyle}>{ui.noMatchNewsEmpty}</div>
+                    ) : newsOwner !== currentMapping.steamAppId ? (
+                        // #25: the owner does not match yet: never show another game's news.
+                        <LoadingLine text={ui.loadingNews} />
+                    ) : (
+                        <>
+                            {newsLoading ? <LoadingLine text={ui.loadingNews} /> : null}
+                            {!newsLoading && newsError ? (
+                                <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                    <div style={{ flex: 1, minWidth: "180px" }}>{ui.failureText(newsError)}</div>
+                                    <DialogButton onClick={() => void refreshAll()}>{ui.retry}</DialogButton>
+                                </div>
+                            ) : null}
+                            {!newsLoading && !newsError ? (
+                                <NewsList items={news} big emptyText={ui.noNews} />
+                            ) : null}
+                        </>
+                    )
                 ) : null}
 
                 {tab === "updates" ? (
-                    <>
-                        {newsLoading ? <LoadingLine text="Loading updates…" /> : null}
-                        {!newsLoading && newsError ? (
-                            <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                                <div style={{ flex: 1, minWidth: "180px" }}>{failureText(newsError)}</div>
-                                <DialogButton onClick={refreshAll}>{STRINGS.retry}</DialogButton>
-                            </div>
-                        ) : null}
-                        {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={STRINGS.noUpdates} /> : null}
-                    </>
+                    !currentMapping ? (
+                        <div style={mutedStyle}>{ui.noMatchNewsEmpty}</div>
+                    ) : newsOwner !== currentMapping.steamAppId ? (
+                        <LoadingLine text={ui.loadingUpdates} />
+                    ) : (
+                        <>
+                            {newsLoading ? <LoadingLine text={ui.loadingUpdates} /> : null}
+                            {!newsLoading && newsError ? (
+                                <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                    <div style={{ flex: 1, minWidth: "180px" }}>{ui.failureText(newsError)}</div>
+                                    <DialogButton onClick={() => void refreshAll()}>{ui.retry}</DialogButton>
+                                </div>
+                            ) : null}
+                            {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={ui.noUpdates} /> : null}
+                        </>
+                    )
                 ) : null}
 
                 {tab === "achievements" ? (
                     !currentMapping ? (
-                        <div style={panelStyle}>Set a Steam match for this shortcut first, then achievements can load.</div>
+                        <div style={panelStyle}>{ui.achievementsNeedMatch}</div>
                     ) : (
                         <AchievementsView
                             view={achievementGameId === currentMapping.steamAppId ? achievementView : null}
@@ -486,7 +610,7 @@ export function ShortcutNewsPage(): JSX.Element {
                 ) : null}
 
                 <div style={{ ...keyValueStyle, marginTop: "auto", paddingTop: "8px", borderTop: CARD_BORDER }}>
-                    News from the Steam Web API. Achievements need a key; progress is shown only when Steam or a local store actually has it.
+                    {ui.footer}
                 </div>
             </div>
         </div>

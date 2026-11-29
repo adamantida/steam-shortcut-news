@@ -1,13 +1,14 @@
 import { Focusable } from "@steambrew/client";
 import { useRef } from "react";
-import { formatDate } from "../core/format";
 import { openExternal } from "../core/navigation";
 import { firstImage, stripHtml, type NewsItem } from "../core/steam";
 import { DIVIDER, HEADING, MUTED, TEXT } from "../core/theme";
+import { useUiStrings } from "../core/use-language";
 
 /** One news entry. Focusable so a controller can open it, guarded against double activation. */
 export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
     const { item, big = false } = props;
+    const ui = useUiStrings();
     const lastOpen = useRef(0);
 
     const open = (): void => {
@@ -54,7 +55,7 @@ export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
                 </div>
                 <div style={{ color: MUTED, fontSize: "12px" }}>
                     {item.feedlabel}
-                    {item.date ? " · " + formatDate(item.date) : ""}
+                    {item.date ? " · " + ui.date(item.date) : ""}
                 </div>
                 <div style={{ color: TEXT, fontSize: big ? "13px" : "12px", lineHeight: 1.45 }}>{body}</div>
             </div>

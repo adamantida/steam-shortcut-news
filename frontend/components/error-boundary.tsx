@@ -3,6 +3,9 @@ import { reportError } from "../core/debug";
 
 type ErrorBoundaryProps = {
     children?: React.ReactNode;
+    /** Localized text for the built-in fallback; the caller owns the language. */
+    fallbackText: string;
+    /** A ready-made node instead of the built-in styled message. */
     fallback?: React.ReactNode;
     label?: string;
     onError?: (error: Error, info: React.ErrorInfo) => void;
@@ -42,11 +45,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             if (this.props.fallback !== undefined) {
                 return this.props.fallback;
             }
-            return (
-                <div style={fallbackStyle}>
-                    The Shortcut News block failed to render. The Steam page itself is untouched.
-                </div>
-            );
+            return <div style={fallbackStyle}>{this.props.fallbackText}</div>;
         }
         return this.props.children ?? null;
     }

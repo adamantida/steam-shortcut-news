@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { Focusable } from "@steambrew/client";
+import type { KeyboardEvent } from "react";
+import { useEffect, useState } from "react";
 import { openAchievementsPage } from "../core/navigation";
-import { detectLanguage, detectLanguageAsync } from "../core/store";
-import { achievementPanelStrings, sourceLabel } from "../core/strings";
 import { subscribeToUnlocks, type UnlockEvent } from "../core/unlocks";
+import { useAchievementPanelStrings, useUiStrings } from "../core/use-language";
 
 type ToastItem = {
     id: number;
@@ -15,25 +16,42 @@ let nextToastId = 1;
 const TOAST_VISIBLE_MS = 5000;
 const TOAST_EXIT_MS = 5500;
 
+function isActivationKey(event: KeyboardEvent): boolean {
+    return event.key === "Enter" || event.key === " " || event.key === "Spacebar";
+}
+
 /**
  * The toast itself: Steam's desktop popup shape (dark gradient, 48px icon,
  * uppercase caption) with the unlocked achievement and the store it came from.
+ * #24: a real button: Focusable, named, and activatable from the keyboard.
  */
 export function AchievementToastCard(props: {
     event: UnlockEvent;
-    language: string;
     onClick?: () => void;
+    /** Accessible name for the click action; the preview dismisses instead of opening. */
+    actionLabel?: string;
 }): JSX.Element {
-    const { event, language, onClick } = props;
-    const strings = useMemo(() => achievementPanelStrings(language), [language]);
+    const { event, onClick, actionLabel } = props;
+    const strings = useAchievementPanelStrings();
+    const ui = useUiStrings();
     const source = event.achievement.icon || event.achievement.icongray;
     const subtitle = event.source
-        ? event.gameName + " · " + strings.local(sourceLabel(event.source))
+        ? event.gameName + " · " + strings.local(ui.sourceLabel(event.source))
         : event.gameName;
 
     return (
-        <div
+        <Focusable
+            role="button"
+            aria-label={actionLabel ?? ui.openAchievements}
             onClick={onClick}
+            onActivate={onClick}
+            onKeyDown={(event_: KeyboardEvent<HTMLDivElement>) => {
+                if (!onClick || !isActivationKey(event_)) {
+                    return;
+                }
+                event_.preventDefault();
+                onClick();
+            }}
             style={{
                 display: "flex",
                 alignItems: "center",
@@ -103,7 +121,7 @@ export function AchievementToastCard(props: {
                     {subtitle}
                 </div>
             </div>
-        </div>
+        </Focusable>
     );
 }
 
@@ -115,23 +133,10 @@ export function UnlockToastHost(): JSX.Element | null {
     const [items, setItems] = useState<ToastItem[]>([]);
     const [current, setCurrent] = useState<ToastItem | null>(null);
     const [visible, setVisible] = useState(false);
-    const [language, setLanguage] = useState<string>(() => detectLanguage());
 
     useEffect(() => subscribeToUnlocks((event) => {
         setItems((queue) => [...queue, { id: nextToastId++, event }]);
     }), []);
-
-    useEffect(() => {
-        let alive = true;
-        void detectLanguageAsync().then((value) => {
-            if (alive) {
-                setLanguage(value);
-            }
-        });
-        return (): void => {
-            alive = false;
-        };
-    }, []);
 
     // Show one toast at a time; the queue keeps a burst readable.
     useEffect(() => {
@@ -193,7 +198,7 @@ export function UnlockToastHost(): JSX.Element | null {
                 transition: "transform 220ms ease, opacity 220ms ease",
             }}
         >
-            <AchievementToastCard event={event} language={language} onClick={open} />
+            <AchievementToastCard event={event} onClick={open} />
         </div>
     );
 }

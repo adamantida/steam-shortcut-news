@@ -1,7 +1,6 @@
 import { DialogButton, Focusable, Spinner } from "@steambrew/client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { debugLog, info } from "../core/debug";
-import { formatDate } from "../core/format";
 import { EMULATOR_FIXES_EVENT, getEmulatorFixDecision } from "../core/emulator-schema";
 import {
     enableEmulatorOverlay,
@@ -17,9 +16,9 @@ import type { AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
 import { getSteamAchievementStyles } from "../core/steam-layout";
 import type { Achievement, Mapping } from "../core/steam";
-import { detectLanguage, detectLanguageAsync } from "../core/store";
 import { useUnlockWatcher } from "../core/unlock-watch";
-import { achievementPanelStrings, sourceLabel, type AchievementPanelStrings } from "../core/strings";
+import type { AchievementPanelStrings, UiStrings } from "../core/strings";
+import { useAchievementPanelStrings, useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
 
 /** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
@@ -44,14 +43,20 @@ function isConcealed(achievement: Achievement, showHidden: boolean): boolean {
 function AchievementIcon(props: {
     achievement: Achievement;
     size: number;
-    locked: boolean;
+    /** #22: neutral means "no progress source" — normal icon, muted, never the locked treatment. */
+    state: "locked" | "neutral";
     showHidden: boolean;
     labels: AchievementPanelStrings;
 }): JSX.Element {
-    const { achievement, size, locked, showHidden, labels } = props;
+    const { achievement, size, state, showHidden, labels } = props;
     const styles = getSteamAchievementStyles().achievement;
     const iconStyles = getSteamAchievementStyles().icon;
-    const source = achievement.unlocked ? achievement.icon : achievement.icongray;
+    const neutral = state === "neutral";
+    const source = neutral
+        ? achievement.icon || achievement.icongray
+        : achievement.unlocked
+            ? achievement.icon
+            : achievement.icongray;
     const concealed = isConcealed(achievement, showHidden);
     const title = concealed ? labels.hidden : achievement.displayName;
     const rare = achievement.unlocked
@@ -60,7 +65,10 @@ function AchievementIcon(props: {
 
     return (
         <div
-            className={cn(iconStyles.AchievementIconWrapper, locked && styles.NotAchieved)}
+            className={cn(
+                iconStyles.AchievementIconWrapper,
+                state === "locked" && !achievement.unlocked && styles.NotAchieved,
+            )}
             title={title}
             style={{
                 width: size,
@@ -69,6 +77,7 @@ function AchievementIcon(props: {
                 position: "relative",
                 flexShrink: 0,
                 overflow: "hidden",
+                opacity: neutral ? 0.72 : 1,
             }}
         >
             {source ? (
@@ -95,12 +104,13 @@ function AchievementIcon(props: {
 /** A Steam icon row: fixed 48px cells with the native "+N" overflow tile. */
 function IconGrid(props: {
     achievements: Achievement[];
-    locked: boolean;
+    state: "locked" | "neutral";
     showHidden: boolean;
     labels: AchievementPanelStrings;
+    ui: UiStrings;
     onOpen: () => void;
 }): JSX.Element | null {
-    const { achievements, locked, showHidden, labels, onOpen } = props;
+    const { achievements, state, showHidden, labels, ui, onOpen } = props;
     if (achievements.length === 0) {
         return null;
     }
@@ -120,26 +130,39 @@ function IconGrid(props: {
                 marginBottom: 10,
             }}
         >
-            {visible.map((achievement) => (
-                <Focusable
-                    key={achievement.apiname}
-                    role="link"
-                    onActivate={onOpen}
-                    onClick={onOpen}
-                    style={{ width: ICON_SIZE, height: ICON_SIZE }}
-                >
-                    <AchievementIcon
-                        achievement={achievement}
-                        size={ICON_SIZE}
-                        locked={locked}
-                        showHidden={showHidden}
-                        labels={labels}
-                    />
-                </Focusable>
-            ))}
+            {visible.map((achievement) => {
+                const concealed = isConcealed(achievement, showHidden);
+                const name = concealed ? labels.hidden : achievement.displayName;
+                // #24: the name lives in a child title; give the Focusable an accessible name.
+                const stateLabel =
+                    state === "neutral"
+                        ? ui.progressUnavailable
+                        : achievement.unlocked
+                            ? ui.toastUnlocked
+                            : ui.locked;
+                return (
+                    <Focusable
+                        key={achievement.apiname}
+                        role="link"
+                        aria-label={name + " — " + stateLabel}
+                        onActivate={onOpen}
+                        onClick={onOpen}
+                        style={{ width: ICON_SIZE, height: ICON_SIZE }}
+                    >
+                        <AchievementIcon
+                            achievement={achievement}
+                            size={ICON_SIZE}
+                            state={state}
+                            showHidden={showHidden}
+                            labels={labels}
+                        />
+                    </Focusable>
+                );
+            })}
             {remaining > 0 ? (
                 <Focusable
                     role="link"
+                    aria-label={ui.remainingAchievements(remaining)}
                     onActivate={onOpen}
                     onClick={onOpen}
                     style={{ width: ICON_SIZE, height: ICON_SIZE }}
@@ -236,7 +259,6 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [loading, setLoading] = useState(false);
     const [fatal, setFatal] = useState(false);
     const [refresh, setRefresh] = useState(0);
-    const [language, setLanguage] = useState<string>(() => detectLanguage());
     const [fixProbe, setFixProbe] = useState<EmulatorProbe | null>(null);
     const [fixStage, setFixStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
     const [fixMessage, setFixMessage] = useState("");
@@ -251,19 +273,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
     useEffect(() => subscribeToRoute(setAppid), []);
 
-    // Steam's language API is async; the first paint uses the fallback, then
-    // the panel switches to the client language.
-    useEffect(() => {
-        let alive = true;
-        void detectLanguageAsync().then((value) => {
-            if (alive) {
-                setLanguage(value);
-            }
-        });
-        return (): void => {
-            alive = false;
-        };
-    }, []);
+    // Panel and shared labels follow the Steam client language, not the API setting.
+    const strings = useAchievementPanelStrings();
+    const ui = useUiStrings();
 
     const storedMapping: Mapping | null = appid !== null ? mappingTable[String(appid)] ?? null : null;
     const steamAppId = storedMapping ? storedMapping.steamAppId : null;
@@ -321,9 +333,6 @@ export function AchievementsSidePanel(): JSX.Element | null {
             cancelled = true;
         };
     }, [appid, config, mappingTable, steamAppId, refresh]);
-
-    // Panel labels follow the Steam client language, not the API language setting.
-    const strings = useMemo(() => achievementPanelStrings(language), [language]);
 
     const declineFix = (): void => {
         setFixDismissed(true);
@@ -652,7 +661,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                         </div>
                         {source === "emulator" && view.localStore ? (
                             <div style={{ color: "#e4a74a", fontSize: 11, marginTop: 4 }}>
-                                {strings.local(sourceLabel(view.localStore.source))}
+                                {strings.local(ui.sourceLabel(view.localStore.source))}
                             </div>
                         ) : null}
                     </div>
@@ -730,7 +739,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                         <AchievementIcon
                             achievement={achievement}
                             size={ICON_SIZE}
-                            locked={false}
+                            state="locked"
                             showHidden={config.showHiddenAchievements}
                             labels={strings}
                         />
@@ -747,7 +756,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             </div>
                             {achievement.unlockTime ? (
                                 <div className={achievementStyles.Stats}>
-                                    {strings.unlockedOn(formatDate(achievement.unlockTime))}
+                                    {strings.unlockedOn(ui.date(achievement.unlockTime))}
                                 </div>
                             ) : null}
                         </div>
@@ -757,9 +766,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 {remainingUnlocked.length > 0 ? (
                     <IconGrid
                         achievements={remainingUnlocked}
-                        locked={false}
+                        state="locked"
                         showHidden={config.showHiddenAchievements}
                         labels={strings}
+                        ui={ui}
                         onOpen={openAll}
                     />
                 ) : null}
@@ -779,9 +789,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
                         </div>
                         <IconGrid
                             achievements={locked}
-                            locked
+                            state="locked"
                             showHidden={config.showHiddenAchievements}
                             labels={strings}
+                            ui={ui}
                             onOpen={openAll}
                         />
                     </div>
@@ -790,9 +801,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 {listOnly ? (
                     <IconGrid
                         achievements={view.achievements}
-                        locked
+                        state="neutral"
                         showHidden={config.showHiddenAchievements}
                         labels={strings}
+                        ui={ui}
                         onOpen={openAll}
                     />
                 ) : null}

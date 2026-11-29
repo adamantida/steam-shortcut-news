@@ -17,12 +17,7 @@ export function NewsList(props: { items: NewsItem[]; emptyText: string; big?: bo
 }
 
 /** Only patch notes and changelogs, never every community announcement. */
-export function UpdatesList(props: { items: NewsItem[]; emptyText?: string }): JSX.Element {
+export function UpdatesList(props: { items: NewsItem[]; emptyText: string }): JSX.Element {
     const updates = props.items.filter(isUpdatePost);
-    return (
-        <NewsList
-            items={updates}
-            emptyText={props.emptyText ?? "No update announcements in the recent news feed. The News tab may still have something."}
-        />
-    );
+    return <NewsList items={updates} emptyText={props.emptyText} />;
 }

@@ -1,15 +1,6 @@
 import { DialogButton } from "@steambrew/client";
-import { formatPercent } from "../core/format";
 import { API_KEY_URL, openExternal } from "../core/navigation";
 import type { AchievementView } from "../core/resolve";
-import {
-    emulatorBadgeText,
-    failureText,
-    ownedText,
-    progressSummary,
-    sourceLabel,
-    STRINGS,
-} from "../core/strings";
 import {
     HEADING,
     MUTED,
@@ -19,13 +10,14 @@ import {
     progressPercent,
     progressTrackStyle,
 } from "../core/theme";
+import { useUiStrings } from "../core/use-language";
 
 const ICON_LIMIT = 14;
 
 /**
  * Compact achievements panel shown under the news on a shortcut page.
  * The bar only exists when there is a real progress source; a list-only view
- * never invents a "0 of N".
+ * never invents a "0 of N" and never paints entries as locked (#22).
  */
 export function AchievementsStrip(props: {
     view: AchievementView | null;
@@ -34,43 +26,50 @@ export function AchievementsStrip(props: {
     onRefresh?: () => void;
 }): JSX.Element {
     const { view, loading, showHidden, onRefresh } = props;
+    const ui = useUiStrings();
     const total = view ? view.achievements.length : 0;
     const unlocked = view ? view.achievements.filter((achievement) => achievement.unlocked).length : 0;
     const source = view ? view.progressSource : null;
     const hasApiKey = view ? view.hasApiKey : true;
-    const ownedNote = view ? ownedText(view.owned) : null;
+    // #23: ownership text is source-aware, so it never contradicts a local bar.
+    const ownedNote = view ? ui.ownedText(view.owned, source) : null;
     const localStore = view ? view.localStore : null;
+    const listOnly = view !== null && hasApiKey && total > 0 && source === null;
 
     let summary: string;
     if (loading) {
-        summary = "Loading achievements…";
+        summary = ui.loadingAchievements;
     } else if (!view) {
-        summary = "Achievements could not be loaded.";
+        summary = ui.achievementsUnavailable;
     } else if (!hasApiKey) {
-        summary = STRINGS.noKeyShort;
+        summary = ui.noKeyShort;
     } else if (total > 0) {
-        summary = progressSummary(source, unlocked, total);
+        summary = ui.progressSummary(source, unlocked, total);
     } else if (view.listError) {
-        summary = "The achievement list could not be loaded.";
+        summary = ui.achievementsListFailed;
     } else {
-        summary = STRINGS.noAchievements;
+        summary = ui.noAchievements;
     }
 
     return (
         <div style={{ marginTop: "14px", paddingTop: "14px", borderTop: "1px solid rgba(255,255,255,0.07)" }}>
             <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "8px", flexWrap: "wrap" }}>
-                <span style={{ color: HEADING, fontSize: "16px", fontWeight: 600 }}>{STRINGS.achievements}</span>
+                <span style={{ color: HEADING, fontSize: "16px", fontWeight: 600 }}>{ui.achievements}</span>
                 <span style={{ color: MUTED, fontSize: "12px", flex: 1, minWidth: "160px" }}>{summary}</span>
                 {source === "emulator" && localStore ? (
-                    <span style={localBadgeStyle}>{emulatorBadgeText(localStore.source)}</span>
+                    <span style={localBadgeStyle}>{ui.emulatorBadgeText(localStore.source)}</span>
                 ) : null}
-                {source === null && view && hasApiKey && total > 0 ? <span style={badgeStyle}>List only</span> : null}
+                {listOnly ? (
+                    <span style={badgeStyle} title={ui.listOnly}>
+                        {ui.listOnlyBadge}
+                    </span>
+                ) : null}
             </div>
 
             {!loading && view && !hasApiKey ? (
                 <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                    <span style={{ color: MUTED, fontSize: "12px", flex: 1, minWidth: "180px" }}>{STRINGS.noKeyLong}</span>
-                    <DialogButton onClick={() => openExternal(API_KEY_URL)}>{STRINGS.openKeyPage}</DialogButton>
+                    <span style={{ color: MUTED, fontSize: "12px", flex: 1, minWidth: "180px" }}>{ui.noKeyLong}</span>
+                    <DialogButton onClick={() => openExternal(API_KEY_URL)}>{ui.openKeyPage}</DialogButton>
                 </div>
             ) : null}
 
@@ -80,28 +79,26 @@ export function AchievementsStrip(props: {
                 </div>
             ) : null}
 
-            {!loading && view && hasApiKey && total > 0 && source === null ? (
+            {!loading && listOnly ? (
                 <div style={{ color: MUTED, fontSize: "12px", marginBottom: "8px" }}>
-                    {view.progressError
-                        ? failureText(view.progressError)
-                        : ownedNote ?? "Steam did not return personal progress for this game."}
+                    {view && view.progressError ? ui.failureText(view.progressError) : ui.progressUnavailable}
                 </div>
             ) : null}
 
             {!loading && view && hasApiKey && total === 0 ? (
                 <div style={{ color: MUTED, fontSize: "12px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                     <span style={{ flex: 1, minWidth: "160px" }}>
-                        {view.listError ? failureText(view.listError) : STRINGS.noAchievements}
+                        {view.listError ? ui.failureText(view.listError) : ui.noAchievements}
                     </span>
-                    {view.listError && onRefresh ? <DialogButton onClick={onRefresh}>{STRINGS.retry}</DialogButton> : null}
+                    {view.listError && onRefresh ? <DialogButton onClick={onRefresh}>{ui.retry}</DialogButton> : null}
                 </div>
             ) : null}
 
-            {!loading && !view && onRefresh ? <DialogButton onClick={onRefresh}>{STRINGS.retry}</DialogButton> : null}
+            {!loading && !view && onRefresh ? <DialogButton onClick={onRefresh}>{ui.retry}</DialogButton> : null}
 
             {!loading && view && hasApiKey && total > 0 && source === "emulator" && localStore ? (
                 <div style={{ color: MUTED, fontSize: "12px", marginBottom: "8px" }}>
-                    {"Progress was read from " + sourceLabel(localStore.source) + " and is read-only. It is not Steam progress."}
+                    {ui.progressReadFromEmulator(localStore.source)}
                 </div>
             ) : null}
 
@@ -112,16 +109,22 @@ export function AchievementsStrip(props: {
             {!loading && view && hasApiKey && total > 0 ? (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
                     {view.achievements.slice(0, ICON_LIMIT).map((achievement) => {
-                        const icon = achievement.unlocked ? achievement.icon : achievement.icongray;
+                        // #22: list-only entries keep their normal icon, muted, never the gray one.
+                        const icon =
+                            source === null
+                                ? achievement.icon || achievement.icongray
+                                : achievement.unlocked
+                                  ? achievement.icon
+                                  : achievement.icongray;
                         if (!icon) {
                             return null;
                         }
                         const concealed = achievement.hidden && !achievement.unlocked && !showHidden;
                         const rarity =
                             achievement.globalPercent !== undefined
-                                ? " · " + formatPercent(achievement.globalPercent) + " of players"
+                                ? " · " + ui.ofPlayers(achievement.globalPercent)
                                 : "";
-                        const title = concealed ? STRINGS.hiddenAchievement : achievement.displayName + rarity;
+                        const title = concealed ? ui.hiddenAchievement : achievement.displayName + rarity;
                         return (
                             <img
                                 key={achievement.apiname}
@@ -133,6 +136,7 @@ export function AchievementsStrip(props: {
                                     height: "40px",
                                     borderRadius: "4px",
                                     background: "rgba(0,0,0,0.3)",
+                                    opacity: source === null ? 0.7 : 1,
                                 }}
                             />
                         );
