@@ -1,62 +1,40 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AchievementsView } from "./achievements-view";
-import { buildAchievements } from "../core/achievements-model";
-import {
-    fetchContext,
-    fetchGlobalPercentages,
-    fetchNews,
-    fetchPlayerStats,
-    fetchSchema,
-    type OwnedGame,
-} from "../core/api";
+import { fetchAppDetails, fetchNews } from "../core/api";
 import { debugLog, warn } from "../core/debug";
+import type { ApiFailure } from "../core/errors";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
+import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
+import { takeSelection } from "../core/selection";
+import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
+import { saveMapping } from "../core/store";
+import { failureText, STRINGS } from "../core/strings";
+import {
+    ACCENT,
+    CARD_BORDER,
+    DIVIDER,
+    FAINT,
+    HEADING,
+    MUTED,
+    TEXT,
+    errorStyle,
+    keyValueStyle,
+    mutedStyle,
+    pageStyle,
+    panelStyle,
+    sidebarStyle,
+    contentStyle,
+} from "../core/theme";
+import { useConfig, useMapping } from "../core/use-store";
+import { AchievementsView } from "./achievements-view";
 import { NewsList, UpdatesList } from "./news-list";
-import { getOwnedGames, resolveShortcut } from "../core/resolve";
-import { type Achievement, type Context, type Mapping, type NewsItem } from "../core/steam";
-import { loadConfig, loadMapping, saveMapping, type Config } from "../core/store";
 
 type Tab = "news" | "updates" | "achievements";
 
-const pageStyle: React.CSSProperties = {
-    display: "flex",
-    height: "100%",
-    minHeight: 0,
-    color: "#b8b6b4",
-    padding: "16px",
-    boxSizing: "border-box",
-    gap: "16px",
+const tabStyleBase: React.CSSProperties = {
+    padding: "6px 12px",
+    cursor: "pointer",
 };
-
-const sidebarStyle: React.CSSProperties = {
-    width: "260px",
-    flexShrink: 0,
-    overflowY: "auto",
-    borderRight: "1px solid rgba(255,255,255,0.1)",
-    paddingRight: "8px",
-    display: "flex",
-    flexDirection: "column",
-    gap: "2px",
-};
-
-const contentStyle: React.CSSProperties = {
-    flex: 1,
-    minWidth: 0,
-    display: "flex",
-    flexDirection: "column",
-    gap: "12px",
-    overflowY: "auto",
-};
-
-function extractAppId(value: string): number | null {
-    const match = value.match(/(\d{3,})/);
-    if (!match) {
-        return null;
-    }
-    const parsed = Number(match[1]);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
 
 function TabButton(props: { active: boolean; onClick: () => void; children: React.ReactNode }): JSX.Element {
     return (
@@ -64,10 +42,9 @@ function TabButton(props: { active: boolean; onClick: () => void; children: Reac
             onActivate={props.onClick}
             onClick={props.onClick}
             style={{
-                padding: "6px 12px",
-                cursor: "pointer",
-                color: props.active ? "#ffffff" : "#8f98a0",
-                borderBottom: props.active ? "2px solid #66c0f4" : "2px solid transparent",
+                ...tabStyleBase,
+                color: props.active ? HEADING : MUTED,
+                borderBottom: "2px solid " + (props.active ? ACCENT : "transparent"),
                 fontWeight: props.active ? 600 : 400,
             }}
         >
@@ -76,190 +53,292 @@ function TabButton(props: { active: boolean; onClick: () => void; children: Reac
     );
 }
 
+function LoadingLine(props: { text: string }): JSX.Element {
+    return (
+        <div style={{ display: "flex", gap: "8px", alignItems: "center", color: MUTED, fontSize: "13px" }}>
+            <Spinner style={{ width: 16, height: 16 }} /> {props.text}
+        </div>
+    );
+}
+
+function mappingDescription(mapping: Mapping | null, autoResolve: boolean): string {
+    if (!mapping) {
+        return autoResolve ? "No Steam match yet" : "Automatic matching is off — set the AppID by hand";
+    }
+    const verified =
+        mapping.source === "store" ? (mapping.verified ? " · verified via appdetails" : " · unverified store match") : "";
+    return "Steam: " + mapping.name + " (AppID " + mapping.steamAppId + ")" + verified;
+}
+
 export function ShortcutNewsPage(): JSX.Element {
-    const [shortcuts] = useState<ShortcutInfo[]>(() => getShortcuts());
+    const config = useConfig();
+    const mappingTable = useMapping();
+
+    const [shortcuts, setShortcuts] = useState<ShortcutInfo[]>(() => getShortcuts());
+    const [pendingSelection] = useState<number | null>(() => takeSelection());
     const [selected, setSelected] = useState<number | null>(null);
-    const [config] = useState<Config>(() => loadConfig());
-    const [mapping, setMapping] = useState<Record<string, Mapping>>(() => loadMapping());
-    const [context, setContext] = useState<Context | null>(null);
-    const [news, setNews] = useState<NewsItem[]>([]);
-    const [loading, setLoading] = useState(false);
-    const [notice, setNotice] = useState<string | null>(null);
     const [tab, setTab] = useState<Tab>("news");
+    const [actionNotice, setActionNotice] = useState<string | null>(null);
+    const [matchNotice, setMatchNotice] = useState<string | null>(null);
+
+    const [news, setNews] = useState<NewsItem[]>([]);
+    const [newsLoading, setNewsLoading] = useState(false);
+    const [newsError, setNewsError] = useState<ApiFailure | null>(null);
+    const [newsRefresh, setNewsRefresh] = useState(0);
+
+    const [achievementView, setAchievementView] = useState<AchievementView | null>(null);
+    const [achievementsLoading, setAchievementsLoading] = useState(false);
+    const [achievementsRefresh, setAchievementsRefresh] = useState(0);
+
     const [editorOpen, setEditorOpen] = useState(false);
     const [manualValue, setManualValue] = useState("");
-    const [achievements, setAchievements] = useState<Achievement[]>([]);
-    const [achievementsLoading, setAchievementsLoading] = useState(false);
-    const [achievementsError, setAchievementsError] = useState<string | null>(null);
+    const [manualBusy, setManualBusy] = useState(false);
 
-    const [owned, setOwned] = useState<OwnedGame[] | null>(null);
-    const requestRef = useRef(0);
-
-    useEffect(() => {
-        void fetchContext().then(setContext);
-    }, []);
-
-    useEffect(() => {
-        if (!config.apiKey || !context) {
-            return;
-        }
-        void getOwnedGames(config, context).then(setOwned);
-    }, [config, context]);
-
-    useEffect(() => {
-        debugLog("non-Steam shortcuts found:", shortcuts.length);
-    }, [shortcuts]);
-
-    useEffect(() => {
-        if (selected === null && shortcuts.length > 0) {
-            setSelected(shortcuts[0].appid);
-        }
-    }, [selected, shortcuts]);
+    const newsToken = useRef(0);
+    const achievementsToken = useRef(0);
 
     const selectedShortcut = useMemo(
         () => shortcuts.find((shortcut) => shortcut.appid === selected) ?? null,
         [shortcuts, selected],
     );
+    const currentMapping = selected !== null ? mappingTable[String(selected)] ?? null : null;
 
-    const currentMapping = selected !== null ? mapping[String(selected)] : undefined;
-
-    const persist = useCallback((appid: number, value: Mapping | null) => {
-        setMapping((previous) => {
-            const next = { ...previous };
-            if (value) {
-                next[String(appid)] = value;
-            } else {
-                delete next[String(appid)];
-            }
-            saveMapping(next);
-            return next;
-        });
-    }, []);
-
-    /** Map a shortcut name to a Steam AppID through the shared resolver. */
-    const resolve = useCallback(
-        async (shortcut: ShortcutInfo): Promise<Mapping | null> => {
-            const resolved = await resolveShortcut(shortcut, config, context);
-            if (resolved) {
-                persist(shortcut.appid, resolved);
-            }
-            return resolved;
-        },
-        [config, context, persist],
-    );
-
-    const refresh = useCallback(
-        async (shortcut: ShortcutInfo) => {
-            const request = requestRef.current + 1;
-            requestRef.current = request;
-
-            setLoading(true);
-            setNotice(null);
-            setNews([]);
-
-            const resolved = await resolve(shortcut);
-            if (requestRef.current !== request) {
-                return;
-            }
-            if (!resolved) {
-                warn("no Steam match for", shortcut.name);
-                setLoading(false);
-                setNotice("This game could not be found on Steam. Set the AppID by hand, or the store search may need a different name.");
-                return;
-            }
-
-            const items = await fetchNews(resolved.steamAppId, config.language);
-            if (requestRef.current !== request) {
-                return;
-            }
-
-            debugLog(shortcut.name, "->", resolved.steamAppId, "news:", items.length);
-            setNews(items);
-            setLoading(false);
-            setNotice(items.length === 0 ? "Steam has no news for this game right now." : null);
-        },
-        [config.language, resolve],
-    );
-
-    const loadAchievements = useCallback(
-        async (game: Mapping) => {
-            setAchievementsLoading(true);
-            setAchievementsError(null);
-
-            const [schema, player, global] = await Promise.all([
-                fetchSchema(config.apiKey, game.steamAppId, config.language),
-                fetchPlayerStats(config.apiKey, game.steamAppId, context?.steamid64 ?? "", config.language),
-                fetchGlobalPercentages(game.steamAppId),
-            ]);
-
-            const list = buildAchievements(schema, player, global);
-            setAchievements(list);
-            setAchievementsLoading(false);
-
-            // A failed request and an empty achievement list are different things:
-            // only the first one is an error the user can retry.
-            if (config.apiKey && !schema) {
-                setAchievementsError("Steam did not answer the achievements request. Check the key and try again.");
-            }
-        },
-        [config.apiKey, config.language, context],
-    );
-
+    // The collection store may still be filling when the page mounts. Retry briefly
+    // instead of showing "no shortcuts" on a healthy library.
     useEffect(() => {
-        if (selectedShortcut) {
-            void refresh(selectedShortcut);
+        if (shortcuts.length > 0) {
+            return (): void => undefined;
         }
-    }, [selectedShortcut, refresh]);
+        let attempts = 0;
+        const timer = setInterval(() => {
+            attempts += 1;
+            const list = getShortcuts();
+            if (list.length > 0) {
+                setShortcuts(list);
+                clearInterval(timer);
+            } else if (attempts >= 10) {
+                clearInterval(timer);
+            }
+        }, 1000);
+        return (): void => clearInterval(timer);
+    }, [shortcuts.length]);
 
+    // Preselect the shortcut the card handed over, or the first one in the library.
     useEffect(() => {
-        if (tab !== "achievements" || !currentMapping) {
+        if (shortcuts.length === 0) {
             return;
         }
-        void loadAchievements(currentMapping);
-    }, [tab, currentMapping, loadAchievements]);
+        if (selected !== null && shortcuts.some((shortcut) => shortcut.appid === selected)) {
+            return;
+        }
+        const wanted =
+            pendingSelection !== null && shortcuts.some((shortcut) => shortcut.appid === pendingSelection)
+                ? pendingSelection
+                : shortcuts[0].appid;
+        setSelected(wanted);
+    }, [shortcuts, selected, pendingSelection]);
 
-    const applyManual = useCallback(() => {
+    // News: resolve a match first, then fetch. A successful match emits saveMapping and
+    // re-runs this effect with the stored mapping, so each request happens once.
+    useEffect(() => {
+        newsToken.current += 1;
+        const token = newsToken.current;
+        setMatchNotice(null);
+
+        if (!selectedShortcut) {
+            setNews([]);
+            setNewsError(null);
+            setNewsLoading(false);
+            return (): void => {
+                newsToken.current += 1;
+            };
+        }
+
+        const stored = mappingTable[String(selectedShortcut.appid)] ?? null;
+        setNews([]);
+        setNewsError(null);
+
+        if (!stored) {
+            if (!config.autoResolve) {
+                setNewsLoading(false);
+                setMatchNotice("No Steam match yet. Set the AppID by hand, or enable automatic matching in the settings.");
+                return (): void => {
+                    newsToken.current += 1;
+                };
+            }
+
+            setNewsLoading(true);
+            void (async () => {
+                const resolved = await resolveShortcut(selectedShortcut, config);
+                if (token !== newsToken.current) {
+                    return;
+                }
+                if (!resolved) {
+                    warn("no Steam match for", selectedShortcut.name);
+                    setNewsLoading(false);
+                    setMatchNotice("This shortcut could not be matched to Steam. Set the AppID by hand.");
+                }
+                // On success the mapping subscription re-runs this effect and fetches news.
+            })();
+            return (): void => {
+                newsToken.current += 1;
+            };
+        }
+
+        setNewsLoading(true);
+        void (async () => {
+            const result = await fetchNews(stored.steamAppId, config.language);
+            if (token !== newsToken.current) {
+                return;
+            }
+            if (result.error) {
+                setNewsError(result.error);
+                setNewsLoading(false);
+                return;
+            }
+            debugLog(selectedShortcut.name, "->", stored.steamAppId, "news:", result.data.length);
+            setNews(result.data);
+            setNewsLoading(false);
+        })();
+
+        return (): void => {
+            newsToken.current += 1;
+        };
+    }, [selectedShortcut, mappingTable, config, newsRefresh]);
+
+    // Achievements: clear the previous game's view before every load, and only accept
+    // the answer of the latest token.
+    useEffect(() => {
+        achievementsToken.current += 1;
+        const token = achievementsToken.current;
+
+        setAchievementView(null);
+        setAchievementsLoading(false);
+
+        if (tab !== "achievements" || !currentMapping) {
+            return (): void => {
+                achievementsToken.current += 1;
+            };
+        }
+
+        setAchievementsLoading(true);
+        void (async () => {
+            try {
+                const view = await loadAchievementsFor(currentMapping.steamAppId, config);
+                if (token !== achievementsToken.current) {
+                    return;
+                }
+                setAchievementView(view);
+            } catch {
+                if (token === achievementsToken.current) {
+                    setActionNotice("Achievements could not be loaded. Try again.");
+                }
+            } finally {
+                if (token === achievementsToken.current) {
+                    setAchievementsLoading(false);
+                }
+            }
+        })();
+
+        return (): void => {
+            achievementsToken.current += 1;
+        };
+    }, [tab, currentMapping, config, achievementsRefresh]);
+
+    const rescan = useCallback(() => {
+        const list = getShortcuts();
+        setShortcuts(list);
+        setActionNotice(
+            list.length === 0
+                ? "No non-Steam shortcuts found yet. Add one through Steam, then rescan."
+                : "Found " + list.length + " non-Steam shortcut" + (list.length === 1 ? "" : "s") + ".",
+        );
+    }, []);
+
+    const refreshAll = useCallback(() => {
+        setNewsRefresh((value) => value + 1);
+        setAchievementsRefresh((value) => value + 1);
+    }, []);
+
+    const selectShortcut = useCallback((appid: number) => {
+        setSelected(appid);
+        setActionNotice(null);
+        setEditorOpen(false);
+    }, []);
+
+    const applyManual = useCallback(async () => {
         if (!selectedShortcut) {
             return;
         }
-        const steamAppId = extractAppId(manualValue);
+
+        const steamAppId = parseAppIdInput(manualValue);
         if (!steamAppId) {
-            setNotice("That does not look like an AppID or a store link.");
+            setActionNotice("That does not look like a Steam AppID or a store link.");
             return;
         }
-        persist(selectedShortcut.appid, {
+
+        setManualBusy(true);
+        const details = await fetchAppDetails(steamAppId, config.language);
+        setManualBusy(false);
+
+        let name = selectedShortcut.name;
+        if (details.error) {
+            setActionNotice("Could not verify AppID " + steamAppId + " with Steam (" + failureText(details.error) + "). Saved as a manual match.");
+        } else if (!details.data) {
+            setActionNotice("Steam has no store page for AppID " + steamAppId + ". Check the number.");
+            return;
+        } else if (details.data.type !== "game") {
+            setActionNotice("AppID " + steamAppId + " is a " + (details.data.type || "non-game entry") + ", not a game.");
+            return;
+        } else {
+            name = details.data.name || name;
+            setActionNotice("Matched to " + name + ".");
+        }
+
+        const next: Record<string, Mapping> = { ...mappingTable };
+        next[String(selectedShortcut.appid)] = {
             appid: selectedShortcut.appid,
             steamAppId,
-            name: selectedShortcut.name,
+            name,
             source: "manual",
             confirmed: true,
-        });
+        };
+        saveMapping(next);
         setEditorOpen(false);
-        setNotice(null);
-        void refresh(selectedShortcut);
-    }, [manualValue, persist, refresh, selectedShortcut]);
+        setManualValue(String(steamAppId));
+    }, [selectedShortcut, manualValue, config.language, mappingTable]);
 
     const clearMapping = useCallback(() => {
         if (!selectedShortcut) {
             return;
         }
-        persist(selectedShortcut.appid, null);
+        const next: Record<string, Mapping> = { ...mappingTable };
+        delete next[String(selectedShortcut.appid)];
+        saveMapping(next);
         setEditorOpen(false);
-        setNotice(null);
-        void refresh(selectedShortcut);
-    }, [persist, refresh, selectedShortcut]);
+        setActionNotice("Match cleared. Automatic matching can run again on the next refresh.");
+    }, [selectedShortcut, mappingTable]);
 
-    const isOwned = (steamAppId: number | undefined): boolean => {
-        if (!steamAppId || !owned) {
-            return false;
-        }
-        return owned.some((game) => game.appid === steamAppId);
-    };
+    const toggleEditor = useCallback(() => {
+        setEditorOpen((value) => {
+            const next = !value;
+            if (next) {
+                setManualValue(currentMapping ? String(currentMapping.steamAppId) : "");
+            }
+            return next;
+        });
+    }, [currentMapping]);
 
     if (shortcuts.length === 0) {
         return (
-            <div style={{ padding: "24px", color: "#b8b6b4" }}>
-                No non-Steam shortcuts in this library yet. Add one through Steam, then come back.
+            <div style={{ padding: "24px", color: TEXT }}>
+                <div style={{ ...panelStyle, maxWidth: "640px" }}>
+                    <div style={{ color: HEADING, fontWeight: 600, marginBottom: 6 }}>No non-Steam shortcuts yet</div>
+                    <div style={{ ...mutedStyle, marginBottom: 10 }}>
+                        Add a game through Steam (Games → Add a Non-Steam Game), then come back and rescan the library.
+                    </div>
+                    <DialogButton onClick={rescan}>{STRINGS.rescan}</DialogButton>
+                </div>
             </div>
         );
     }
@@ -268,26 +347,26 @@ export function ShortcutNewsPage(): JSX.Element {
         <div style={pageStyle}>
             <div style={sidebarStyle}>
                 {shortcuts.map((shortcut) => {
-                    const mapped = mapping[String(shortcut.appid)];
+                    const mapped = mappingTable[String(shortcut.appid)];
                     const active = shortcut.appid === selected;
                     return (
                         <Focusable
                             key={shortcut.appid}
-                            onActivate={() => setSelected(shortcut.appid)}
-                            onClick={() => setSelected(shortcut.appid)}
+                            onActivate={() => selectShortcut(shortcut.appid)}
+                            onClick={() => selectShortcut(shortcut.appid)}
                             style={{
                                 padding: "8px 10px",
                                 borderRadius: "6px",
                                 cursor: "pointer",
                                 background: active ? "rgba(102,192,244,0.15)" : "transparent",
-                                color: active ? "#ffffff" : "#b8b6b4",
+                                color: active ? HEADING : TEXT,
                                 display: "flex",
                                 flexDirection: "column",
                                 gap: "2px",
                             }}
                         >
                             <span style={{ fontWeight: active ? 600 : 400 }}>{shortcut.name}</span>
-                            <span style={{ fontSize: "11px", color: mapped ? "#8f98a0" : "#6b6b6b" }}>
+                            <span style={{ fontSize: "11px", color: mapped ? MUTED : FAINT }}>
                                 {mapped ? mapped.name : "not linked to Steam"}
                             </span>
                         </Focusable>
@@ -298,27 +377,21 @@ export function ShortcutNewsPage(): JSX.Element {
             <div style={contentStyle}>
                 <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                     <div style={{ flex: 1, minWidth: "200px" }}>
-                        <div style={{ color: "#ffffff", fontSize: "18px", fontWeight: 600 }}>
-                            {selectedShortcut?.name ?? ""}
+                        <div style={{ color: HEADING, fontSize: "18px", fontWeight: 600 }}>
+                            {selectedShortcut ? selectedShortcut.name : STRINGS.pluginTitle}
                         </div>
-                        <div style={{ fontSize: "12px", color: "#8f98a0" }}>
-                            {currentMapping
-                                ? `Steam: ${currentMapping.name} (AppID ${currentMapping.steamAppId})`
-                                : "No Steam match yet"}
-                        </div>
+                        <div style={{ fontSize: "12px", color: MUTED }}>{mappingDescription(currentMapping, config.autoResolve)}</div>
                     </div>
-                    <DialogButton onClick={() => selectedShortcut && void refresh(selectedShortcut)}>Refresh</DialogButton>
-                    <DialogButton
-                        onClick={() => {
-                            setEditorOpen((value) => !value);
-                            setManualValue(currentMapping ? String(currentMapping.steamAppId) : "");
-                        }}
-                    >
-                        Set AppID
-                    </DialogButton>
+                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                        <DialogButton onClick={refreshAll} disabled={newsLoading}>
+                            {STRINGS.refresh}
+                        </DialogButton>
+                        <DialogButton onClick={toggleEditor}>{STRINGS.setAppId}</DialogButton>
+                        <DialogButton onClick={rescan}>{STRINGS.rescan}</DialogButton>
+                    </div>
                 </div>
 
-                {editorOpen && (
+                {editorOpen ? (
                     <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                         <div style={{ width: "260px" }}>
                             <TextField
@@ -326,56 +399,82 @@ export function ShortcutNewsPage(): JSX.Element {
                                 onChange={(event: React.ChangeEvent<HTMLInputElement>) => setManualValue(event.currentTarget.value)}
                             />
                         </div>
-                        <DialogButton onClick={applyManual}>Apply</DialogButton>
-                        <DialogButton onClick={clearMapping}>Clear</DialogButton>
-                        <span style={{ fontSize: "12px", color: "#8f98a0" }}>
-                            AppID or a store link, for example 2054970
+                        <DialogButton onClick={() => void applyManual()} disabled={manualBusy}>
+                            {manualBusy ? "Checking…" : "Apply"}
+                        </DialogButton>
+                        <DialogButton onClick={clearMapping} disabled={!currentMapping}>
+                            {STRINGS.clearMatch}
+                        </DialogButton>
+                        <span style={{ fontSize: "12px", color: MUTED }}>
+                            AppID or a store link, for example 2054970 or store.steampowered.com/app/2054970
                         </span>
                     </div>
-                )}
+                ) : null}
 
-                <div style={{ display: "flex", gap: "4px", borderBottom: "1px solid rgba(255,255,255,0.1)" }}>
+                <div style={{ display: "flex", gap: "4px", borderBottom: DIVIDER }}>
                     <TabButton active={tab === "news"} onClick={() => setTab("news")}>
-                        News
+                        {STRINGS.news}
                     </TabButton>
                     <TabButton active={tab === "updates"} onClick={() => setTab("updates")}>
-                        Updates
+                        {STRINGS.updates}
                     </TabButton>
                     <TabButton active={tab === "achievements"} onClick={() => setTab("achievements")}>
-                        Achievements
+                        {STRINGS.achievements}
                     </TabButton>
                 </div>
 
-                {loading && (
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center", color: "#8f98a0" }}>
-                        <Spinner style={{ width: "16px", height: "16px" }} /> Loading
-                    </div>
-                )}
+                {actionNotice || matchNotice ? (
+                    <div style={{ color: MUTED, fontSize: "12px" }}>{actionNotice ?? matchNotice}</div>
+                ) : null}
 
-                {!loading && notice && <div style={{ color: "#8f98a0" }}>{notice}</div>}
+                {tab === "news" ? (
+                    <>
+                        {newsLoading ? <LoadingLine text="Loading news…" /> : null}
+                        {!newsLoading && newsError ? (
+                            <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                <div style={{ flex: 1, minWidth: "180px" }}>{failureText(newsError)}</div>
+                                <DialogButton onClick={refreshAll}>{STRINGS.retry}</DialogButton>
+                            </div>
+                        ) : null}
+                        {!newsLoading && !newsError ? (
+                            <NewsList
+                                items={news}
+                                big
+                                emptyText={currentMapping ? STRINGS.noNews : "No Steam match yet. Set the AppID to load news."}
+                            />
+                        ) : null}
+                    </>
+                ) : null}
 
-                {!loading && tab === "news" && news.length > 0 && (
-                    <NewsList items={news} emptyText="No news for this game." />
-                )}
-                {!loading && tab === "updates" && <UpdatesList items={news} />}
+                {tab === "updates" ? (
+                    <>
+                        {newsLoading ? <LoadingLine text="Loading updates…" /> : null}
+                        {!newsLoading && newsError ? (
+                            <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+                                <div style={{ flex: 1, minWidth: "180px" }}>{failureText(newsError)}</div>
+                                <DialogButton onClick={refreshAll}>{STRINGS.retry}</DialogButton>
+                            </div>
+                        ) : null}
+                        {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={STRINGS.noUpdates} /> : null}
+                    </>
+                ) : null}
 
-                {!loading && tab === "achievements" && (
-                    <AchievementsView
-                        state={{
-                            loading: achievementsLoading,
-                            error: achievementsError,
-                            hasApiKey: config.apiKey.length > 0,
-                            owned: isOwned(currentMapping?.steamAppId),
-                            achievements,
-                        }}
-                        showHidden={config.showHiddenAchievements}
-                        onRefresh={() => {
-                            if (currentMapping) {
-                                void loadAchievements(currentMapping);
-                            }
-                        }}
-                    />
-                )}
+                {tab === "achievements" ? (
+                    !currentMapping ? (
+                        <div style={panelStyle}>Set a Steam match for this shortcut first, then achievements can load.</div>
+                    ) : (
+                        <AchievementsView
+                            view={achievementView}
+                            loading={achievementsLoading}
+                            showHidden={config.showHiddenAchievements}
+                            onRefresh={refreshAll}
+                        />
+                    )
+                ) : null}
+
+                <div style={{ ...keyValueStyle, marginTop: "auto", paddingTop: "8px", borderTop: CARD_BORDER }}>
+                    News from the Steam Web API. Achievements need a key; progress is shown only when Steam or a local store actually has it.
+                </div>
             </div>
         </div>
     );

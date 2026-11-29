@@ -1,9 +1,50 @@
-import { DialogButton, Field, Navigation, TextField, Toggle } from "@steambrew/client";
-import React, { useState } from "react";
-import { cache_clear } from "../core/backend";
-import { defaultConfig, loadConfig, saveConfig, type Config } from "../core/store";
+import { DialogButton, Dropdown, Field, TextField, Toggle } from "@steambrew/client";
+import React, { useEffect, useState } from "react";
+import { clearApiCaches } from "../core/api";
+import { openNewsPage } from "../core/navigation";
+import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
+import { defaultConfig, detectLanguage, saveConfig, saveMapping } from "../core/store";
+import { failureText } from "../core/strings";
+import { ACCENT, DANGER, MUTED, SUCCESS } from "../core/theme";
+import { useConfig } from "../core/use-store";
+
+const LANGUAGE_OPTIONS = [
+    { data: "english", label: "English" },
+    { data: "german", label: "Deutsch" },
+    { data: "french", label: "Français" },
+    { data: "spanish", label: "Español" },
+    { data: "italian", label: "Italiano" },
+    { data: "portuguese", label: "Português" },
+    { data: "brazilian", label: "Português (Brasil)" },
+    { data: "polish", label: "Polski" },
+    { data: "russian", label: "Русский" },
+    { data: "japanese", label: "日本語" },
+    { data: "korean", label: "한국어" },
+    { data: "schinese", label: "简体中文" },
+    { data: "tchinese", label: "繁體中文" },
+    { data: "turkish", label: "Türkçe" },
+    { data: "thai", label: "ไทย" },
+    { data: "vietnamese", label: "Tiếng Việt" },
+    { data: "ukrainian", label: "Українська" },
+    { data: "czech", label: "Čeština" },
+    { data: "danish", label: "Dansk" },
+    { data: "dutch", label: "Nederlands" },
+    { data: "finnish", label: "Suomi" },
+    { data: "hungarian", label: "Magyar" },
+    { data: "norwegian", label: "Norsk" },
+    { data: "romanian", label: "Română" },
+    { data: "swedish", label: "Svenska" },
+    { data: "indonesian", label: "Bahasa Indonesia" },
+    { data: "greek", label: "Ελληνικά" },
+    { data: "bulgarian", label: "Български" },
+    { data: "arabic", label: "العربية" },
+    { data: "latam", label: "Español (Latinoamérica)" },
+];
 
 const rowStyle: React.CSSProperties = { display: "flex", flexDirection: "column", gap: "12px", padding: "4px" };
+const actionsStyle: React.CSSProperties = { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" };
+
+type KeyTest = { kind: "idle" | "testing" | "ok" | "error"; message: string };
 
 function SettingRow(props: { label: string; description: string; children: React.ReactNode }): JSX.Element {
     return (
@@ -14,37 +55,122 @@ function SettingRow(props: { label: string; description: string; children: React
 }
 
 export function SettingsContent(): JSX.Element {
-    const [config, setConfig] = useState<Config>(() => loadConfig());
+    const config = useConfig();
+    const [keyDraft, setKeyDraft] = useState(config.apiKey);
+    const [test, setTest] = useState<KeyTest>({ kind: "idle", message: "" });
     const [status, setStatus] = useState<string | null>(null);
+    const [confirm, setConfirm] = useState<"mapping" | "settings" | null>(null);
 
-    const update = (patch: Partial<Config>): void => {
-        const next = { ...config, ...patch };
-        setConfig(next);
+    useEffect(() => {
+        setKeyDraft(config.apiKey);
+    }, [config.apiKey]);
+
+    const update = (patch: Partial<typeof config>): void => {
+        saveConfig({ ...config, ...patch });
+        setStatus(null);
+        setConfirm(null);
+    };
+
+    const saveAndTest = async (): Promise<void> => {
+        const apiKey = keyDraft.trim();
+        if (!apiKey) {
+            saveConfig({ ...config, apiKey: "" });
+            invalidateOwnedGames();
+            setTest({ kind: "error", message: "Paste a Steam Web API key first. News works without one." });
+            return;
+        }
+
+        const next = { ...config, apiKey };
         saveConfig(next);
+        invalidateOwnedGames();
+        setTest({ kind: "testing", message: "Checking the key against your Steam library…" });
+
+        // A previous key may have left a 403 in the backend cache; clear it before testing.
+        await clearApiCaches();
+        const result = await getOwnedGames(next, { force: true });
+        if (result.error) {
+            setTest({ kind: "error", message: failureText(result.error) });
+            return;
+        }
+        if (result.games === null) {
+            setTest({
+                kind: "error",
+                message: result.visible
+                    ? "Steam did not return your library. Try again later."
+                    : "Steam did not share your library. Check the profile privacy settings and try again.",
+            });
+            return;
+        }
+        setTest({ kind: "ok", message: "Key works — " + result.games.length + " games visible." });
+    };
+
+    const clearCache = (): void => {
+        clearApiCaches();
+        invalidateOwnedGames();
+        setStatus("Cache cleared. The owned-games cache was reset too.");
+    };
+
+    const resetMatches = (): void => {
+        saveMapping({});
+        setConfirm(null);
+        setStatus("Game matches reset. News will be matched again on the next visit.");
+    };
+
+    const resetSettings = (): void => {
+        saveConfig(defaultConfig);
+        setConfirm(null);
+        setStatus("Settings restored to defaults.");
+    };
+
+    const testStyle: React.CSSProperties = {
+        color: test.kind === "error" ? DANGER : test.kind === "ok" ? SUCCESS : MUTED,
+        fontSize: "12px",
     };
 
     return (
         <div style={rowStyle}>
             <SettingRow
                 label="Steam Web API key"
-                description="Only needed for achievements. Get a free key at steamcommunity.com/dev/apikey. News work without it."
+                description="Only needed for achievements. News works without it. Create a free key at steamcommunity.com/dev/apikey."
             >
-                <TextField
-                    value={config.apiKey}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => update({ apiKey: event.currentTarget.value.trim() })}
-                />
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                    <div style={{ flex: 1, minWidth: "220px" }}>
+                        <TextField
+                            value={keyDraft}
+                            bIsPassword={false}
+                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => setKeyDraft(event.currentTarget.value)}
+                        />
+                    </div>
+                    <DialogButton onClick={() => void saveAndTest()} disabled={test.kind === "testing"}>
+                        {test.kind === "testing" ? "Testing…" : "Save & test"}
+                    </DialogButton>
+                </div>
+                {test.message ? <div style={testStyle}>{test.message}</div> : null}
             </SettingRow>
 
-            <SettingRow label="Language" description="Used for achievement text and for the store search when matching names.">
-                <TextField
-                    value={config.language}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => update({ language: event.currentTarget.value.trim() })}
-                />
+            <SettingRow
+                label="Language"
+                description="Used for news, achievement text and the store search when matching names. Defaults to the Steam client language."
+            >
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                    <div style={{ minWidth: "220px" }}>
+                        <Dropdown
+                            rgOptions={LANGUAGE_OPTIONS}
+                            selectedOption={config.language}
+                            focusable
+                            onChange={(option) => update({ language: String(option.data) })}
+                        />
+                    </div>
+                    <DialogButton onClick={() => update({ language: detectLanguage() })}>Use client language</DialogButton>
+                </div>
+                <div style={{ color: MUTED, fontSize: "11px", marginTop: "4px" }}>
+                    Client reports: {detectLanguage()}
+                </div>
             </SettingRow>
 
             <SettingRow
                 label="Find games on Steam automatically"
-                description="Shortcut names are searched on the Steam store. You can always correct the match per game."
+                description="Shortcut names are searched on the Steam store and checked against appdetails. You can always correct the match per game."
             >
                 <Toggle value={config.autoResolve} onChange={(value: boolean) => update({ autoResolve: value })} />
             </SettingRow>
@@ -59,39 +185,38 @@ export function SettingsContent(): JSX.Element {
                 />
             </SettingRow>
 
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                <DialogButton onClick={() => Navigation.Navigate("/shortcut-news")}>Open news page</DialogButton>
-                <DialogButton
-                    onClick={() => {
-                        void cache_clear().then(() => setStatus("Cache cleared."));
-                    }}
-                >
-                    Clear cache
-                </DialogButton>
-                <DialogButton
-                    onClick={() => {
-                        try {
-                            localStorage.removeItem("steam-shortcut-news.mapping");
-                            setStatus("Game matches reset. Reload the page to search again.");
-                        } catch {
-                            setStatus("Could not reset the matches.");
-                        }
-                    }}
-                >
-                    Reset game matches
-                </DialogButton>
-                <DialogButton
-                    onClick={() => {
-                        setConfig({ ...defaultConfig });
-                        saveConfig(defaultConfig);
-                        setStatus("Settings restored to defaults.");
-                    }}
-                >
-                    Reset settings
-                </DialogButton>
+            <SettingRow
+                label="Read local emulator stores"
+                description="Show read-only achievement progress found in GSE, Goldberg, RUNE, CODEX or OnlineFix files. This never writes to those files."
+            >
+                <Toggle
+                    value={config.readEmulatorStores}
+                    onChange={(value: boolean) => update({ readEmulatorStores: value })}
+                />
+            </SettingRow>
+
+            <div style={actionsStyle}>
+                <DialogButton onClick={() => openNewsPage()}>Open news page</DialogButton>
+                <DialogButton onClick={clearCache}>Clear cache</DialogButton>
+                {confirm === "mapping" ? (
+                    <>
+                        <DialogButton onClick={resetMatches}>Confirm reset matches</DialogButton>
+                        <DialogButton onClick={() => setConfirm(null)}>Cancel</DialogButton>
+                    </>
+                ) : (
+                    <DialogButton onClick={() => setConfirm("mapping")}>Reset game matches</DialogButton>
+                )}
+                {confirm === "settings" ? (
+                    <>
+                        <DialogButton onClick={resetSettings}>Confirm reset settings</DialogButton>
+                        <DialogButton onClick={() => setConfirm(null)}>Cancel</DialogButton>
+                    </>
+                ) : (
+                    <DialogButton onClick={() => setConfirm("settings")}>Reset settings</DialogButton>
+                )}
             </div>
 
-            {status && <div style={{ color: "#8f98a0", fontSize: "12px" }}>{status}</div>}
+            {status ? <div style={{ color: ACCENT, fontSize: "12px" }}>{status}</div> : null}
         </div>
     );
 }

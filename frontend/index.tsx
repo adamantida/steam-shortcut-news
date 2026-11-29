@@ -1,34 +1,106 @@
 import { definePlugin, IconsModule, Millennium, routerHook, type Plugin } from "@steambrew/client";
 import { useEffect } from "react";
 import { AppPageNewsCard } from "./components/app-card";
+import { ErrorBoundary } from "./components/error-boundary";
 import { ShortcutNewsPage } from "./components/page";
 import { SettingsContent } from "./components/settings";
 import { log_frontend } from "./core/backend";
 import { debugLog, reportError, warn } from "./core/debug";
-import { findPlaceholder, preparePlaceholder } from "./core/dom";
+import {
+    CARD_ATTRIBUTE,
+    findPlaceholder,
+    markPlaceholder,
+    restorePlaceholders,
+    unmarkPlaceholder,
+} from "./core/dom";
 import { isShortcut } from "./core/library";
 import { currentAppId } from "./core/router";
 
 const ROUTE = "/shortcut-news";
 const PLACEMENT_INTERVAL_MS = 2000;
+/** The page may still be rendering when the route changes; floating is the last resort. */
+const MISSES_BEFORE_FLOATING = 3;
+const LIBRARY_FALLBACK_DELAY_MS = 5000;
+const INLINE_HOST_ID = "shortcut-news-inline";
+const FLOATING_HOST_ID = "shortcut-news-floating";
 
 type ReactRoot = { render: (element: JSX.Element) => void; unmount?: () => void };
-type ReactDomLike = { createRoot?: (node: Element) => ReactRoot };
+type ReactDomLike = {
+    createRoot?: (node: Element) => ReactRoot;
+    /** Legacy ReactDOM entry point, still exposed by some client builds. */
+    render?: (element: JSX.Element, node: Element) => void;
+    unmountComponentAtNode?: (node: Element) => boolean;
+};
 type WindowInfo = { m_strName?: string; m_popup?: { document?: Document } };
 
 /** The runtime reads `title` to register the plugin panel, the bundled typings do not declare it yet. */
 type PanelPlugin = Plugin & { title: string };
 
+let disposed = false;
 let libraryDocument: Document | null = null;
+
 let inlineHost: HTMLElement | null = null;
 let inlineRoot: ReactRoot | null = null;
+let inlinePlaceholder: HTMLElement | null = null;
+
 let floatingHost: HTMLElement | null = null;
 let floatingRoot: ReactRoot | null = null;
-let placeholderElement: HTMLElement | null = null;
+
 let placementMadeFor: number | null = null;
+let placeholderMisses = 0;
+
+let placementTimer: ReturnType<typeof setInterval> | null = null;
+let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let reloadGuardInstalled = false;
+let reloadGuardHandler: (() => void) | null = null;
+let missingReactDomReported = false;
 
 function reactDom(): ReactDomLike | undefined {
     return (window as unknown as { SP_REACTDOM?: ReactDomLike }).SP_REACTDOM;
+}
+
+/** React 18 `createRoot` when the client ships it, `SP_REACTDOM.render` as the legacy fallback. */
+function createRoot(host: HTMLElement): ReactRoot | null {
+    const dom = reactDom();
+    if (dom?.createRoot) {
+        try {
+            const root = dom.createRoot(host);
+            missingReactDomReported = false;
+            return root;
+        } catch (error) {
+            reportError("SP_REACTDOM.createRoot failed, trying the legacy render", error);
+        }
+    }
+    if (dom?.render) {
+        const legacy = dom.render;
+        missingReactDomReported = false;
+        return {
+            render: (element: JSX.Element) => legacy(element, host),
+            unmount: () => {
+                try {
+                    dom.unmountComponentAtNode?.(host);
+                } catch {
+                    // the node was already removed by Steam
+                }
+            },
+        };
+    }
+    return null;
+}
+
+function createMountHost(doc: Document, id: string): HTMLElement {
+    const host = doc.createElement("div");
+    host.id = id;
+    host.setAttribute(CARD_ATTRIBUTE, "");
+    return host;
+}
+
+function reportMissingReactDom(): void {
+    if (missingReactDomReported) {
+        return;
+    }
+    missingReactDomReported = true;
+    reportError("SP_REACTDOM exposes neither createRoot nor render, the news card cannot be mounted");
 }
 
 function unmountInline(): void {
@@ -41,8 +113,16 @@ function unmountInline(): void {
         inlineRoot = null;
     }
     if (inlineHost) {
-        inlineHost.remove();
+        try {
+            inlineHost.remove();
+        } catch {
+            // already detached
+        }
         inlineHost = null;
+    }
+    if (inlinePlaceholder) {
+        unmarkPlaceholder(inlinePlaceholder);
+        inlinePlaceholder = null;
     }
 }
 
@@ -56,49 +136,118 @@ function unmountFloating(): void {
         floatingRoot = null;
     }
     if (floatingHost) {
-        floatingHost.remove();
+        try {
+            floatingHost.remove();
+        } catch {
+            // already detached
+        }
         floatingHost = null;
     }
 }
 
-function mountFloating(doc: Document): void {
-    if (floatingRoot) {
-        return;
-    }
-    const dom = reactDom();
-    if (!dom?.createRoot) {
-        return;
-    }
-    const host = doc.createElement("div");
-    host.id = "shortcut-news-floating";
-    doc.body.appendChild(host);
-    floatingHost = host;
-    floatingRoot = dom.createRoot(host);
-    floatingRoot.render(<AppPageNewsCard />);
-    debugLog("floating card mounted");
-}
-
-function mountInline(doc: Document, container: HTMLElement): void {
-    const dom = reactDom();
-    if (!dom?.createRoot) {
-        reportError("SP_REACTDOM.createRoot is missing, the news block cannot be mounted");
-        return;
+/**
+ * Borrow Steam's placeholder box. The root is created and rendered before the box is
+ * marked, so a failed mount leaves Steam's own box exactly as it was.
+ */
+function mountInline(doc: Document, container: HTMLElement): boolean {
+    if (disposed) {
+        return false;
     }
 
-    preparePlaceholder(container);
+    const host = createMountHost(doc, INLINE_HOST_ID);
+    try {
+        container.appendChild(host);
+    } catch (error) {
+        reportError("could not append the news block to the placeholder", error);
+        return false;
+    }
 
-    const host = doc.createElement("div");
-    host.id = "shortcut-news-inline";
-    container.appendChild(host);
+    const root = createRoot(host);
+    if (!root) {
+        host.remove();
+        reportMissingReactDom();
+        return false;
+    }
+
+    try {
+        root.render(
+            <ErrorBoundary label="inline news block">
+                <AppPageNewsCard inline />
+            </ErrorBoundary>,
+        );
+    } catch (error) {
+        reportError("could not render the news block, leaving the Steam box intact", error);
+        try {
+            root.unmount?.();
+        } catch {
+            // ignore
+        }
+        host.remove();
+        return false;
+    }
+
     inlineHost = host;
-    inlineRoot = dom.createRoot(host);
-    inlineRoot.render(<AppPageNewsCard inline />);
+    inlineRoot = root;
+    markPlaceholder(container);
+    inlinePlaceholder = container;
+    placeholderMisses = 0;
     unmountFloating();
     debugLog("news block placed inside the page");
+    return true;
+}
+
+function mountFloating(doc: Document): void {
+    if (disposed || floatingRoot) {
+        return;
+    }
+    if (!doc.body) {
+        warn("no document body to mount the floating card into");
+        return;
+    }
+
+    const host = createMountHost(doc, FLOATING_HOST_ID);
+    try {
+        doc.body.appendChild(host);
+    } catch (error) {
+        reportError("could not append the floating news card", error);
+        return;
+    }
+
+    const root = createRoot(host);
+    if (!root) {
+        host.remove();
+        reportMissingReactDom();
+        return;
+    }
+
+    try {
+        root.render(
+            <ErrorBoundary label="floating news card">
+                <AppPageNewsCard />
+            </ErrorBoundary>,
+        );
+    } catch (error) {
+        reportError("could not render the floating news card", error);
+        try {
+            root.unmount?.();
+        } catch {
+            // ignore
+        }
+        host.remove();
+        return;
+    }
+
+    floatingHost = host;
+    floatingRoot = root;
+    debugLog("floating card mounted");
 }
 
 /** Places the news where a real game shows it, or falls back to the floating card. */
 function updatePlacement(): void {
+    if (disposed) {
+        return;
+    }
+
     const doc = libraryDocument ?? document;
     const appid = currentAppId();
 
@@ -106,27 +255,148 @@ function updatePlacement(): void {
         return;
     }
 
+    // A new AppID deserves a fresh chance to find its placeholder before floating.
+    const appChanged = placementMadeFor !== appid;
     unmountInline();
+    if (appChanged) {
+        placeholderMisses = 0;
+    }
     placementMadeFor = appid;
 
     if (appid === null || !isShortcut(appid)) {
+        placeholderMisses = 0;
+        unmountFloating();
         return;
     }
 
-    const container = placeholderElement?.isConnected ? placeholderElement : findPlaceholder(doc);
+    const container = findPlaceholder(doc);
     if (container) {
-        placeholderElement = container;
-        mountInline(doc, container);
-        return;
+        if (mountInline(doc, container)) {
+            return;
+        }
+        // The Steam box is intact; the floating card is the safe fallback.
+    } else {
+        placeholderMisses += 1;
+        if (placeholderMisses < MISSES_BEFORE_FLOATING) {
+            return;
+        }
+        if (placeholderMisses === MISSES_BEFORE_FLOATING) {
+            warn("no news placeholder after", placeholderMisses, "tries, falling back to the floating card");
+        }
     }
 
-    warn("no placeholder on this page, keeping the floating card");
     mountFloating(doc);
 }
 
+/** The only placement timer. Repeated window hooks restart it instead of adding another one. */
 function startPlacementWatcher(): void {
+    if (disposed) {
+        return;
+    }
+    if (placementTimer !== null) {
+        updatePlacement();
+        return;
+    }
     updatePlacement();
-    setInterval(updatePlacement, PLACEMENT_INTERVAL_MS);
+    placementTimer = setInterval(updatePlacement, PLACEMENT_INTERVAL_MS);
+}
+
+function stopPlacementWatcher(): void {
+    if (placementTimer !== null) {
+        clearInterval(placementTimer);
+        placementTimer = null;
+    }
+}
+
+/** A re-created library window gets fresh mounts; the previous document is restored first. */
+function switchLibraryDocument(doc: Document): void {
+    if (disposed) {
+        return;
+    }
+    if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+    }
+    if (libraryDocument !== doc) {
+        const previous = libraryDocument;
+        stopPlacementWatcher();
+        unmountInline();
+        unmountFloating();
+        restorePlaceholders(previous);
+        libraryDocument = doc;
+        placementMadeFor = null;
+        placeholderMisses = 0;
+        debugLog("library document captured");
+    }
+    startPlacementWatcher();
+}
+
+function startLibraryFallback(): void {
+    if (fallbackTimer !== null || disposed) {
+        return;
+    }
+    fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        if (disposed || libraryDocument) {
+            return;
+        }
+        libraryDocument = document;
+        debugLog("window hook did not fire, using the main document");
+        startPlacementWatcher();
+    }, LIBRARY_FALLBACK_DELAY_MS);
+}
+
+/**
+ * A webview reload does not call onDismount, so a window-level guard stops the timer
+ * and gives Steam its box back before the document goes away.
+ */
+function installReloadGuard(): void {
+    if (reloadGuardInstalled) {
+        return;
+    }
+    reloadGuardInstalled = true;
+    reloadGuardHandler = () => {
+        disposed = true;
+        teardown();
+    };
+    try {
+        window.addEventListener("beforeunload", reloadGuardHandler);
+        window.addEventListener("pagehide", reloadGuardHandler);
+    } catch (error) {
+        reportError("could not install the reload guard", error);
+    }
+}
+
+function removeReloadGuard(): void {
+    if (!reloadGuardInstalled) {
+        return;
+    }
+    reloadGuardInstalled = false;
+    const handler = reloadGuardHandler;
+    reloadGuardHandler = null;
+    if (!handler) {
+        return;
+    }
+    try {
+        window.removeEventListener("beforeunload", handler);
+        window.removeEventListener("pagehide", handler);
+    } catch {
+        // the window is already going away
+    }
+}
+
+/** Clears the timer, the fallback timer, every root and every placeholder mark. */
+function teardown(): void {
+    stopPlacementWatcher();
+    if (fallbackTimer !== null) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+    }
+    unmountInline();
+    unmountFloating();
+    restorePlaceholders(libraryDocument ?? document);
+    placementMadeFor = null;
+    placeholderMisses = 0;
 }
 
 async function log(message: string): Promise<void> {
@@ -154,6 +424,9 @@ const SettingsPanel = () => {
 };
 
 export default definePlugin(() => {
+    disposed = false;
+    installReloadGuard();
+
     void log("plugin registered");
     debugLog("plugin registered");
 
@@ -166,6 +439,9 @@ export default definePlugin(() => {
 
     try {
         Millennium.AddWindowCreateHook((info: WindowInfo) => {
+            if (disposed) {
+                return;
+            }
             const name = info?.m_strName ?? "";
             if (!name.startsWith("SP Desktop")) {
                 return;
@@ -174,34 +450,34 @@ export default definePlugin(() => {
             if (!doc) {
                 return;
             }
-            libraryDocument = doc;
-            debugLog("library document captured from", name);
-            startPlacementWatcher();
+            debugLog("library window:", name);
+            switchLibraryDocument(doc);
         });
     } catch (error) {
         reportError("could not hook window creation", error);
     }
 
     // If the window hook never fires, the main document is still worth trying.
-    setTimeout(() => {
-        if (!libraryDocument) {
-            libraryDocument = document;
-            startPlacementWatcher();
-        }
-    }, 5000);
+    startLibraryFallback();
 
     const plugin: PanelPlugin = {
         title: "Shortcut News",
         icon: <IconsModule.Settings />,
-        content: <SettingsPanel />,
+        content: (
+            <ErrorBoundary label="settings panel">
+                <SettingsPanel />
+            </ErrorBoundary>
+        ),
         onDismount() {
+            disposed = true;
+            removeReloadGuard();
             try {
                 routerHook.removeRoute(ROUTE);
             } catch {
                 // route was never registered
             }
-            unmountInline();
-            unmountFloating();
+            teardown();
+            libraryDocument = null;
             void log("plugin dismounted");
         },
     };

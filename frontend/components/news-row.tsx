@@ -1,35 +1,31 @@
+import { Focusable } from "@steambrew/client";
+import { useRef } from "react";
+import { formatDate } from "../core/format";
+import { openExternal } from "../core/navigation";
 import { firstImage, stripHtml, type NewsItem } from "../core/steam";
 import { DIVIDER, HEADING, MUTED, TEXT } from "../core/theme";
 
-export function formatDate(unixSeconds: number): string {
-    try {
-        return new Date(unixSeconds * 1000).toLocaleDateString();
-    } catch {
-        return "";
-    }
-}
+/** One news entry. Focusable so a controller can open it, guarded against double activation. */
+export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
+    const { item, big = false } = props;
+    const lastOpen = useRef(0);
 
-/** Steam keeps news links inside the client, so the system browser is the sane target. */
-export function openExternal(url: string): void {
-    try {
-        const client = (window as unknown as { SteamClient?: any }).SteamClient;
-        if (client?.System?.OpenInSystemBrowser) {
-            client.System.OpenInSystemBrowser(url);
+    const open = (): void => {
+        const now = Date.now();
+        if (now - lastOpen.current < 400) {
             return;
         }
-    } catch {
-        // fall back to a browser tab
-    }
-    window.open(url, "_blank");
-}
+        lastOpen.current = now;
+        openExternal(item.url);
+    };
 
-export function NewsRow({ item, big }: { item: NewsItem; big: boolean }): JSX.Element {
     const image = big ? firstImage(item.contents) : null;
     const body = stripHtml(item.contents).slice(0, big ? 220 : 160);
 
     return (
-        <div
-            onClick={() => openExternal(item.url)}
+        <Focusable
+            onActivate={open}
+            onClick={open}
             style={{
                 display: "flex",
                 gap: "14px",
@@ -38,7 +34,7 @@ export function NewsRow({ item, big }: { item: NewsItem; big: boolean }): JSX.El
                 cursor: "pointer",
             }}
         >
-            {image && (
+            {image ? (
                 <img
                     src={image}
                     alt=""
@@ -51,23 +47,17 @@ export function NewsRow({ item, big }: { item: NewsItem; big: boolean }): JSX.El
                         background: "#111",
                     }}
                 />
-            )}
+            ) : null}
             <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: "4px" }}>
-                <div
-                    style={{
-                        color: HEADING,
-                        fontSize: big ? "16px" : "14px",
-                        fontWeight: 600,
-                        lineHeight: 1.3,
-                    }}
-                >
+                <div style={{ color: HEADING, fontSize: big ? "16px" : "14px", fontWeight: 600, lineHeight: 1.3 }}>
                     {item.title}
                 </div>
                 <div style={{ color: MUTED, fontSize: "12px" }}>
-                    {item.feedlabel} · {formatDate(item.date)}
+                    {item.feedlabel}
+                    {item.date ? " · " + formatDate(item.date) : ""}
                 </div>
                 <div style={{ color: TEXT, fontSize: big ? "13px" : "12px", lineHeight: 1.45 }}>{body}</div>
             </div>
-        </div>
+        </Focusable>
     );
 }

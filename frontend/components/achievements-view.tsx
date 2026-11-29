@@ -1,74 +1,31 @@
+import { DialogButton, Spinner } from "@steambrew/client";
 import type { CSSProperties } from "react";
+import { formatDate, formatPercent } from "../core/format";
+import { API_KEY_URL, openExternal } from "../core/navigation";
+import type { AchievementView } from "../core/resolve";
 import type { Achievement } from "../core/steam";
-
-export type AchievementsState = {
-    loading: boolean;
-    error: string | null;
-    hasApiKey: boolean;
-    owned: boolean;
-    achievements: Achievement[];
-};
-
-const API_KEY_URL = "https://steamcommunity.com/dev/apikey";
-
-const TEXT = "#b8b6b4";
-const HEADING = "#ffffff";
-const ACCENT = "#66c0f4";
-const CARD_BACKGROUND = "rgba(0,0,0,0.2)";
-const CARD_BORDER = "1px solid rgba(255,255,255,0.1)";
+import { emulatorBadgeText, failureText, ownedText, progressSummary, sourceLabel, STRINGS } from "../core/strings";
+import {
+    ACCENT,
+    CARD_BACKGROUND,
+    CARD_BORDER,
+    HEADING,
+    MUTED,
+    TEXT,
+    errorStyle,
+    localBadgeStyle,
+    noteStyle,
+    panelStyle,
+    progressFillStyle,
+    progressPercent,
+    progressTrackStyle,
+} from "../core/theme";
 
 const toolbarStyle: CSSProperties = {
     display: "flex",
     alignItems: "flex-start",
     gap: 8,
-};
-
-const summaryStyle: CSSProperties = {
-    fontSize: 13,
-};
-
-const progressTrackStyle: CSSProperties = {
-    height: 4,
-    marginTop: 6,
-    borderRadius: 2,
-    overflow: "hidden",
-    background: "rgba(255,255,255,0.12)",
-};
-
-const progressFillStyle: CSSProperties = {
-    height: "100%",
-    borderRadius: 2,
-    background: ACCENT,
-};
-
-const buttonStyle: CSSProperties = {
-    flex: "0 0 auto",
-    padding: "4px 10px",
-    fontSize: 12,
-    color: ACCENT,
-    background: "rgba(102,192,244,0.15)",
-    border: "1px solid rgba(102,192,244,0.4)",
-    borderRadius: 3,
-    cursor: "pointer",
-};
-
-const panelStyle: CSSProperties = {
-    marginTop: 8,
-    padding: 10,
-    fontSize: 12,
-    background: CARD_BACKGROUND,
-    border: CARD_BORDER,
-    borderRadius: 8,
-};
-
-const noteStyle: CSSProperties = {
-    marginTop: 8,
-    padding: "6px 10px",
-    fontSize: 12,
-    background: CARD_BACKGROUND,
-    border: CARD_BORDER,
-    borderLeft: `3px solid ${ACCENT}`,
-    borderRadius: 8,
+    flexWrap: "wrap",
 };
 
 const gridStyle: CSSProperties = {
@@ -78,7 +35,7 @@ const gridStyle: CSSProperties = {
     marginTop: 8,
 };
 
-const cardStyle: CSSProperties = {
+const achievementCardStyle: CSSProperties = {
     display: "flex",
     alignItems: "flex-start",
     gap: 10,
@@ -125,38 +82,27 @@ const metaStyle: CSSProperties = {
     fontSize: 11,
 };
 
-function formatPercent(percent: number): string {
-    return `${Math.round(percent * 10) / 10}`;
-}
-
-function formatUnlockTime(unixSeconds: number): string {
-    const date = new Date(unixSeconds * 1000);
-    return Number.isNaN(date.getTime()) ? "" : date.toLocaleDateString();
-}
-
 function AchievementCard(props: { achievement: Achievement; showHidden: boolean }): JSX.Element {
     const { achievement, showHidden } = props;
     // Hidden entries only stay concealed while locked; an unlocked one reveals its real text.
     const concealed = achievement.hidden && !achievement.unlocked && !showHidden;
     const icon = achievement.unlocked ? achievement.icon : achievement.icongray;
     const unlockDate =
-        achievement.unlocked && achievement.unlockTime !== undefined ? formatUnlockTime(achievement.unlockTime) : "";
+        achievement.unlocked && achievement.unlockTime !== undefined ? formatDate(achievement.unlockTime) : "";
     const percent = achievement.globalPercent;
 
     return (
-        <div style={cardStyle}>
+        <div style={achievementCardStyle}>
             {icon ? <img src={icon} alt="" style={iconStyle} /> : <div style={iconStyle} />}
             <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={nameStyle}>{achievement.displayName}</div>
                 <div style={concealed ? concealedStyle : descriptionStyle}>
-                    {concealed ? "Hidden achievement" : achievement.description}
+                    {concealed ? STRINGS.hiddenAchievement : achievement.description}
                 </div>
                 {percent !== undefined || unlockDate ? (
                     <div style={metaStyle}>
-                        {percent !== undefined ? <span>{formatPercent(percent)}% of players</span> : null}
-                        {unlockDate ? (
-                            <span style={{ marginLeft: "auto", color: ACCENT }}>Unlocked {unlockDate}</span>
-                        ) : null}
+                        {percent !== undefined ? <span>{formatPercent(percent)} of players</span> : null}
+                        {unlockDate ? <span style={{ marginLeft: "auto", color: ACCENT }}>Unlocked {unlockDate}</span> : null}
                     </div>
                 ) : null}
             </div>
@@ -164,92 +110,132 @@ function AchievementCard(props: { achievement: Achievement; showHidden: boolean 
     );
 }
 
+/**
+ * Full achievements panel for the plugin page. A progress bar appears only when
+ * progressSource is non-null; ownership is explained in all three states.
+ */
 export function AchievementsView(props: {
-    state: AchievementsState;
+    view: AchievementView | null;
+    loading: boolean;
     showHidden: boolean;
     onRefresh: () => void;
 }): JSX.Element {
-    const { state, showHidden, onRefresh } = props;
-    const total = state.achievements.length;
-    const unlocked = state.achievements.filter((achievement) => achievement.unlocked).length;
-    const unlockedWidth = total > 0 ? (unlocked / total) * 100 : 0;
+    const { view, loading, showHidden, onRefresh } = props;
 
-    let content: JSX.Element | null = null;
-    if (!state.hasApiKey) {
-        content = (
+    if (!view) {
+        return (
             <div style={panelStyle}>
-                <div style={{ color: HEADING, marginBottom: 4 }}>Achievements need a Steam API key</div>
-                <div>
-                    News works without one. Create a key at{" "}
-                    <a href={API_KEY_URL} target="_blank" rel="noreferrer" style={{ color: ACCENT }}>
-                        steamcommunity.com/dev/apikey
-                    </a>{" "}
-                    and paste it into the plugin settings.
-                </div>
-            </div>
-        );
-    } else if (total > 0) {
-        content = (
-            <div style={gridStyle}>
-                {state.achievements.map((achievement) => (
-                    <AchievementCard key={achievement.apiname} achievement={achievement} showHidden={showHidden} />
-                ))}
-            </div>
-        );
-    } else if (!state.error) {
-        content = (
-            <div style={panelStyle}>
-                {state.loading ? "Loading achievements…" : "Steam has no achievements for this game"}
+                {loading ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <Spinner style={{ width: 16, height: 16 }} /> Loading achievements…
+                    </div>
+                ) : (
+                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                        <span style={{ flex: 1, minWidth: "180px" }}>Achievements could not be loaded for this shortcut.</span>
+                        <DialogButton onClick={onRefresh}>{STRINGS.refresh}</DialogButton>
+                    </div>
+                )}
             </div>
         );
     }
 
-    // A failed refresh keeps the last known list visible, with the error sitting above it.
-    const errorBanner =
-        state.hasApiKey && state.error ? (
-            <div style={{ ...panelStyle, display: "flex", alignItems: "center", gap: 8 }}>
-                <div style={{ flex: 1 }}>{state.error}</div>
-                <button type="button" style={buttonStyle} onClick={onRefresh}>
-                    Retry
-                </button>
+    if (!view.hasApiKey) {
+        return (
+            <div style={panelStyle}>
+                <div style={{ color: HEADING, marginBottom: 4 }}>Achievements need a Steam Web API key</div>
+                <div>{STRINGS.noKeyLong}</div>
+                <div style={{ marginTop: 10 }}>
+                    <DialogButton onClick={() => openExternal(API_KEY_URL)}>{STRINGS.openKeyPage}</DialogButton>
+                </div>
             </div>
-        ) : null;
+        );
+    }
+
+    const total = view.achievements.length;
+    const unlocked = view.achievements.filter((achievement) => achievement.unlocked).length;
+    const source = view.progressSource;
+    const ownedNote = ownedText(view.owned);
+    const localStore = view.localStore;
+    const summary =
+        total > 0
+            ? progressSummary(source, unlocked, total)
+            : loading
+              ? "Loading achievements…"
+              : view.listError
+                ? "The achievement list could not be loaded."
+                : STRINGS.noAchievements;
 
     return (
         <div style={{ color: TEXT, fontSize: 13, lineHeight: 1.5 }}>
             <div style={toolbarStyle}>
-                {total > 0 ? (
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={summaryStyle}>
-                            <span style={{ color: ACCENT, fontWeight: 600 }}>{unlocked}</span>
-                            {` of ${total} unlocked`}
-                        </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13 }}>{summary}</div>
+                    {total > 0 && source !== null ? (
                         <div style={progressTrackStyle}>
-                            <div style={{ ...progressFillStyle, width: `${unlockedWidth}%` }} />
+                            <div style={{ ...progressFillStyle, width: progressPercent(unlocked, total) + "%" }} />
                         </div>
-                    </div>
-                ) : (
-                    <div style={{ flex: 1 }} />
-                )}
-                <button
-                    type="button"
-                    style={state.loading ? { ...buttonStyle, opacity: 0.6 } : buttonStyle}
-                    onClick={onRefresh}
-                    disabled={state.loading}
-                >
-                    Refresh
-                </button>
+                    ) : null}
+                </div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    {source === "emulator" && localStore ? (
+                        <span style={localBadgeStyle}>{emulatorBadgeText(localStore.source)}</span>
+                    ) : null}
+                    <DialogButton onClick={onRefresh} disabled={loading}>
+                        {loading ? "Loading…" : STRINGS.refresh}
+                    </DialogButton>
+                </div>
             </div>
 
-            {state.hasApiKey && state.owned === false ? (
+            {ownedNote && total > 0 ? <div style={noteStyle}>{ownedNote}</div> : null}
+
+            {source === "emulator" && localStore ? (
                 <div style={noteStyle}>
-                    This is the achievement list Steam has for this game. It is not in your Steam library, so no
-                    progress is tracked for this account.
+                    {"Progress comes from " + sourceLabel(localStore.source) + " and is read-only. It is not Steam progress."}
+                    {localStore.sources && localStore.sources.length > 1
+                        ? " Other stores: " +
+                          localStore.sources
+                              .filter((storeSource) => storeSource !== localStore.source)
+                              .map(sourceLabel)
+                              .join(", ") +
+                          "."
+                        : ""}
                 </div>
             ) : null}
 
-            {errorBanner}
-            {content}
+            {source === null && total > 0 ? (
+                <div style={noteStyle}>
+                    {view.progressError
+                        ? failureText(view.progressError)
+                        : "Steam did not return personal progress for this game."}
+                </div>
+            ) : null}
+
+            {view.listError ? (
+                <div style={{ ...errorStyle, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <div style={{ flex: 1, minWidth: "180px" }}>{failureText(view.listError)}</div>
+                    <DialogButton onClick={onRefresh}>{STRINGS.retry}</DialogButton>
+                </div>
+            ) : null}
+
+            {total > 0 ? (
+                <div style={gridStyle}>
+                    {view.achievements.map((achievement) => (
+                        <AchievementCard key={achievement.apiname} achievement={achievement} showHidden={showHidden} />
+                    ))}
+                </div>
+            ) : null}
+
+            {total === 0 && !loading && !view.listError ? (
+                <div style={panelStyle}>
+                    <span style={{ color: MUTED }}>{STRINGS.noAchievements}</span>
+                </div>
+            ) : null}
+
+            {total === 0 && loading ? (
+                <div style={{ ...panelStyle, display: "flex", alignItems: "center", gap: 8 }}>
+                    <Spinner style={{ width: 16, height: 16 }} /> Loading achievements…
+                </div>
+            ) : null}
         </div>
     );
 }
