@@ -3,7 +3,9 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    # Every tag, so a malformed tag (e.g. 0.5.1 without the v prefix) fails the
+    # version guard instead of silently skipping CI and the release job.
+    tags: ["*"]
   pull_request:
   workflow_dispatch:
 
@@ -17,6 +19,56 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+
+      - name: Version consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # The version is hard-coded in three files; they must agree with each other and with a release tag.
+          # grep -m 1 stops after the first match; no "| head" under pipefail (SIGPIPE would fail the step).
+          read_json_version() {
+            grep -m 1 -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" | sed 's/^.*"\([^"]*\)"$/\1/' || true
+          }
+
+          package_version="$(read_json_version package.json)"
+          plugin_version="$(read_json_version plugin.json)"
+          user_agent_version="$(grep -m 1 -oE 'SteamShortcutNews/[^ )"]+' backend/steam.lua | sed 's/^SteamShortcutNews\///' || true)"
+
+          echo "package.json version:       ${package_version:-<missing>}"
+          echo "plugin.json version:        ${plugin_version:-<missing>}"
+          echo "backend/steam.lua UA:       ${user_agent_version:-<missing>}"
+
+          for pair in "package.json:$package_version" "plugin.json:$plugin_version" "backend/steam.lua:$user_agent_version"; do
+            name="${pair%%:*}"
+            value="${pair#*:}"
+            if [[ ! "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::$name version '$value' is not semver MAJOR.MINOR.PATCH"
+              exit 1
+            fi
+          done
+
+          if [[ "$package_version" != "$plugin_version" ]]; then
+            echo "::error::Version mismatch: package.json is $package_version but plugin.json is $plugin_version"
+            exit 1
+          fi
+          if [[ "$package_version" != "$user_agent_version" ]]; then
+            echo "::error::Version mismatch: package.json is $package_version but backend/steam.lua User-Agent says $user_agent_version"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            if [[ ! "${GITHUB_REF_NAME:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Release tags must look like 'v<MAJOR.MINOR.PATCH>' (got '${GITHUB_REF_NAME:-}'). A tag like 0.5.1 without the v prefix would skip the release job."
+              exit 1
+            fi
+            expected_tag="v$package_version"
+            if [[ "${GITHUB_REF_NAME:-}" != "$expected_tag" ]]; then
+              echo "::error::Release tag '${GITHUB_REF_NAME:-}' does not match expected '$expected_tag' (version $package_version)"
+              exit 1
+            fi
+            echo "Release tag $GITHUB_REF_NAME matches version $package_version"
+          fi
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -61,12 +113,46 @@ jobs:
       - name: Package the plugin
         run: |
           set -euo pipefail
-          mkdir -p build/package/.millennium/Dist
-          cp plugin.json build/package/
-          cp -R backend build/package/
-          cp -R .millennium/Dist/. build/package/.millennium/Dist/
+          package_root="build/package/steam-shortcut-news"
+          rm -rf build/package build/steam-shortcut-news.zip
+          mkdir -p "$package_root/.millennium/Dist"
+          cp plugin.json LICENSE README.md "$package_root/"
+          cp -R backend "$package_root/"
+          cp -R .millennium/Dist/. "$package_root/.millennium/Dist/"
+          # Zip the folder from build/package, so the archive contains steam-shortcut-news/ at its root.
           cd build/package
-          zip -r ../steam-shortcut-news.zip plugin.json backend .millennium
+          zip -r ../steam-shortcut-news.zip steam-shortcut-news
+
+      - name: Verify the release archive
+        run: |
+          set -euo pipefail
+          archive=build/steam-shortcut-news.zip
+          unzip -l "$archive"
+          entries="$(unzip -Z1 "$archive")"
+
+          for required in \
+            steam-shortcut-news/plugin.json \
+            steam-shortcut-news/LICENSE \
+            steam-shortcut-news/README.md \
+            steam-shortcut-news/backend/main.lua \
+            steam-shortcut-news/.millennium/Dist/index.js
+          do
+            if ! grep -qxF "$required" <<< "$entries"; then
+              echo "::error::$archive is missing $required"
+              exit 1
+            fi
+          done
+
+          if grep -qxF 'plugin.json' <<< "$entries"; then
+            echo "::error::$archive has plugin.json at its root; Millennium needs a steam-shortcut-news/ directory"
+            exit 1
+          fi
+          if grep -qv '^steam-shortcut-news/' <<< "$entries"; then
+            echo "::error::Every entry in $archive must be inside steam-shortcut-news/; unexpected entries:"
+            grep -v '^steam-shortcut-news/' <<< "$entries"
+            exit 1
+          fi
+          echo "Archive layout ok: one steam-shortcut-news/ folder with plugin.json, LICENSE, README.md, backend/ and .millennium/Dist/"
 
       - name: Upload the plugin artifact
         uses: actions/upload-artifact@v4
