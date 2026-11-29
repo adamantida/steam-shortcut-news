@@ -179,6 +179,8 @@ The panel's `overlay_status` returns both `saves` and `achievements` summaries. 
 
 `gbe_fork` (Detanup01) is a maintained fork and its release is newer, but it does not implement `load_dlls` in its regular build (its `dll/` sources, example configs and changelog have no such option) and it keeps saves in `%APPDATA%\GSE Saves`. Switching to it would move saves again and stop the overlay from loading, so the overlay path stays on the official experimental build.
 
+For DD2 specifically, copying the RUNE `remote` files into the Goldberg store did not make the game accept them: it showed the first-launch language setup and regenerated `data00-1.bin`, because the profile is tied to the emulator that wrote it. Restoring the original `steam_api64.dll` from `steam_api64.dll.o` (the RUNE crack's backup of the working API) brought the saves and the "Load last save" menu back. Since DD2 is DX12 and the overlay is D3D11-only, the original API is the correct setup for it; the migration buttons are for stores that share the same emulator account.
+
 ### Launching the game for an overlay test
 
 `steam.exe -applaunch <shortcut appid>` can resolve a non-Steam shortcut to a different AppID and fail with `AppError_9` ("the game's configuration is unavailable"). Launch the desktop shortcut instead: `steam://rungameid/<shortcut id>`, where the id is the 64-bit form of the shortcut AppID (`appid << 32`). County of Fortune, for example, is `steam://rungameid/13838005983428739072` for shortcut AppID `3221911840`. Starting the game's exe directly also loads the overlay, but it skips Steam's launch path.
