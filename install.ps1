@@ -4,10 +4,11 @@
     Installs the Shortcut News plugin into a Steam client.
 
 .DESCRIPTION
-    Builds the plugin and copies plugin.json, backend/ and .millennium/ into
-    <Steam>\millennium\plugins\steam-shortcut-news. A previous install of the
-    same plugin is removed first. Steam must be closed while the files are
-    replaced.
+    Builds the plugin, stages plugin.json, backend/, .millennium/, README.md and
+    LICENSE in <Steam>\millennium\plugins\steam-shortcut-news.new, then swaps that
+    folder into <Steam>\millennium\plugins\steam-shortcut-news. The previous
+    install is kept as steam-shortcut-news.old and restored if the swap or the
+    verification fails. Steam must be closed while the files are replaced.
 
 .PARAMETER SteamPath
     The Steam installation folder. Default: C:\Program Files (x86)\Steam
@@ -136,6 +137,67 @@ if (-not (Test-Path -LiteralPath $builtEntry -PathType Leaf)) {
 $millenniumDir = Join-Path $SteamPath 'millennium'
 $pluginsDir = Join-Path $millenniumDir 'plugins'
 $pluginDir = Join-Path $pluginsDir $PluginName
+$stageDir = Join-Path $pluginsDir ($PluginName + '.new')
+$backupDir = Join-Path $pluginsDir ($PluginName + '.old')
+
+function Remove-StagedCopy {
+    if (-not (Test-Path -LiteralPath $stageDir)) {
+        return
+    }
+    try {
+        Remove-Item -LiteralPath $stageDir -Recurse -Force
+    } catch {
+        Write-Host "WARNING: the staged copy at '$stageDir' could not be removed: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+function Restore-PreviousInstall {
+    param([string]$Reason)
+
+    Remove-StagedCopy
+    $problems = @()
+
+    if ($script:newInstallPromoted -and (Test-Path -LiteralPath $pluginDir)) {
+        try {
+            Remove-Item -LiteralPath $pluginDir -Recurse -Force
+        } catch {
+            $problems += "the incomplete new install at '$pluginDir' could not be removed ($($_.Exception.Message))"
+        }
+    }
+
+    if (Test-Path -LiteralPath $backupDir) {
+        if (-not (Test-Path -LiteralPath $pluginDir)) {
+            try {
+                Move-Item -LiteralPath $backupDir -Destination $pluginDir
+            } catch {
+                $problems += "the rollback copy could not be moved back ($($_.Exception.Message))"
+            }
+        } elseif ($script:previousInstallMoved) {
+            $problems += "'$pluginDir' still exists, so the rollback copy could not be moved back"
+        }
+    } elseif ($script:previousInstallMoved) {
+        $problems += "the rollback copy at '$backupDir' is missing"
+    }
+
+    # A failed Move-Item can leave an empty .old behind. It holds nothing, so
+    # remove it rather than confusing the next run; a non-empty one is left alone
+    # (the problems branch above already reports a real rollback failure).
+    if ($problems.Count -eq 0 -and -not $script:previousInstallMoved -and (Test-Path -LiteralPath $backupDir)) {
+        $leftover = @(Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue)
+        if ($leftover.Count -eq 0) {
+            try {
+                Remove-Item -LiteralPath $backupDir -Force
+            } catch {
+                Write-Host "WARNING: the empty rollback folder '$backupDir' could not be removed: $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+
+    if ($problems.Count -gt 0) {
+        Fail "$Reason The previous install was not restored automatically: $($problems -join '; '). Do not delete '$backupDir'; copy it back to '$pluginDir' by hand, or run this script as Administrator."
+    }
+    Fail "$Reason The previous install, if any, is unchanged and the staged copy was removed."
+}
 
 if (-not (Test-Path -LiteralPath $millenniumDir -PathType Container)) {
     Write-Host ''
@@ -143,19 +205,33 @@ if (-not (Test-Path -LiteralPath $millenniumDir -PathType Container)) {
     Write-Host 'The plugin files are copied anyway, but Steam will not load them until Millennium is installed.'
 }
 
-Write-Step "Preparing $pluginDir"
-try {
-    if (Test-Path -LiteralPath $pluginDir) {
-        Remove-Item -LiteralPath $pluginDir -Recurse -Force
+# A crashed earlier run can leave a backup with no live plugin; restore it first
+# so a failure from here on still leaves a working install.
+if ((-not (Test-Path -LiteralPath $pluginDir)) -and (Test-Path -LiteralPath $backupDir)) {
+    try {
+        Move-Item -LiteralPath $backupDir -Destination $pluginDir
+        Write-Host "  restored the previous install left at '$backupDir'" -ForegroundColor Yellow
+    } catch {
+        Remove-StagedCopy
+        Fail "Could not restore the previous install from '$backupDir': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator."
     }
+}
+
+Write-Step "Staging the new install in $stageDir"
+try {
     if (-not (Test-Path -LiteralPath $pluginsDir -PathType Container)) {
         New-Item -ItemType Directory -Path $pluginsDir -Force | Out-Null
     }
-    New-Item -ItemType Directory -Path $pluginDir -Force | Out-Null
+    if (Test-Path -LiteralPath $stageDir) {
+        Remove-Item -LiteralPath $stageDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 } catch [System.UnauthorizedAccessException] {
-    Fail "Access denied while writing to '$pluginsDir'. Run PowerShell as Administrator and try again."
+    Remove-StagedCopy
+    Fail "Access denied while writing to '$pluginsDir'. Run PowerShell as Administrator and try again. The previous install was left untouched."
 } catch {
-    Fail "Could not prepare '$pluginDir': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator."
+    Remove-StagedCopy
+    Fail "Could not prepare '$stageDir': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator. The previous install was left untouched."
 }
 
 Write-Step 'Copying the plugin'
@@ -167,22 +243,68 @@ foreach ($item in $items) {
         continue
     }
     try {
-        Copy-Item -LiteralPath $source -Destination $pluginDir -Recurse -Force
+        Copy-Item -LiteralPath $source -Destination $stageDir -Recurse -Force
         Write-Host "  copied $item"
     } catch [System.UnauthorizedAccessException] {
-        Fail "Access denied while copying '$item' to '$pluginDir'. Run PowerShell as Administrator and try again."
+        Remove-StagedCopy
+        Fail "Access denied while copying '$item' to '$stageDir'. Run PowerShell as Administrator and try again. The previous install was left untouched."
     } catch {
-        Fail "Could not copy '$item': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator."
+        Remove-StagedCopy
+        Fail "Could not copy '$item': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator. The previous install was left untouched."
     }
 }
 
-Write-Step 'Checking the installed files'
-$installedEntry = Join-Path $pluginDir '.millennium\Dist\index.js'
-if (-not (Test-Path -LiteralPath $installedEntry -PathType Leaf)) {
-    Fail "The copy finished but '$installedEntry' is missing, so the plugin would not load. Check that .millennium\Dist was copied."
+Write-Step 'Checking the staged files'
+$stagedManifest = Join-Path $stageDir 'plugin.json'
+$stagedEntry = Join-Path $stageDir '.millennium\Dist\index.js'
+if (-not (Test-Path -LiteralPath $stagedManifest -PathType Leaf)) {
+    Remove-StagedCopy
+    Fail "plugin.json is missing from '$stageDir', so the plugin would not load. The previous install was left untouched."
 }
-if (-not (Test-Path -LiteralPath (Join-Path $pluginDir 'plugin.json') -PathType Leaf)) {
-    Fail "The copy finished but plugin.json is missing from '$pluginDir'."
+if (-not (Test-Path -LiteralPath $stagedEntry -PathType Leaf)) {
+    Remove-StagedCopy
+    Fail "'$stagedEntry' is missing from the staged copy, so the plugin would not load. Check that .millennium\Dist was built and copied. The previous install was left untouched."
+}
+
+Write-Step 'Swapping in the new install'
+$script:previousInstallMoved = $false
+$script:newInstallPromoted = $false
+
+try {
+    if (Test-Path -LiteralPath $pluginDir) {
+        if (Test-Path -LiteralPath $backupDir) {
+            Remove-Item -LiteralPath $backupDir -Recurse -Force
+        }
+        Move-Item -LiteralPath $pluginDir -Destination $backupDir
+        $script:previousInstallMoved = $true
+        Write-Host "  kept the previous install as '$backupDir'"
+    }
+    Move-Item -LiteralPath $stageDir -Destination $pluginDir
+    $script:newInstallPromoted = $true
+} catch [System.UnauthorizedAccessException] {
+    Restore-PreviousInstall "Access denied while replacing '$pluginDir'. Run PowerShell as Administrator and try again."
+} catch {
+    Restore-PreviousInstall "Could not replace '$pluginDir': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator."
+}
+
+Write-Step 'Checking the installed files'
+$installedManifest = Join-Path $pluginDir 'plugin.json'
+$installedEntry = Join-Path $pluginDir '.millennium\Dist\index.js'
+if (-not (Test-Path -LiteralPath $installedManifest -PathType Leaf)) {
+    Restore-PreviousInstall "The swap finished but plugin.json is missing from '$pluginDir'."
+}
+if (-not (Test-Path -LiteralPath $installedEntry -PathType Leaf)) {
+    Restore-PreviousInstall "The swap finished but '$installedEntry' is missing, so the plugin would not load."
+}
+
+# The rollback copy is only deleted once the new install has been verified.
+if (Test-Path -LiteralPath $backupDir) {
+    try {
+        Remove-Item -LiteralPath $backupDir -Recurse -Force
+        Write-Host '  removed the rollback copy'
+    } catch {
+        Write-Host "WARNING: the plugin is installed, but the rollback copy at '$backupDir' could not be removed. Delete it by hand after checking that the plugin works." -ForegroundColor Yellow
+    }
 }
 
 Write-Host ''
