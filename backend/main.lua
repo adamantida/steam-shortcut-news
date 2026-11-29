@@ -222,7 +222,7 @@ local function request_path(value)
     if path == "" or #path > 1024 then
         return nil
     end
-    if string.find(path, "%.%.", 1, true) or string.find(path, "%c") then
+    if string.find(path, "..", 1, true) or string.find(path, "%c") then
         return nil
     end
     if not string.match(path, "^[A-Za-z]:[\\/]") and not string.match(path, "^\\\\") then
@@ -313,6 +313,7 @@ end
 ---@param key string
 ---@return string|nil
 local function ini_get(contents, section, key)
+    contents = string.gsub(contents, "^\239\187\191", "")
     local target = "[" .. section .. "]"
     local in_section = false
     for line in string.gmatch(contents .. "\n", "([^\n]*)\n") do
@@ -339,6 +340,7 @@ end
 ---@param value string
 ---@return string
 local function ini_set(contents, section, key, value)
+    contents = string.gsub(contents, "^\239\187\191", "")
     local lines = {}
     for line in string.gmatch(contents .. "\n", "([^\n]*)\n") do
         lines[#lines + 1] = line
@@ -440,7 +442,13 @@ function emulator_probe(payload)
 
     local dll_path = path_join(exe_dir, "steam_api64.dll")
     local dll_exists = path_exists(dll_path)
-    local emulator = ""
+    if not dll_exists then
+        local dll32_path = path_join(exe_dir, "steam_api.dll")
+        if path_exists(dll32_path) then
+            dll_path = dll32_path
+            dll_exists = true
+        end
+    end
 
     local settings_dir = path_join(exe_dir, "steam_settings")
     local settings_exists = path_exists(settings_dir)
@@ -468,17 +476,34 @@ function emulator_probe(payload)
     local shortcut_stores = emulators.paths(shortcut_appid)
     local real_stores = emulators.paths(steam_appid)
     local shortcut_any = false
+    local real_any = false
+    local emulator = ""
+    -- The store that already holds data names the emulator the user runs.
     for _, item in ipairs(shortcut_stores) do
         if item.exists then
             shortcut_any = true
+            if emulator == "" then
+                emulator = item.key
+            end
         end
     end
-    local real_any = false
     for _, item in ipairs(real_stores) do
         if item.exists then
             real_any = true
+            if emulator == "" then
+                emulator = item.key
+            end
         end
     end
+
+    -- Evidence that this folder belongs to an emulator setup: a store with data,
+    -- a steam_settings folder or a steam_appid.txt. Without it the offer stays
+    -- hidden: a legit Steam game can also report no progress (private profile).
+    local evidence = shortcut_any
+        or real_any
+        or settings_exists
+        or schema_exists
+        or appid_state ~= "missing"
 
     local overlay_path = path_join(settings_dir, "configs.overlay.ini")
     local overlay_enabled = false
@@ -507,6 +532,7 @@ function emulator_probe(payload)
         realStores = real_stores,
         overlayPath = overlay_path,
         overlayEnabled = overlay_enabled,
+        evidence = evidence,
         suggested = dll_exists and not schema_exists and (shortcut_any or real_any),
     })
 end
@@ -539,7 +565,8 @@ function emulator_write_schema(payload)
     if not exe_dir then
         return json.encode({ ok = false, reason = "exe-dir-missing" })
     end
-    if not path_exists(path_join(exe_dir, "steam_api64.dll")) then
+    if not path_exists(path_join(exe_dir, "steam_api64.dll"))
+        and not path_exists(path_join(exe_dir, "steam_api.dll")) then
         return json.encode({ ok = false, reason = "no-emulator" })
     end
 
@@ -614,6 +641,14 @@ function emulator_overlay(payload)
         return json.encode({ ok = false, reason = "exe-dir-missing" })
     end
 
+    if type(request.enabled) ~= "boolean" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    if not path_exists(path_join(exe_dir, "steam_api64.dll"))
+        and not path_exists(path_join(exe_dir, "steam_api.dll")) then
+        return json.encode({ ok = false, reason = "no-emulator" })
+    end
+
     local settings_dir = path_join(exe_dir, "steam_settings")
     if not path_exists(settings_dir) then
         local created = false
@@ -626,7 +661,7 @@ function emulator_overlay(payload)
         end
     end
 
-    local enabled = request.enabled ~= false
+    local enabled = request.enabled
     local overlay_path = path_join(settings_dir, "configs.overlay.ini")
     local existed = path_exists(overlay_path)
     local original = ""
@@ -683,7 +718,7 @@ local function most_recent_steamid(steam_path)
         return nil
     end
 
-    local contents = read_file(fs.join(steam_path, "config", "loginusers.vdf"))
+    local contents = read_text(fs.join(steam_path, "config", "loginusers.vdf"))
     if not contents then
         return nil
     end
@@ -773,8 +808,8 @@ end
 
 ---Account and path information the frontend needs.
 ---Returns empty strings instead of failing when Steam is not detected yet.
----@return string JSON
-function get_context()
+---@return table
+local function build_context()
     local steam_path = nil
     local called, path = pcall(millennium.steam_path)
     if not called then
@@ -800,11 +835,25 @@ function get_context()
         steamid = add_decimal(STEAM_ID_BASE, accountid)
     end
 
-    return json.encode({
+    return {
         steamid64 = steamid or "",
         steam_path = steam_path,
         userdata_path = userdata or "",
-    })
+    }
+end
+
+---@return string JSON
+function get_context()
+    local called, context = pcall(build_context)
+    if not called or type(context) ~= "table" then
+        logger:error("[shortcut-news] get_context failed: " .. redact(called and context or "no table"))
+        return json.encode({
+            steamid64 = "",
+            steam_path = "",
+            userdata_path = "",
+        })
+    end
+    return json.encode(context)
 end
 
 local function on_frontend_loaded()
@@ -813,7 +862,10 @@ end
 
 local function on_load()
     logger:info("Shortcut News: backend loaded")
-    millennium.ready()
+    local called, problem = pcall(millennium.ready)
+    if not called then
+        logger:error("[shortcut-news] millennium.ready failed: " .. redact(problem))
+    end
 end
 
 local function on_unload()

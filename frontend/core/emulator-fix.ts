@@ -31,6 +31,8 @@ export type EmulatorProbe = {
     realStores?: EmulatorStorePath[];
     overlayPath?: string;
     overlayEnabled?: boolean;
+    /** True when the folder or a local store proves an emulator setup owns this game. */
+    evidence?: boolean;
     suggested?: boolean;
     /** Extra diagnostics from the backend when the probe refused the request. */
     detail?: string;
@@ -93,6 +95,7 @@ function normalizeProbe(value: unknown): EmulatorProbe | null {
         realStores: normalizeStores(raw.realStores),
         overlayPath: asString(raw.overlayPath),
         overlayEnabled: asBool(raw.overlayEnabled),
+        evidence: raw.evidence === true,
         suggested: asBool(raw.suggested),
         detail: asString(raw.detail),
     };

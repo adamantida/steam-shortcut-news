@@ -1,4 +1,8 @@
-# Contracts: 0.2.0 / 0.3.0
+# Contracts: 0.2.0 / 0.3.0 (historical)
+
+> Historical design contract for the 0.2.0/0.3.0 waves, kept for reference. The
+> code is the current source of truth; the two facts below were corrected after
+> the fact and the ownership rules are no longer in use.
 
 Frozen interfaces for the implementation wave. Change them only through the lead; every agent codes against this file and checks call sites with CodeGraph before editing shared symbols.
 
@@ -38,6 +42,7 @@ type Config = {
     autoResolve: boolean;
     showHiddenAchievements: boolean;
     readEmulatorStores: boolean; // new, default true
+    showUnlockToasts: boolean;   // added in 0.4.0, default true
 };
 ```
 
@@ -124,7 +129,7 @@ Negative cache: 401/403 60 s, 429 60 s, 5xx/network 30 s. HTTP timeout 15 s, cac
 New method (0.3.0):
 
 ```ts
-read_emulator_achievements({ appid: number }): string // JSON EmulatorProgress or {"source":null,...}
+read_emulator_achievements({ appid: number }): string // JSON EmulatorProgress or {"source":"","entries":0,"earned":{},"sources":{}}
 ```
 
 ## CodeGraph workflow

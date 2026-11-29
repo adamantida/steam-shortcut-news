@@ -205,6 +205,8 @@ local function request_options()
     return {
         timeout = HTTP_TIMEOUT,
         user_agent = USER_AGENT,
+        -- The host whitelist only covers the first hop; never follow a redirect off it.
+        follow_redirects = false,
         headers = {
             ["Accept"] = "application/json",
             ["User-Agent"] = USER_AGENT,

@@ -35,7 +35,7 @@ import * as steam from "../frontend/core/steam.ts";
 import * as errors from "../frontend/core/errors.ts";
 ```
 
-Covered modules are the pure ones: `core/steam.ts`, `core/errors.ts`, `core/store.ts`, `core/achievements-model.ts` and `core/dom.ts`. Everything else needs Steam globals or React and is not imported directly.
+Covered modules are the pure ones: `core/steam.ts`, `core/errors.ts`, `core/store.ts`, `core/achievements-model.ts`, `core/unlocks.ts`, `core/emulator-schema.ts` and `core/dom.ts`. Everything else needs Steam globals or React and is not imported directly.
 
 Rules that keep the suite loadable:
 

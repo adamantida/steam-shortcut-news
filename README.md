@@ -38,7 +38,7 @@ A local emulator store can supply that same progress for a game that is not in y
     cd steam-shortcut-news
     install.cmd
 
-The installer runs `pnpm install`, `pnpm run build`, copies the plugin into `millennium/plugins/steam-shortcut-news` and asks for a Steam restart. Manual steps and options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+The installer runs `pnpm install`, `pnpm run build`, copies the plugin into `millennium/plugins/steam-shortcut-news` and asks for a Steam restart. To install by hand, copy `plugin.json`, `backend\` and `.millennium\` into `millennium/plugins/steam-shortcut-news` and restart Steam. Options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Configuration
 
@@ -64,7 +64,7 @@ The API key is kept in the Steam client's localStorage, the same place steam-eas
 - Achievements need the Web API key. Steam progress additionally needs the game in the Steam library; local emulator progress does not.
 - Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files, so they get no personal progress even if the game is in the Steam library.
 - The shortcut's AppID has to match the store copy the emulator wrote for; the plugin does not guess from file names.
-- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll`. The only file it can create is `steam_settings\achievements.json`, and only after an explicit confirmation in the panel.
+- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll`. The only files it can create, each after an explicit confirmation in the panel, are `steam_settings\achievements.json` (the achievement list) and `steam_settings\configs.overlay.ini` (only when you turn on the emulator overlay; an existing file is backed up first).
 - Store screenshots and trailers are not shown yet.
 - If Steam changes the app page layout, the block falls back to a floating card in the corner.
 - Live unlock toasts need the shortcut page to be open and the local emulator file to change; they show in the Steam client window, not in the in-game overlay. Steam progress is never polled in real time.

@@ -67,13 +67,19 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
                 if (cancelled || stamp.mtime <= 0 || stamp.key === stampRef.current) {
                     return;
                 }
-                stampRef.current = stamp.key;
-
                 const result = await fetchEmulatorProgress(steamAppId, shortcutAppId);
                 if (cancelled || result.error || !result.data || result.data.entries <= 0) {
                     return;
                 }
 
+                const current = viewRef.current;
+                if (!current || current.achievements.length === 0) {
+                    // Leave the stamp and the baseline alone: the next tick retries
+                    // instead of swallowing an unlock that landed while the list loaded.
+                    return;
+                }
+
+                stampRef.current = stamp.key;
                 const progress = result.data;
                 const earned = earnedNames(progress);
                 const previous = baselineRef.current;
@@ -81,11 +87,6 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
 
                 // The first snapshot of a page is history, not news.
                 if (previous === null) {
-                    return;
-                }
-
-                const current = viewRef.current;
-                if (!current || current.achievements.length === 0) {
                     return;
                 }
 

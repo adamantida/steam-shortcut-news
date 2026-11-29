@@ -35,14 +35,20 @@ export function emitUnlock(event: UnlockEvent): void {
     if (announced.has(key)) {
         return;
     }
-    announced.add(key);
 
+    // Remember the unlock only once a listener received it, so a host that mounts
+    // a moment later can still announce it in this session.
+    let delivered = false;
     for (const listener of Array.from(listeners)) {
+        delivered = true;
         try {
             listener(event);
         } catch {
             // a broken listener must not break the others
         }
+    }
+    if (delivered) {
+        announced.add(key);
     }
 }
 

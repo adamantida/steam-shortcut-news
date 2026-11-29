@@ -12,8 +12,10 @@ Steam UI (CEF)
                     MILLENNIUM_API.callable | IPC
                                             v
 Lua backend (millennium.luavm64.exe)
-  main.lua             api_get, get_context, cache_clear,
-                       read_emulator_achievements, log_frontend
+  main.lua             api_get, get_context, cache_clear, log_frontend,
+                       read_emulator_achievements, emulator_stamp,
+                       emulator_probe, emulator_write_schema,
+                       emulator_overlay
   steam.lua            endpoint whitelist, TTL cache, negative cache, http.get
   emulator_formats.lua pure INI / GSE parsers, no filesystem access
   emulators.lua        fixed store paths, newest-file choice, 10 s cache
@@ -61,7 +63,7 @@ Lua backend (millennium.luavm64.exe)
 
 | Path | Responsibility |
 |---|---|
-| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `emulator_probe`, `emulator_write_schema`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
+| `backend/main.lua` | Plugin lifecycle, the methods the frontend calls (`read_emulator_achievements`, `emulator_stamp`, `emulator_probe`, `emulator_write_schema`, `emulator_overlay`, `api_get`, `get_context`), SteamID lookup through `loginusers.vdf`. |
 | `backend/steam.lua` | Whitelist, cache, negative cache and HTTP. The only place that builds requests. |
 | `backend/emulator_formats.lua` | Pure parsers for the emulator formats: INI with BOM/CRLF/comments/quotes, GSE JSON rows, the RUNE time-only rule. No filesystem, network or Steam globals, so the file is unit tested directly. |
 | `backend/emulators.lua` | Read-only access to the five fixed Windows store locations, AppID validation, newest-file choice, a 10 second per-AppID cache, and `stamp` (file times only, no parsing). Never writes. |

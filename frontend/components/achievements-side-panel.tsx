@@ -396,13 +396,6 @@ export function AchievementsSidePanel(): JSX.Element | null {
         }
     }, [progressSource]);
 
-    // Progress that already works needs no offer.
-    useEffect(() => {
-        if (progressSource !== null) {
-            setFixProbe(null);
-        }
-    }, [progressSource]);
-
     // The settings panel can clear the decisions; re-probe immediately when that happens.
     useEffect(() => {
         const handler = (): void => {
@@ -456,9 +449,16 @@ export function AchievementsSidePanel(): JSX.Element | null {
             if (!result.schemaExists) {
                 // A deleted schema must bring the offer back even after a stored "done".
                 setFixStage((stage) => (stage === "done" ? "idle" : stage));
-                if (Boolean(result.exePath) && (progressSource === null || gseLike)) {
-                    setFixProbe(result);
-                }
+                // Only offer the write when the folder or a store proves an emulator
+                // setup: a legit Steam game with a private profile also shows no progress.
+                const knownEmulator = gseLike || result.evidence === true;
+                const worthOffering = Boolean(result.exePath)
+                    && knownEmulator
+                    && (progressSource === null || gseLike);
+                setFixProbe(worthOffering ? result : null);
+            } else {
+                // The schema exists now (written by hand or by an earlier fix): drop the offer.
+                setFixProbe(null);
             }
             // With working local progress, offer the emulator's in-game overlay.
             if (progressSource === "emulator" && !result.overlayEnabled && Boolean(result.exePath)) {
