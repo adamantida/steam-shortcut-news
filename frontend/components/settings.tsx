@@ -186,8 +186,8 @@ export function SettingsContent(): JSX.Element {
             </SettingRow>
 
             <SettingRow
-                label="Read local emulator stores"
-                description="Show read-only achievement progress found in GSE, Goldberg, RUNE, CODEX or OnlineFix files. This never writes to those files."
+                label="Read local emulator progress"
+                description="Read-only progress from Steam API emulators (GSE, Goldberg, RUNE, CODEX, OnlineFix). Works only for games run through such an emulator, and needs a Steam match plus an API key because names and icons come from Steam. Nothing is ever written to those files."
             >
                 <Toggle
                     value={config.readEmulatorStores}

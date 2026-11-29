@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { formatDate, formatPercent } from "../core/format";
 import { API_KEY_URL, openExternal } from "../core/navigation";
 import type { AchievementView } from "../core/resolve";
-import type { Achievement } from "../core/steam";
+import type { Achievement, EmulatorProgress } from "../core/steam";
 import { emulatorBadgeText, failureText, ownedText, progressSummary, sourceLabel, STRINGS } from "../core/strings";
 import {
     ACCENT,
@@ -82,6 +82,28 @@ const metaStyle: CSSProperties = {
     fontSize: 11,
 };
 
+/**
+ * The backend's `sources` list includes the store that won (newest mtime).
+ * Show the other stores once each: never repeat the primary, never repeat a label.
+ */
+function otherEmulatorStores(localStore: EmulatorProgress | null): string[] {
+    if (!localStore || !localStore.sources || localStore.sources.length === 0) {
+        return [];
+    }
+    const primary = (localStore.source || "").toLowerCase();
+    const seen = new Set<string>();
+    const labels: string[] = [];
+    for (const storeSource of localStore.sources) {
+        const key = (storeSource || "").toLowerCase();
+        if (!key || key === primary || seen.has(key)) {
+            continue;
+        }
+        seen.add(key);
+        labels.push(sourceLabel(storeSource));
+    }
+    return labels;
+}
+
 function AchievementCard(props: { achievement: Achievement; showHidden: boolean }): JSX.Element {
     const { achievement, showHidden } = props;
     // Hidden entries only stay concealed while locked; an unlocked one reveals its real text.
@@ -156,6 +178,7 @@ export function AchievementsView(props: {
     const source = view.progressSource;
     const ownedNote = ownedText(view.owned);
     const localStore = view.localStore;
+    const otherStores = otherEmulatorStores(localStore);
     const summary =
         total > 0
             ? progressSummary(source, unlocked, total)
@@ -191,14 +214,7 @@ export function AchievementsView(props: {
             {source === "emulator" && localStore ? (
                 <div style={noteStyle}>
                     {"Progress comes from " + sourceLabel(localStore.source) + " and is read-only. It is not Steam progress."}
-                    {localStore.sources && localStore.sources.length > 1
-                        ? " Other stores: " +
-                          localStore.sources
-                              .filter((storeSource) => storeSource !== localStore.source)
-                              .map(sourceLabel)
-                              .join(", ") +
-                          "."
-                        : ""}
+                    {otherStores.length > 0 ? " Other stores with data: " + otherStores.join(", ") + "." : ""}
                 </div>
             ) : null}
 
