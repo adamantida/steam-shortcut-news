@@ -2,7 +2,7 @@ import { DialogButton, Focusable, Spinner } from "@steambrew/client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { debugLog, info } from "../core/debug";
 import { formatDate } from "../core/format";
-import { EMULATOR_FIXES_EVENT } from "../core/emulator-schema";
+import { EMULATOR_FIXES_EVENT, getEmulatorFixDecision } from "../core/emulator-schema";
 import {
     enableEmulatorOverlay,
     probeEmulatorFix,
@@ -244,6 +244,8 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [overlayStage, setOverlayStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
     const [overlayMessage, setOverlayMessage] = useState("");
     const [fixDismissed, setFixDismissed] = useState(false);
+    const fixStageRef = useRef(fixStage);
+    fixStageRef.current = fixStage;
     const [probeTick, setProbeTick] = useState(0);
     const fixProbedRef = useRef<string>("");
 
@@ -324,10 +326,12 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const strings = useMemo(() => achievementPanelStrings(language), [language]);
 
     const declineFix = (): void => {
-        // Session-only: the offer must return on the next page or restart.
         setFixDismissed(true);
         setFixProbe(null);
         setFixStage("idle");
+        if (appid !== null) {
+            rememberEmulatorFix(appid, "declined");
+        }
     };
 
     const enableOverlay = async (): Promise<void> => {
@@ -424,6 +428,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (achievementCount === 0) {
             return undefined;
         }
+        if (getEmulatorFixDecision(appid) === "declined") {
+            return undefined;
+        }
         const key = appid + ":" + steamAppId + ":" + probeTick;
         if (fixProbedRef.current === key) {
             return undefined;
@@ -454,10 +461,12 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 const knownEmulator = gseLike || result.evidence === true;
                 const worthOffering = Boolean(result.exePath)
                     && knownEmulator
+                    && progressSource !== "steam"
                     && (progressSource === null || gseLike);
                 setFixProbe(worthOffering ? result : null);
-            } else {
+            } else if (fixStageRef.current !== "done" && fixStageRef.current !== "working") {
                 // The schema exists now (written by hand or by an earlier fix): drop the offer.
+                // The "done" message of an accepted write must stay visible.
                 setFixProbe(null);
             }
             // With working local progress, offer the emulator's in-game overlay.
@@ -618,14 +627,6 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                     ? strings.allUnlocked(total)
                                     : strings.unlocked(unlocked.length, total, percent)}
                             </span>
-                            {unlocked.length < total ? (
-                                <span
-                                    className={achievementStyles.UnlockedLabelPercent}
-                                    style={!achievementStyles.UnlockedLabelPercent ? { color: "#888" } : undefined}
-                                >
-                                    {" (" + percent + "%)"}
-                                </span>
-                            ) : null}
                         </div>
                         <div
                             className={achievementStyles.ProgressRow}

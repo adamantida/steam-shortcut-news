@@ -117,7 +117,7 @@ function AchievementCard(props: { achievement: Achievement; showHidden: boolean 
         <div style={achievementCardStyle}>
             {icon ? <img src={icon} alt="" style={iconStyle} /> : <div style={iconStyle} />}
             <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={nameStyle}>{achievement.displayName}</div>
+                <div style={nameStyle}>{concealed ? STRINGS.hiddenAchievement : achievement.displayName}</div>
                 <div style={concealed ? concealedStyle : descriptionStyle}>
                     {concealed ? STRINGS.hiddenAchievement : achievement.description}
                 </div>

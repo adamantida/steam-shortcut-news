@@ -219,13 +219,15 @@ async function request<T>(url: string): Promise<ApiResult<T>> {
     }
 }
 
-/** Clear the in-flight map and Steam's proxy cache. Resolves even if the backend is unavailable. */
-export async function clearApiCaches(): Promise<void> {
+/** Clear the in-flight map and Steam's proxy cache. Never throws; false means the backend could not answer. */
+export async function clearApiCaches(): Promise<boolean> {
     inFlight.clear();
     try {
         await cache_clear();
+        return true;
     } catch {
         // the cache callable is optional on older builds
+        return false;
     }
 }
 

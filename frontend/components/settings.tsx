@@ -154,10 +154,14 @@ export function SettingsContent(): JSX.Element {
         });
     };
 
-    const clearCache = (): void => {
-        clearApiCaches();
+    const clearCache = async (): Promise<void> => {
+        const cleared = await clearApiCaches();
         invalidateOwnedGames();
-        setStatus("Cache cleared. The owned-games cache was reset too.");
+        setStatus(
+            cleared
+                ? "Cache cleared. The owned-games cache was reset too."
+                : "Local caches were reset, but the plugin backend did not answer.",
+        );
     };
 
     const resetMatches = (): void => {
@@ -261,7 +265,7 @@ export function SettingsContent(): JSX.Element {
 
             <div style={actionsStyle}>
                 <DialogButton onClick={() => openNewsPage()}>Open news page</DialogButton>
-                <DialogButton onClick={clearCache}>Clear cache</DialogButton>
+                <DialogButton onClick={() => void clearCache()}>Clear cache</DialogButton>
                 {confirm === "mapping" ? (
                     <>
                         <DialogButton onClick={resetMatches}>Confirm reset matches</DialogButton>
