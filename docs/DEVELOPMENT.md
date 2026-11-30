@@ -381,7 +381,9 @@ The UI is verified by eye; there is no DOM harness for Steam's own components.
 The screenshots in `build/` are ignored artifacts, not committed tests.
 
 1. Build and install with `install.ps1 -Force`; Steam has to restart to pick up
-   the new bundle.
+   the new bundle. `scripts/open-plugin-settings.ps1` restarts Steam and opens
+   Millennium → Plugins → Shortcut News → Configure for you (`-NoRestart` only
+   navigates, `-Screenshot <path>` captures the client once the panel is open).
 2. Millennium → Plugins → Shortcut News: Millennium renders the panel into a
    narrow right-hand column. Every control must be fully visible — the API key
    field, the language dropdown and the buttons ("Save and test", "Use client
