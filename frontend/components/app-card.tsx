@@ -1,5 +1,5 @@
 import { DialogButton, Focusable, Spinner } from "@steambrew/client";
-import type { KeyboardEvent } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { clearApiCaches, fetchNews } from "../core/api";
 import type { ApiFailure } from "../core/errors";
@@ -10,13 +10,17 @@ import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../c
 import { currentAppId, subscribeToRoute } from "../core/router";
 import type { Mapping, NewsItem } from "../core/steam";
 import {
-    CARD_BACKGROUND_STRONG,
-    CARD_BORDER,
+    ACCENT,
+    DANGER,
+    FONT_FAMILY,
     HEADING,
     MUTED,
+    RADIUS_CARD,
+    RADIUS_ICON,
+    SHADOW_SOFT,
+    SPACE,
     TEXT,
-    cardStyle,
-    errorStyle,
+    TYPE,
 } from "../core/theme";
 import { useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
@@ -28,6 +32,64 @@ type CardStatus = "idle" | "resolving" | "loading" | "ready" | "no-news" | "no-m
 const FLOATING_COLLAPSED_KEY = "steam-shortcut-news.card-collapsed";
 const NEWS_COUNT = 8;
 
+/** A single inset notice inside the card: neutral by default, tinted red for failures. */
+const insetCardStyle: CSSProperties = {
+    display: "flex",
+    flexDirection: "column",
+    gap: SPACE.xs,
+    padding: SPACE.md,
+    borderRadius: RADIUS_ICON,
+};
+
+const insetRowStyle: CSSProperties = {
+    display: "flex",
+    alignItems: "center",
+    gap: SPACE.sm,
+    flexWrap: "wrap",
+    padding: SPACE.md,
+    borderRadius: RADIUS_ICON,
+};
+
+/** A small warning glyph drawn inline so no Steam icon lookup can fail at runtime. */
+function StatusGlyph(props: { color: string }): JSX.Element {
+    return (
+        <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+            style={{ flexShrink: 0, color: props.color }}
+        >
+            <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
+            <path d="M12 7.4v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            <circle cx="12" cy="16.6" r="1.1" fill="currentColor" />
+        </svg>
+    );
+}
+
+/** Three shimmer rows while the first news request is in flight. */
+function NewsSkeleton(): JSX.Element {
+    return (
+        <div style={{ display: "flex", flexDirection: "column", gap: SPACE.sm }}>
+            {[0, 1, 2].map((row) => (
+                <div key={row} style={{ display: "flex", gap: SPACE.md, alignItems: "center", padding: "10px 10px" }}>
+                    <div
+                        className="scn-skeleton"
+                        style={{ width: 96, height: 54, flexShrink: 0, borderRadius: RADIUS_ICON }}
+                    />
+                    <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+                        <div className="scn-skeleton" style={{ height: 10, width: "72%" }} />
+                        <div className="scn-skeleton" style={{ height: 8, width: "42%" }} />
+                        <div className="scn-skeleton" style={{ height: 8, width: "88%" }} />
+                    </div>
+                </div>
+            ))}
+        </div>
+    );
+}
+
 function readCollapsed(): boolean {
     try {
         return localStorage.getItem(FLOATING_COLLAPSED_KEY) === "1";
@@ -36,8 +98,8 @@ function readCollapsed(): boolean {
     }
 }
 
-function statusLine(color: string): { color: string; fontSize: string; lineHeight: number } {
-    return { color, fontSize: "12px", lineHeight: 1.45 };
+function statusLine(color: string): { color: string; fontSize: number; lineHeight: number } {
+    return { color, fontSize: TYPE.body, lineHeight: 1.45 };
 }
 
 function isActivationKey(event: KeyboardEvent): boolean {
@@ -212,35 +274,56 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     let body: JSX.Element;
     if (currentStatus === "resolving") {
         body = (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm }}>
                 <Spinner style={{ width: 16, height: 16 }} />
                 <span style={statusLine(MUTED)}>{ui.findingGame}</span>
             </div>
         );
     } else if (currentStatus === "no-match") {
         body = (
-            <div>
-                <div style={{ color: HEADING, fontSize: "14px", fontWeight: 600 }}>{ui.notLinkedTitle}</div>
-                <div style={{ ...statusLine(MUTED), marginTop: 4 }}>
+            <div className="scn-card" style={insetCardStyle}>
+                <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm }}>
+                    <StatusGlyph color={MUTED} />
+                    <div style={{ color: HEADING, fontSize: TYPE.title, fontWeight: 600 }}>{ui.notLinkedTitle}</div>
+                </div>
+                <div style={{ ...statusLine(MUTED), marginTop: SPACE.xs }}>
                     {config.autoResolve ? ui.noMatchAuto : ui.noMatchManual}
                 </div>
-                <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-                    <DialogButton onClick={() => openNewsPage(appid)}>{ui.setAppId}</DialogButton>
-                    <DialogButton onClick={refresh}>{ui.retry}</DialogButton>
+                <div style={{ display: "flex", gap: SPACE.sm, marginTop: SPACE.sm, flexWrap: "wrap" }}>
+                    <DialogButton className="scn-button" onClick={() => openNewsPage(appid)}>
+                        {ui.setAppId}
+                    </DialogButton>
+                    <DialogButton className="scn-button" onClick={refresh}>
+                        {ui.retry}
+                    </DialogButton>
                 </div>
             </div>
         );
     } else if (currentStatus === "error") {
         body = (
-            <div style={{ ...errorStyle, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <span style={{ flex: 1, minWidth: "160px", ...statusLine(TEXT) }}>
+            <div
+                className="scn-card"
+                style={{ ...insetRowStyle, border: "1px solid " + DANGER + "59", background: DANGER + "14" }}
+            >
+                <StatusGlyph color={DANGER} />
+                <span style={{ flex: 1, minWidth: 160, ...statusLine(TEXT) }}>
                     {ui.failureText(currentNewsError)}
                 </span>
-                <DialogButton onClick={refresh}>{ui.retry}</DialogButton>
+                <DialogButton className="scn-button" onClick={refresh}>
+                    {ui.retry}
+                </DialogButton>
             </div>
         );
     } else if (currentStatus === "no-news") {
-        body = <div style={statusLine(MUTED)}>{ui.noNews}</div>;
+        body = (
+            <div className="scn-card" style={insetRowStyle}>
+                <StatusGlyph color={MUTED} />
+                <span style={{ flex: 1, minWidth: 160, ...statusLine(MUTED) }}>{ui.noNews}</span>
+                <DialogButton className="scn-button" onClick={refresh}>
+                    {ui.retry}
+                </DialogButton>
+            </div>
+        );
     } else if (currentStatus === "ready") {
         const shown = expanded ? currentItems : currentItems.slice(0, 3);
         body = (
@@ -250,9 +333,9 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                         <NewsRow key={item.gid || item.url} item={item} big={inline} />
                     ))}
                 </div>
-                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 10, flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: SPACE.sm, justifyContent: "flex-end", marginTop: SPACE.sm, flexWrap: "wrap" }}>
                     {currentItems.length > 3 ? (
-                        <DialogButton onClick={() => setExpanded((value) => !value)}>
+                        <DialogButton className="scn-button" onClick={() => setExpanded((value) => !value)}>
                             {expanded ? ui.less : ui.more}
                         </DialogButton>
                     ) : null}
@@ -260,23 +343,44 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
             </div>
         );
     } else {
-        body = (
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Spinner style={{ width: 16, height: 16 }} />
-                <span style={statusLine(MUTED)}>{ui.loadingNews}</span>
-            </div>
-        );
+        body = <NewsSkeleton />;
     }
 
     const showContent = inline || !collapsed;
     const showAchievements = currentMapping !== null && currentStatus !== "resolving" && currentStatus !== "no-match";
+    const feedSource = currentStatus === "ready" && currentItems.length > 0 ? currentItems[0].feedlabel : "";
+    const canOpenPage = currentStatus === "ready" || currentStatus === "no-news" || currentStatus === "error";
+    const title = currentStatus === "no-match" ? ui.cardNoMatchTitle(displayName) : ui.cardNewsTitle(displayName);
 
     const content = (
         <>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <div style={{ flex: 1, minWidth: 0, color: HEADING, fontSize: "18px", fontWeight: 600 }}>
-                    {currentStatus === "no-match" ? ui.cardNoMatchTitle(displayName) : ui.cardNewsTitle(displayName)}
+            <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                <div style={{ flex: 1, minWidth: 120, color: HEADING, fontSize: TYPE.section, fontWeight: 600, lineHeight: 1.25 }}>
+                    {title}
                 </div>
+                {feedSource ? (
+                    <span className="scn-chip scn-chip--accent" style={{ maxWidth: 180 }}>
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {feedSource}
+                        </span>
+                    </span>
+                ) : null}
+                {canOpenPage ? (
+                    <Focusable
+                        role="link"
+                        onActivate={() => openNewsPage(appid)}
+                        onClick={() => openNewsPage(appid)}
+                        onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+                            if (isActivationKey(event)) {
+                                event.preventDefault();
+                                openNewsPage(appid);
+                            }
+                        }}
+                        style={{ color: ACCENT, fontSize: TYPE.body, cursor: "pointer", whiteSpace: "nowrap" }}
+                    >
+                        {ui.openPage}
+                    </Focusable>
+                ) : null}
                 {!inline ? (
                     <Focusable
                         role="button"
@@ -290,26 +394,22 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                                 toggleCollapsed();
                             }
                         }}
-                        style={{ cursor: "pointer", color: MUTED, padding: "0 4px" }}
+                        style={{ cursor: "pointer", color: MUTED, padding: "0 4px", fontSize: TYPE.bodyLarge }}
                     >
                         {collapsed ? "+" : "x"}
                     </Focusable>
                 ) : null}
             </div>
 
+            <div className="scn-divider" style={{ margin: SPACE.sm + "px 0" }} />
+
             {showContent ? (
                 <>
                     {refreshNotice ? (
-                        <div style={{ ...statusLine(MUTED), marginTop: 6 }}>{refreshNotice}</div>
+                        <div style={{ ...statusLine(MUTED), marginBottom: SPACE.xs }}>{refreshNotice}</div>
                     ) : null}
 
-                    <div style={{ marginTop: 8 }}>{body}</div>
-
-                    {currentStatus === "ready" || currentStatus === "no-news" || currentStatus === "error" ? (
-                        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 6 }}>
-                            <DialogButton onClick={() => openNewsPage(appid)}>{ui.allNews}</DialogButton>
-                        </div>
-                    ) : null}
+                    {body}
 
                     {showAchievements && (!inline || !hideAchievements) ? (
                         <AchievementsStrip
@@ -325,11 +425,26 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     );
 
     if (inline) {
-        return <div style={cardStyle}>{content}</div>;
+        return (
+            <div
+                className="scn-card scn-card--glass"
+                style={{
+                    padding: SPACE.lg,
+                    borderRadius: RADIUS_CARD,
+                    boxShadow: SHADOW_SOFT,
+                    color: TEXT,
+                    fontSize: TYPE.bodyLarge,
+                    fontFamily: FONT_FAMILY,
+                }}
+            >
+                {content}
+            </div>
+        );
     }
 
     return (
         <div
+            className="scn-card scn-card--strong scn-scroll"
             style={{
                 position: "fixed",
                 right: "24px",
@@ -337,14 +452,12 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                 width: "380px",
                 maxHeight: "440px",
                 overflowY: "auto",
-                background: CARD_BACKGROUND_STRONG,
-                border: CARD_BORDER,
-                borderRadius: "8px",
-                boxShadow: "0 8px 24px rgba(0,0,0,0.5)",
+                padding: SPACE.lg + 2,
+                borderRadius: RADIUS_CARD,
                 color: TEXT,
-                fontSize: "13px",
+                fontSize: TYPE.bodyLarge,
+                fontFamily: FONT_FAMILY,
                 zIndex: 2147483000,
-                padding: "12px",
             }}
         >
             {content}

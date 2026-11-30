@@ -6,7 +6,7 @@ import { clearEmulatorFixes } from "../core/emulator-schema";
 import { openNewsPage } from "../core/navigation";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
 import { defaultConfig, saveConfig, saveMapping } from "../core/store";
-import { ACCENT, DANGER, MUTED, SUCCESS } from "../core/theme";
+import { ACCENT, DANGER, MUTED, RADIUS_ICON, SPACE, SUCCESS, TYPE } from "../core/theme";
 import type { UnlockEvent } from "../core/unlocks";
 import { useClientLanguage, useUiStrings } from "../core/use-language";
 import { useConfig } from "../core/use-store";
@@ -45,14 +45,35 @@ const LANGUAGE_OPTIONS = [
     { data: "latam", label: "Español (Latinoamérica)" },
 ];
 
-const rowStyle: React.CSSProperties = { display: "flex", flexDirection: "column", gap: "12px", padding: "4px" };
-const actionsStyle: React.CSSProperties = { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" };
+const stackStyle: React.CSSProperties = { display: "flex", flexDirection: "column", gap: SPACE.md };
+const actionsStyle: React.CSSProperties = { display: "flex", gap: SPACE.sm, flexWrap: "wrap", alignItems: "center" };
 
 type KeyTest = { kind: "idle" | "testing" | "ok" | "error"; message: string };
 
+/** One settings card; rows are separated by the shared hairline divider. */
+function SettingsGroup(props: { children: React.ReactNode }): JSX.Element {
+    const rows = React.Children.toArray(props.children);
+    return (
+        <div className="scn-card" style={{ padding: SPACE.sm + "px " + SPACE.md + "px" }}>
+            {rows.map((row, index) => (
+                <React.Fragment key={index}>
+                    {index > 0 ? <div className="scn-divider" /> : null}
+                    {row}
+                </React.Fragment>
+            ))}
+        </div>
+    );
+}
+
 function SettingRow(props: { label: string; description: string; children: React.ReactNode }): JSX.Element {
     return (
-        <Field label={props.label} description={props.description} bottomSeparator="standard" focusable>
+        <Field
+            label={props.label}
+            description={props.description}
+            bottomSeparator="none"
+            padding="compact"
+            focusable
+        >
             {props.children}
         </Field>
     );
@@ -168,100 +189,139 @@ export function SettingsContent(): JSX.Element {
 
     const testStyle: React.CSSProperties = {
         color: test.kind === "error" ? DANGER : test.kind === "ok" ? SUCCESS : MUTED,
-        fontSize: "12px",
+        fontSize: TYPE.body,
+        lineHeight: 1.45,
     };
 
     return (
-        <div style={rowStyle}>
-            <SettingRow label={ui.apiKeyLabel} description={ui.apiKeyDescription}>
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-                    <div style={{ flex: 1, minWidth: "220px" }}>
-                        <TextField
-                            value={keyDraft}
-                            bIsPassword={false}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => setKeyDraft(event.currentTarget.value)}
-                        />
+        <div style={stackStyle}>
+            <SettingsGroup>
+                <SettingRow label={ui.apiKeyLabel} description={ui.apiKeyDescription}>
+                    <div style={actionsStyle}>
+                        <div style={{ flex: 1, minWidth: 220 }}>
+                            <TextField
+                                value={keyDraft}
+                                bIsPassword={false}
+                                onChange={(event: React.ChangeEvent<HTMLInputElement>) => setKeyDraft(event.currentTarget.value)}
+                            />
+                        </div>
+                        <DialogButton className="scn-button" onClick={() => void saveAndTest()} disabled={test.kind === "testing"}>
+                            {test.kind === "testing" ? ui.testing : ui.saveAndTest}
+                        </DialogButton>
                     </div>
-                    <DialogButton onClick={() => void saveAndTest()} disabled={test.kind === "testing"}>
-                        {test.kind === "testing" ? ui.testing : ui.saveAndTest}
+                    {test.message ? <div style={testStyle}>{test.message}</div> : null}
+                </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup>
+                <SettingRow label={ui.languageLabel} description={ui.languageDescription}>
+                    <div style={actionsStyle}>
+                        <div style={{ minWidth: 220 }}>
+                            <Dropdown
+                                rgOptions={LANGUAGE_OPTIONS}
+                                selectedOption={config.language}
+                                focusable
+                                onChange={(option) => update({ language: String(option.data) })}
+                            />
+                        </div>
+                        <DialogButton className="scn-button" onClick={() => update({ language: clientLanguage })}>
+                            {ui.useClientLanguage}
+                        </DialogButton>
+                    </div>
+                    <div style={{ color: MUTED, fontSize: TYPE.meta, marginTop: SPACE.xs }}>
+                        {ui.clientReports(clientLanguage)}
+                    </div>
+                </SettingRow>
+                <SettingRow label={ui.autoResolveLabel} description={ui.autoResolveDescription}>
+                    <Toggle value={config.autoResolve} onChange={(value: boolean) => update({ autoResolve: value })} />
+                </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup>
+                <SettingRow label={ui.hiddenLabel} description={ui.hiddenDescription}>
+                    <Toggle
+                        value={config.showHiddenAchievements}
+                        onChange={(value: boolean) => update({ showHiddenAchievements: value })}
+                    />
+                </SettingRow>
+                <SettingRow label={ui.emulatorLabel} description={ui.emulatorDescription}>
+                    <Toggle
+                        value={config.readEmulatorStores}
+                        onChange={(value: boolean) => update({ readEmulatorStores: value })}
+                    />
+                </SettingRow>
+                <SettingRow label={ui.toastsLabel} description={ui.toastsDescription}>
+                    <Toggle value={config.showUnlockToasts} onChange={(value: boolean) => update({ showUnlockToasts: value })} />
+                </SettingRow>
+                <SettingRow label={ui.toastPreviewLabel} description={ui.toastPreviewDescription}>
+                    <DialogButton className="scn-button" onClick={showTestToast}>
+                        {ui.showTestToast}
+                    </DialogButton>
+                </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup>
+                <div style={actionsStyle}>
+                    <DialogButton className="scn-button" onClick={() => openNewsPage()}>
+                        {ui.openNewsPage}
+                    </DialogButton>
+                    <DialogButton className="scn-button" onClick={() => void clearCache()}>
+                        {ui.clearCache}
                     </DialogButton>
                 </div>
-                {test.message ? <div style={testStyle}>{test.message}</div> : null}
-            </SettingRow>
-
-            <SettingRow label={ui.languageLabel} description={ui.languageDescription}>
-                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-                    <div style={{ minWidth: "220px" }}>
-                        <Dropdown
-                            rgOptions={LANGUAGE_OPTIONS}
-                            selectedOption={config.language}
-                            focusable
-                            onChange={(option) => update({ language: String(option.data) })}
-                        />
-                    </div>
-                    <DialogButton onClick={() => update({ language: clientLanguage })}>{ui.useClientLanguage}</DialogButton>
-                </div>
-                <div style={{ color: MUTED, fontSize: "11px", marginTop: "4px" }}>
-                    {ui.clientReports(clientLanguage)}
-                </div>
-            </SettingRow>
-
-            <SettingRow label={ui.autoResolveLabel} description={ui.autoResolveDescription}>
-                <Toggle value={config.autoResolve} onChange={(value: boolean) => update({ autoResolve: value })} />
-            </SettingRow>
-
-            <SettingRow label={ui.hiddenLabel} description={ui.hiddenDescription}>
-                <Toggle
-                    value={config.showHiddenAchievements}
-                    onChange={(value: boolean) => update({ showHiddenAchievements: value })}
-                />
-            </SettingRow>
-
-            <SettingRow label={ui.emulatorLabel} description={ui.emulatorDescription}>
-                <Toggle
-                    value={config.readEmulatorStores}
-                    onChange={(value: boolean) => update({ readEmulatorStores: value })}
-                />
-            </SettingRow>
-
-            <SettingRow label={ui.toastsLabel} description={ui.toastsDescription}>
-                <Toggle value={config.showUnlockToasts} onChange={(value: boolean) => update({ showUnlockToasts: value })} />
-            </SettingRow>
-
-            <SettingRow label={ui.toastPreviewLabel} description={ui.toastPreviewDescription}>
-                <DialogButton onClick={showTestToast}>{ui.showTestToast}</DialogButton>
-            </SettingRow>
-
-            <div style={actionsStyle}>
-                <DialogButton onClick={() => openNewsPage()}>{ui.openNewsPage}</DialogButton>
-                <DialogButton onClick={() => void clearCache()}>{ui.clearCache}</DialogButton>
-                {confirm === "mapping" ? (
-                    <>
-                        <DialogButton onClick={resetMatches}>{ui.confirmResetMatches}</DialogButton>
-                        <DialogButton onClick={() => setConfirm(null)}>{ui.cancel}</DialogButton>
-                    </>
-                ) : (
-                    <DialogButton onClick={() => setConfirm("mapping")}>{ui.resetMatches}</DialogButton>
-                )}
-                <DialogButton
-                    onClick={() => {
-                        clearEmulatorFixes();
-                        setStatus(ui.emulatorFixesCleared);
+                <div
+                    style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: SPACE.sm,
+                        padding: SPACE.md,
+                        border: "1px solid " + DANGER + "59",
+                        background: DANGER + "14",
+                        borderRadius: RADIUS_ICON,
                     }}
                 >
-                    {ui.resetEmulatorFixes}
-                </DialogButton>
-                {confirm === "settings" ? (
-                    <>
-                        <DialogButton onClick={resetSettings}>{ui.confirmResetSettings}</DialogButton>
-                        <DialogButton onClick={() => setConfirm(null)}>{ui.cancel}</DialogButton>
-                    </>
-                ) : (
-                    <DialogButton onClick={() => setConfirm("settings")}>{ui.resetSettings}</DialogButton>
-                )}
-            </div>
-
-            {status ? <div style={{ color: ACCENT, fontSize: "12px" }}>{status}</div> : null}
+                    <div style={actionsStyle}>
+                        {confirm === "mapping" ? (
+                            <>
+                                <DialogButton className="scn-button" onClick={resetMatches}>
+                                    {ui.confirmResetMatches}
+                                </DialogButton>
+                                <DialogButton className="scn-button" onClick={() => setConfirm(null)}>
+                                    {ui.cancel}
+                                </DialogButton>
+                            </>
+                        ) : (
+                            <DialogButton className="scn-button" onClick={() => setConfirm("mapping")}>
+                                {ui.resetMatches}
+                            </DialogButton>
+                        )}
+                        <DialogButton
+                            className="scn-button"
+                            onClick={() => {
+                                clearEmulatorFixes();
+                                setStatus(ui.emulatorFixesCleared);
+                            }}
+                        >
+                            {ui.resetEmulatorFixes}
+                        </DialogButton>
+                        {confirm === "settings" ? (
+                            <>
+                                <DialogButton className="scn-button" onClick={resetSettings}>
+                                    {ui.confirmResetSettings}
+                                </DialogButton>
+                                <DialogButton className="scn-button" onClick={() => setConfirm(null)}>
+                                    {ui.cancel}
+                                </DialogButton>
+                            </>
+                        ) : (
+                            <DialogButton className="scn-button" onClick={() => setConfirm("settings")}>
+                                {ui.resetSettings}
+                            </DialogButton>
+                        )}
+                    </div>
+                </div>
+                {status ? <div style={{ color: ACCENT, fontSize: TYPE.body, lineHeight: 1.45 }}>{status}</div> : null}
+            </SettingsGroup>
 
             {toastPreview ? (
                 <div
@@ -269,7 +329,8 @@ export function SettingsContent(): JSX.Element {
                         position: "fixed",
                         right: 16,
                         bottom: 16,
-                        width: 340,
+                        width: 360,
+                        maxWidth: "calc(100vw - 32px)",
                         zIndex: 2147483000,
                     }}
                 >

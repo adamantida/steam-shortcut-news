@@ -1,5 +1,6 @@
 import React from "react";
 import { reportError } from "../core/debug";
+import { DANGER, RADIUS_CARD, SPACE, TEXT, TYPE } from "../core/theme";
 
 type ErrorBoundaryProps = {
     children?: React.ReactNode;
@@ -15,13 +16,36 @@ type ErrorBoundaryState = {
     error: Error | null;
 };
 
+/** A warning glyph drawn inline: the fallback must render even when a Steam module failed. */
+function WarningGlyph(): JSX.Element {
+    return (
+        <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+            style={{ flexShrink: 0 }}
+        >
+            <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
+            <path d="M12 7.4v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            <circle cx="12" cy="16.6" r="1.1" fill="currentColor" />
+        </svg>
+    );
+}
+
 const fallbackStyle: React.CSSProperties = {
-    padding: "12px 14px",
-    border: "1px solid rgba(255,255,255,0.12)",
-    borderRadius: "8px",
-    background: "rgba(0,0,0,0.2)",
-    color: "#8f98a0",
-    fontSize: "13px",
+    display: "flex",
+    alignItems: "flex-start",
+    gap: SPACE.sm,
+    padding: SPACE.md + "px " + (SPACE.md + 2) + "px",
+    border: "1px solid " + DANGER + "59",
+    borderRadius: RADIUS_CARD,
+    background: DANGER + "14",
+    color: TEXT,
+    fontSize: TYPE.bodyLarge,
+    lineHeight: 1.5,
 };
 
 /**
@@ -45,7 +69,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             if (this.props.fallback !== undefined) {
                 return this.props.fallback;
             }
-            return <div style={fallbackStyle}>{this.props.fallbackText}</div>;
+            return (
+                <div className="scn-card" style={fallbackStyle}>
+                    <span style={{ color: DANGER, display: "inline-flex", marginTop: 1 }}>
+                        <WarningGlyph />
+                    </span>
+                    <div style={{ minWidth: 0 }}>{this.props.fallbackText}</div>
+                </div>
+            );
         }
         return this.props.children ?? null;
     }

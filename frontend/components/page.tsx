@@ -11,19 +11,21 @@ import { loadMapping, saveMapping } from "../core/store";
 import type { UiStrings } from "../core/strings";
 import {
     ACCENT,
-    CARD_BORDER,
-    DIVIDER,
+    ACCENT_BACKGROUND,
+    BORDER,
+    BORDER_ACCENT,
+    BORDER_SOFT,
+    DANGER,
     FAINT,
+    FONT_FAMILY,
     HEADING,
     MUTED,
+    RADIUS_ICON,
+    SPACE,
+    SURFACE,
+    SURFACE_RAISED,
     TEXT,
-    errorStyle,
-    keyValueStyle,
-    mutedStyle,
-    pageStyle,
-    panelStyle,
-    sidebarStyle,
-    contentStyle,
+    TYPE,
 } from "../core/theme";
 import { useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
@@ -36,13 +38,65 @@ type Tab = "news" | "updates" | "achievements";
 const LIBRARY_RETRY_INTERVAL_MS = 1000;
 const LIBRARY_RETRY_ATTEMPTS = 15;
 
-const tabStyleBase: React.CSSProperties = {
-    padding: "6px 12px",
-    cursor: "pointer",
+const pageLayout: React.CSSProperties = {
+    display: "flex",
+    height: "100%",
+    minHeight: 0,
+    color: TEXT,
+    padding: SPACE.lg,
+    boxSizing: "border-box",
+    gap: SPACE.lg,
+    fontFamily: FONT_FAMILY,
+};
+
+const sidebarLayout: React.CSSProperties = {
+    width: 260,
+    flexShrink: 0,
+    overflowY: "auto",
+    borderRight: BORDER,
+    paddingRight: SPACE.sm,
+    display: "flex",
+    flexDirection: "column",
+    gap: 2,
+};
+
+const contentLayout: React.CSSProperties = {
+    flex: 1,
+    minWidth: 0,
+    maxWidth: 980,
+    display: "flex",
+    flexDirection: "column",
+    gap: SPACE.md,
+    overflowY: "auto",
+};
+
+const emptyPageStyle: React.CSSProperties = {
+    padding: SPACE.xl,
+    color: TEXT,
+    fontFamily: FONT_FAMILY,
 };
 
 function isActivationKey(event: React.KeyboardEvent): boolean {
     return event.key === "Enter" || event.key === " " || event.key === "Spacebar";
+}
+
+/** A small warning glyph drawn inline so no Steam icon lookup can fail at runtime. */
+function StatusGlyph(props: { color: string }): JSX.Element {
+    return (
+        <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+            style={{ flexShrink: 0, color: props.color }}
+        >
+            <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
+            <path d="M12 7.4v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            <circle cx="12" cy="16.6" r="1.1" fill="currentColor" />
+        </svg>
+    );
 }
 
 /** #24: a real tab, focusable and announced with its selected state. */
@@ -54,6 +108,7 @@ function TabButton(props: { active: boolean; onClick: () => void; children: Reac
             aria-selected={props.active}
             onActivate={activate}
             onClick={activate}
+            className={"scn-tab" + (props.active ? " scn-tab--active" : "")}
             onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
                 if (isActivationKey(event)) {
                     event.preventDefault();
@@ -61,9 +116,9 @@ function TabButton(props: { active: boolean; onClick: () => void; children: Reac
                 }
             }}
             style={{
-                ...tabStyleBase,
+                padding: SPACE.sm + "px " + SPACE.md + "px",
                 color: props.active ? HEADING : MUTED,
-                borderBottom: "2px solid " + (props.active ? ACCENT : "transparent"),
+                fontSize: TYPE.bodyLarge,
                 fontWeight: props.active ? 600 : 400,
             }}
         >
@@ -74,10 +129,99 @@ function TabButton(props: { active: boolean; onClick: () => void; children: Reac
 
 function LoadingLine(props: { text: string }): JSX.Element {
     return (
-        <div style={{ display: "flex", gap: "8px", alignItems: "center", color: MUTED, fontSize: "13px" }}>
+        <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", color: MUTED, fontSize: TYPE.body }}>
             <Spinner style={{ width: 16, height: 16 }} /> {props.text}
         </div>
     );
+}
+
+/** The page-level empty/loading card: icon or spinner, optional title, text and actions. */
+function StateCard(props: {
+    title?: string;
+    text: string;
+    loading?: boolean;
+    actions?: React.ReactNode;
+    note?: string | null;
+}): JSX.Element {
+    return (
+        <div
+            className="scn-card"
+            style={{ display: "flex", flexDirection: "column", gap: SPACE.sm, padding: SPACE.lg, maxWidth: 640 }}
+        >
+            {props.loading ? (
+                <LoadingLine text={props.text} />
+            ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm }}>
+                    <StatusGlyph color={MUTED} />
+                    {props.title ? (
+                        <div style={{ color: HEADING, fontSize: TYPE.title, fontWeight: 600 }}>{props.title}</div>
+                    ) : null}
+                </div>
+            )}
+            {!props.loading ? (
+                <div style={{ color: MUTED, fontSize: TYPE.body, lineHeight: 1.5 }}>{props.text}</div>
+            ) : null}
+            {props.actions ? (
+                <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap", marginTop: SPACE.xs }}>
+                    {props.actions}
+                </div>
+            ) : null}
+            {props.note ? (
+                <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>{props.note}</div>
+            ) : null}
+        </div>
+    );
+}
+
+/** A quiet inline card for "nothing here yet" content states. */
+function MutedCard(props: { text: string }): JSX.Element {
+    return (
+        <div
+            className="scn-card"
+            style={{
+                display: "flex",
+                alignItems: "center",
+                gap: SPACE.sm,
+                padding: SPACE.md,
+                color: MUTED,
+                fontSize: TYPE.body,
+                lineHeight: 1.5,
+            }}
+        >
+            <StatusGlyph color={MUTED} />
+            <span>{props.text}</span>
+        </div>
+    );
+}
+
+/** A failure card: red-tinted surface, the message and a retry button. */
+function FailureCard(props: { text: string; retryLabel: string; onRetry: () => void }): JSX.Element {
+    return (
+        <div
+            className="scn-card"
+            style={{
+                display: "flex",
+                alignItems: "center",
+                gap: SPACE.sm,
+                flexWrap: "wrap",
+                padding: SPACE.md,
+                border: "1px solid " + DANGER + "59",
+                background: DANGER + "14",
+            }}
+        >
+            <StatusGlyph color={DANGER} />
+            <div style={{ flex: 1, minWidth: 180, color: TEXT, fontSize: TYPE.body, lineHeight: 1.5 }}>{props.text}</div>
+            <DialogButton className="scn-button" onClick={props.onRetry}>
+                {props.retryLabel}
+            </DialogButton>
+        </div>
+    );
+}
+
+/** One letter for the 32px sidebar tile; the shortcut list exposes no artwork. */
+function gameInitial(name: string): string {
+    const trimmed = name.trim();
+    return trimmed.length > 0 ? trimmed.charAt(0).toUpperCase() : "?";
 }
 
 function mappingDescription(mapping: Mapping | null, autoResolve: boolean, ui: UiStrings): string {
@@ -412,25 +556,18 @@ export function ShortcutNewsPage(): JSX.Element {
 
     if (shortcuts === null) {
         return (
-            <div style={{ padding: "24px", color: TEXT }}>
-                <div style={{ ...panelStyle, maxWidth: "640px" }}>
-                    {libraryGaveUp ? (
-                        <>
-                            <div style={{ color: HEADING, fontWeight: 600, marginBottom: 6 }}>
-                                {ui.libraryUnknownTitle}
-                            </div>
-                            <div style={{ ...mutedStyle, marginBottom: 10 }}>{ui.libraryUnknownBody}</div>
-                        </>
-                    ) : (
-                        <div style={{ marginBottom: 10 }}>
-                            <LoadingLine text={ui.libraryLoading} />
-                        </div>
-                    )}
-                    <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
-                    {actionNotice ? (
-                        <div style={{ color: MUTED, fontSize: "12px", marginTop: 10 }}>{actionNotice}</div>
-                    ) : null}
-                </div>
+            <div style={emptyPageStyle}>
+                <StateCard
+                    loading={!libraryGaveUp}
+                    title={libraryGaveUp ? ui.libraryUnknownTitle : undefined}
+                    text={libraryGaveUp ? ui.libraryUnknownBody : ui.libraryLoading}
+                    actions={
+                        <DialogButton className="scn-button" onClick={rescan}>
+                            {ui.rescan}
+                        </DialogButton>
+                    }
+                    note={actionNotice}
+                />
             </div>
         );
     }
@@ -438,39 +575,39 @@ export function ShortcutNewsPage(): JSX.Element {
     if (shortcuts.length === 0) {
         if (!librarySettled) {
             return (
-                <div style={{ padding: "24px", color: TEXT }}>
-                    <div style={{ ...panelStyle, maxWidth: "640px" }}>
-                        <div style={{ marginBottom: 10 }}>
-                            <LoadingLine text={ui.libraryLoading} />
-                        </div>
-                        <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
-                        {actionNotice ? (
-                            <div style={{ color: MUTED, fontSize: "12px", marginTop: 10 }}>{actionNotice}</div>
-                        ) : null}
-                    </div>
+                <div style={emptyPageStyle}>
+                    <StateCard
+                        loading
+                        text={ui.libraryLoading}
+                        actions={
+                            <DialogButton className="scn-button" onClick={rescan}>
+                                {ui.rescan}
+                            </DialogButton>
+                        }
+                        note={actionNotice}
+                    />
                 </div>
             );
         }
         return (
-            <div style={{ padding: "24px", color: TEXT }}>
-                <div style={{ ...panelStyle, maxWidth: "640px" }}>
-                    <div style={{ color: HEADING, fontWeight: 600, marginBottom: 6 }}>{ui.noShortcutsTitle}</div>
-                    <div style={{ ...mutedStyle, marginBottom: 10 }}>{ui.noShortcutsBody}</div>
-                    <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
-                    {actionNotice ? (
-                        <div style={{ color: MUTED, fontSize: "12px", marginTop: 10 }}>{actionNotice}</div>
-                    ) : null}
-                    {matchNotice ? (
-                        <div style={{ color: MUTED, fontSize: "12px", marginTop: 6 }}>{matchNotice}</div>
-                    ) : null}
-                </div>
+            <div style={emptyPageStyle}>
+                <StateCard
+                    title={ui.noShortcutsTitle}
+                    text={ui.noShortcutsBody}
+                    actions={
+                        <DialogButton className="scn-button" onClick={rescan}>
+                            {ui.rescan}
+                        </DialogButton>
+                    }
+                    note={actionNotice ?? matchNotice}
+                />
             </div>
         );
     }
 
     return (
-        <div style={pageStyle}>
-            <div style={sidebarStyle}>
+        <div style={pageLayout}>
+            <div className="scn-scroll" style={sidebarLayout}>
                 {shortcuts.map((shortcut) => {
                     const mapped = mappingTable[String(shortcut.appid)];
                     const active = shortcut.appid === selected;
@@ -479,64 +616,116 @@ export function ShortcutNewsPage(): JSX.Element {
                             key={shortcut.appid}
                             onActivate={() => selectShortcut(shortcut.appid)}
                             onClick={() => selectShortcut(shortcut.appid)}
+                            className="scn-row"
                             style={{
-                                padding: "8px 10px",
-                                borderRadius: "6px",
-                                cursor: "pointer",
-                                background: active ? "rgba(102,192,244,0.15)" : "transparent",
-                                color: active ? HEADING : TEXT,
                                 display: "flex",
-                                flexDirection: "column",
-                                gap: "2px",
+                                alignItems: "center",
+                                gap: SPACE.sm,
+                                padding: "6px 8px",
+                                borderLeft: "3px solid " + (active ? ACCENT : "transparent"),
+                                borderRadius: RADIUS_ICON,
+                                // Only the selected row paints a background, so .scn-row:hover still shows.
+                                ...(active ? { background: SURFACE_RAISED } : {}),
+                                color: active ? HEADING : TEXT,
+                                cursor: "pointer",
                             }}
                         >
-                            <span style={{ fontWeight: active ? 600 : 400 }}>{shortcut.name}</span>
-                            <span style={{ fontSize: "11px", color: mapped ? MUTED : FAINT }}>
-                                {mapped ? mapped.name : ui.notLinkedToSteam}
+                            <span
+                                className="scn-icon-cell"
+                                aria-hidden="true"
+                                style={{
+                                    width: 32,
+                                    height: 32,
+                                    flexShrink: 0,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    borderRadius: RADIUS_ICON,
+                                    border: active ? BORDER_ACCENT : BORDER_SOFT,
+                                    background: active ? ACCENT_BACKGROUND : SURFACE,
+                                    color: active ? ACCENT : MUTED,
+                                    fontSize: TYPE.bodyLarge,
+                                    fontWeight: 600,
+                                }}
+                            >
+                                {gameInitial(shortcut.name)}
+                            </span>
+                            <span style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
+                                <span
+                                    style={{
+                                        fontSize: TYPE.body,
+                                        fontWeight: 500,
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap",
+                                    }}
+                                >
+                                    {shortcut.name}
+                                </span>
+                                <span
+                                    style={{
+                                        fontSize: TYPE.meta,
+                                        color: mapped ? MUTED : FAINT,
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                        whiteSpace: "nowrap",
+                                    }}
+                                >
+                                    {mapped ? mapped.name : ui.notLinkedToSteam}
+                                </span>
                             </span>
                         </Focusable>
                     );
                 })}
             </div>
 
-            <div style={contentStyle}>
-                <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
-                    <div style={{ flex: 1, minWidth: "200px" }}>
-                        <div style={{ color: HEADING, fontSize: "18px", fontWeight: 600 }}>
-                            {selectedShortcut ? selectedShortcut.name : ui.pluginTitle}
+            <div className="scn-scroll" style={contentLayout}>
+                <div style={{ display: "flex", alignItems: "center", gap: SPACE.md, flexWrap: "wrap" }}>
+                    <div style={{ flex: 1, minWidth: 200, display: "flex", flexDirection: "column", gap: 2 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                            <span style={{ color: HEADING, fontSize: TYPE.page, fontWeight: 700, lineHeight: 1.15 }}>
+                                {selectedShortcut ? selectedShortcut.name : ui.pluginTitle}
+                            </span>
+                            {currentMapping ? (
+                                <span className="scn-chip scn-chip--accent">{currentMapping.steamAppId}</span>
+                            ) : null}
                         </div>
-                        <div style={{ fontSize: "12px", color: MUTED }}>
+                        <div style={{ fontSize: TYPE.body, color: MUTED }}>
                             {mappingDescription(currentMapping, config.autoResolve, ui)}
                         </div>
                     </div>
-                    <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                        <DialogButton onClick={() => void refreshAll()} disabled={newsLoading}>
+                    <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap" }}>
+                        <DialogButton className="scn-button" onClick={() => void refreshAll()} disabled={newsLoading}>
                             {ui.refresh}
                         </DialogButton>
-                        <DialogButton onClick={toggleEditor}>{ui.setAppId}</DialogButton>
-                        <DialogButton onClick={rescan}>{ui.rescan}</DialogButton>
+                        <DialogButton className="scn-button" onClick={toggleEditor}>
+                            {ui.setAppId}
+                        </DialogButton>
+                        <DialogButton className="scn-button" onClick={rescan}>
+                            {ui.rescan}
+                        </DialogButton>
                     </div>
                 </div>
 
                 {editorOpen ? (
-                    <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                        <div style={{ width: "260px" }}>
+                    <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
+                        <div style={{ width: 260 }}>
                             <TextField
                                 value={manualValue}
                                 onChange={(event: React.ChangeEvent<HTMLInputElement>) => setManualValue(event.currentTarget.value)}
                             />
                         </div>
-                        <DialogButton onClick={() => void applyManual()} disabled={manualBusy}>
+                        <DialogButton className="scn-button" onClick={() => void applyManual()} disabled={manualBusy}>
                             {manualBusy ? ui.checking : ui.apply}
                         </DialogButton>
-                        <DialogButton onClick={clearMapping} disabled={!currentMapping}>
+                        <DialogButton className="scn-button" onClick={clearMapping} disabled={!currentMapping}>
                             {ui.clearMatch}
                         </DialogButton>
-                        <span style={{ fontSize: "12px", color: MUTED }}>{ui.setAppIdHint}</span>
+                        <span style={{ fontSize: TYPE.meta, color: MUTED }}>{ui.setAppIdHint}</span>
                     </div>
                 ) : null}
 
-                <div role="tablist" aria-label={ui.pluginTitle} style={{ display: "flex", gap: "4px", borderBottom: DIVIDER }}>
+                <div role="tablist" aria-label={ui.pluginTitle} style={{ display: "flex", gap: SPACE.xs, borderBottom: BORDER }}>
                     <TabButton active={tab === "news"} onClick={() => setTab("news")}>
                         {ui.news}
                     </TabButton>
@@ -549,12 +738,12 @@ export function ShortcutNewsPage(): JSX.Element {
                 </div>
 
                 {actionNotice || matchNotice ? (
-                    <div style={{ color: MUTED, fontSize: "12px" }}>{actionNotice ?? matchNotice}</div>
+                    <div style={{ color: MUTED, fontSize: TYPE.body, lineHeight: 1.45 }}>{actionNotice ?? matchNotice}</div>
                 ) : null}
 
                 {tab === "news" ? (
                     !currentMapping ? (
-                        <div style={mutedStyle}>{ui.noMatchNewsEmpty}</div>
+                        <MutedCard text={ui.noMatchNewsEmpty} />
                     ) : newsOwner !== currentMapping.steamAppId ? (
                         // #25: the owner does not match yet: never show another game's news.
                         <LoadingLine text={ui.loadingNews} />
@@ -562,10 +751,11 @@ export function ShortcutNewsPage(): JSX.Element {
                         <>
                             {newsLoading ? <LoadingLine text={ui.loadingNews} /> : null}
                             {!newsLoading && newsError ? (
-                                <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                                    <div style={{ flex: 1, minWidth: "180px" }}>{ui.failureText(newsError)}</div>
-                                    <DialogButton onClick={() => void refreshAll()}>{ui.retry}</DialogButton>
-                                </div>
+                                <FailureCard
+                                    text={ui.failureText(newsError)}
+                                    retryLabel={ui.retry}
+                                    onRetry={() => void refreshAll()}
+                                />
                             ) : null}
                             {!newsLoading && !newsError ? (
                                 <NewsList items={news} big emptyText={ui.noNews} />
@@ -576,17 +766,18 @@ export function ShortcutNewsPage(): JSX.Element {
 
                 {tab === "updates" ? (
                     !currentMapping ? (
-                        <div style={mutedStyle}>{ui.noMatchNewsEmpty}</div>
+                        <MutedCard text={ui.noMatchNewsEmpty} />
                     ) : newsOwner !== currentMapping.steamAppId ? (
                         <LoadingLine text={ui.loadingUpdates} />
                     ) : (
                         <>
                             {newsLoading ? <LoadingLine text={ui.loadingUpdates} /> : null}
                             {!newsLoading && newsError ? (
-                                <div style={{ ...errorStyle, display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-                                    <div style={{ flex: 1, minWidth: "180px" }}>{ui.failureText(newsError)}</div>
-                                    <DialogButton onClick={() => void refreshAll()}>{ui.retry}</DialogButton>
-                                </div>
+                                <FailureCard
+                                    text={ui.failureText(newsError)}
+                                    retryLabel={ui.retry}
+                                    onRetry={() => void refreshAll()}
+                                />
                             ) : null}
                             {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={ui.noUpdates} /> : null}
                         </>
@@ -595,7 +786,7 @@ export function ShortcutNewsPage(): JSX.Element {
 
                 {tab === "achievements" ? (
                     !currentMapping ? (
-                        <div style={panelStyle}>{ui.achievementsNeedMatch}</div>
+                        <MutedCard text={ui.achievementsNeedMatch} />
                     ) : (
                         <AchievementsView
                             view={achievementGameId === currentMapping.steamAppId ? achievementView : null}
@@ -609,7 +800,16 @@ export function ShortcutNewsPage(): JSX.Element {
                     )
                 ) : null}
 
-                <div style={{ ...keyValueStyle, marginTop: "auto", paddingTop: "8px", borderTop: CARD_BORDER }}>
+                <div
+                    style={{
+                        color: FAINT,
+                        fontSize: TYPE.meta,
+                        lineHeight: 1.4,
+                        marginTop: "auto",
+                        paddingTop: SPACE.sm,
+                        borderTop: BORDER,
+                    }}
+                >
                     {ui.footer}
                 </div>
             </div>

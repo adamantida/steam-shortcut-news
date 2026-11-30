@@ -1,9 +1,21 @@
 import { Focusable } from "@steambrew/client";
+import type { CSSProperties } from "react";
 import { useRef } from "react";
 import { openExternal } from "../core/navigation";
 import { firstImage, stripHtml, type NewsItem } from "../core/steam";
-import { DIVIDER, HEADING, MUTED, TEXT } from "../core/theme";
+import { BORDER_SOFT, HEADING, MUTED, RADIUS_ICON, SPACE, SURFACE_DEEP, TEXT, TYPE } from "../core/theme";
 import { useUiStrings } from "../core/use-language";
+
+/** Two lines of preview text, cut with the standard -webkit-box clamp. */
+const bodyStyle: CSSProperties = {
+    color: TEXT,
+    fontSize: TYPE.body,
+    lineHeight: 1.5,
+    display: "-webkit-box",
+    WebkitLineClamp: 2,
+    WebkitBoxOrient: "vertical",
+    overflow: "hidden",
+};
 
 /** One news entry. Focusable so a controller can open it, guarded against double activation. */
 export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
@@ -20,6 +32,7 @@ export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
         openExternal(item.url);
     };
 
+    // The thumbnail is only fetched for the large variant (the full page and the inline card).
     const image = big ? firstImage(item.contents) : null;
     const body = stripHtml(item.contents).slice(0, big ? 220 : 160);
 
@@ -27,11 +40,12 @@ export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
         <Focusable
             onActivate={open}
             onClick={open}
+            className="scn-row"
             style={{
                 display: "flex",
-                gap: "14px",
-                padding: "12px 0",
-                borderTop: DIVIDER,
+                gap: SPACE.md,
+                padding: "10px 10px",
+                borderBottom: BORDER_SOFT,
                 cursor: "pointer",
             }}
         >
@@ -39,25 +53,27 @@ export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
                 <img
                     src={image}
                     alt=""
+                    className="scn-thumb"
                     style={{
-                        width: "180px",
-                        height: "101px",
+                        width: 168,
+                        height: 94,
                         objectFit: "cover",
-                        borderRadius: "6px",
+                        borderRadius: RADIUS_ICON,
+                        border: BORDER_SOFT,
                         flexShrink: 0,
-                        background: "#111",
+                        background: SURFACE_DEEP,
                     }}
                 />
             ) : null}
-            <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: "4px" }}>
-                <div style={{ color: HEADING, fontSize: big ? "16px" : "14px", fontWeight: 600, lineHeight: 1.3 }}>
+            <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: SPACE.xs }}>
+                <div style={{ color: HEADING, fontSize: TYPE.title, fontWeight: 600, lineHeight: 1.3 }}>
                     {item.title}
                 </div>
-                <div style={{ color: MUTED, fontSize: "12px" }}>
+                <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.35 }}>
                     {item.feedlabel}
                     {item.date ? " · " + ui.date(item.date) : ""}
                 </div>
-                <div style={{ color: TEXT, fontSize: big ? "13px" : "12px", lineHeight: 1.45 }}>{body}</div>
+                <div style={bodyStyle}>{body}</div>
             </div>
         </Focusable>
     );

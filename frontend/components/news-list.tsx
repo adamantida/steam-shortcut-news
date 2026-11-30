@@ -1,14 +1,26 @@
 import { isUpdatePost, type NewsItem } from "../core/steam";
-import { MUTED } from "../core/theme";
+import { MUTED, SPACE, TYPE } from "../core/theme";
 import { NewsRow } from "./news-row";
 
 export function NewsList(props: { items: NewsItem[]; emptyText: string; big?: boolean }): JSX.Element {
     if (props.items.length === 0) {
-        return <div style={{ color: MUTED, padding: "12px 0", fontSize: "13px" }}>{props.emptyText}</div>;
+        return (
+            <div
+                className="scn-card"
+                style={{
+                    padding: SPACE.md + "px " + SPACE.md + "px",
+                    color: MUTED,
+                    fontSize: TYPE.bodyLarge,
+                    lineHeight: 1.5,
+                }}
+            >
+                {props.emptyText}
+            </div>
+        );
     }
 
     return (
-        <div style={{ display: "flex", flexDirection: "column", paddingBottom: "12px" }}>
+        <div style={{ display: "flex", flexDirection: "column", paddingBottom: SPACE.sm }}>
             {props.items.map((item) => (
                 <NewsRow key={item.gid || item.url} item={item} big={props.big} />
             ))}
