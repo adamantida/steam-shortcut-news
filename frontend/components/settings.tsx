@@ -47,6 +47,14 @@ const LANGUAGE_OPTIONS = [
 
 const stackStyle: React.CSSProperties = { display: "flex", flexDirection: "column", gap: SPACE.md };
 const actionsStyle: React.CSSProperties = { display: "flex", gap: SPACE.sm, flexWrap: "wrap", alignItems: "center" };
+/** Field's children container is a row; stacked rows need one full-width column. */
+const belowStackStyle: React.CSSProperties = {
+    display: "flex",
+    flexDirection: "column",
+    gap: SPACE.xs,
+    width: "100%",
+    minWidth: 0,
+};
 
 type KeyTest = { kind: "idle" | "testing" | "ok" | "error"; message: string };
 
@@ -213,39 +221,43 @@ export function SettingsContent(): JSX.Element {
         <div style={stackStyle}>
             <SettingsGroup>
                 <SettingRow label={ui.apiKeyLabel} description={ui.apiKeyDescription} layout="below">
-                    <div style={actionsStyle}>
-                        <div style={{ flex: "1 1 180px", minWidth: 0 }}>
-                            <TextField
-                                value={keyDraft}
-                                bIsPassword={false}
-                                onChange={(event: React.ChangeEvent<HTMLInputElement>) => setKeyDraft(event.currentTarget.value)}
-                            />
+                    <div style={belowStackStyle}>
+                        <div style={actionsStyle}>
+                            <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+                                <TextField
+                                    value={keyDraft}
+                                    bIsPassword={false}
+                                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => setKeyDraft(event.currentTarget.value)}
+                                />
+                            </div>
+                            <DialogButton className="scn-button" onClick={() => void saveAndTest()} disabled={test.kind === "testing"}>
+                                {test.kind === "testing" ? ui.testing : ui.saveAndTest}
+                            </DialogButton>
                         </div>
-                        <DialogButton className="scn-button" onClick={() => void saveAndTest()} disabled={test.kind === "testing"}>
-                            {test.kind === "testing" ? ui.testing : ui.saveAndTest}
-                        </DialogButton>
+                        {test.message ? <div style={testStyle}>{test.message}</div> : null}
                     </div>
-                    {test.message ? <div style={testStyle}>{test.message}</div> : null}
                 </SettingRow>
             </SettingsGroup>
 
             <SettingsGroup>
                 <SettingRow label={ui.languageLabel} description={ui.languageDescription} layout="below">
-                    <div style={actionsStyle}>
-                        <div style={{ flex: "1 1 180px", minWidth: 0 }}>
-                            <Dropdown
-                                rgOptions={LANGUAGE_OPTIONS}
-                                selectedOption={config.language}
-                                focusable
-                                onChange={(option) => update({ language: String(option.data) })}
-                            />
+                    <div style={belowStackStyle}>
+                        <div style={actionsStyle}>
+                            <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+                                <Dropdown
+                                    rgOptions={LANGUAGE_OPTIONS}
+                                    selectedOption={config.language}
+                                    focusable
+                                    onChange={(option) => update({ language: String(option.data) })}
+                                />
+                            </div>
+                            <DialogButton className="scn-button" onClick={() => update({ language: clientLanguage })}>
+                                {ui.useClientLanguage}
+                            </DialogButton>
                         </div>
-                        <DialogButton className="scn-button" onClick={() => update({ language: clientLanguage })}>
-                            {ui.useClientLanguage}
-                        </DialogButton>
-                    </div>
-                    <div style={{ color: MUTED, fontSize: TYPE.meta, marginTop: SPACE.xs }}>
-                        {ui.clientReports(clientLanguage)}
+                        <div style={{ color: MUTED, fontSize: TYPE.meta }}>
+                            {ui.clientReports(clientLanguage)}
+                        </div>
                     </div>
                 </SettingRow>
                 <SettingRow label={ui.autoResolveLabel} description={ui.autoResolveDescription}>
