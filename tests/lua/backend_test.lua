@@ -1044,7 +1044,133 @@ local function test_emulator_probe(report)
     restore(saved)
 end
 
--- 8. #15: utils first, CRT io/os fallback for old builds and non-ASCII paths.
+-- 8. The emulator DLL may live in a sibling folder (KCD2's RUNE build keeps
+-- steam_api64.dll in Bin\Win64Shared while the exe is in Bin\Win64Master...).
+-- The probe and the schema write must follow the DLL, not the exe.
+local function test_emulator_schema_location(report)
+    local STEAM_ID = "1771300"
+    local SHORTCUT_ID = "999001"
+    local EXE = "C:\\Games\\KCD\\Bin\\Win64MasterMasterSteamPGO\\KingdomCome.exe"
+    local EXE_DIR = "C:\\Games\\KCD\\Bin\\Win64MasterMasterSteamPGO"
+    local BIN_DIR = "C:\\Games\\KCD\\Bin"
+    local SHARED = "C:\\Games\\KCD\\Bin\\Win64Shared"
+    local DLL = SHARED .. "\\steam_api64.dll"
+    local EMU_INI = SHARED .. "\\steam_emu.ini"
+    local SETTINGS = SHARED .. "\\steam_settings"
+    local SCHEMA = SETTINGS .. "\\achievements.json"
+
+    local state = {
+        exists = { [EXE] = true, [DLL] = true, [EMU_INI] = true },
+        entries = {
+            { path = DLL, is_file = true },
+            { path = EXE_DIR .. "\\WHGame.dll", is_file = true },
+        },
+        created = {},
+        writes = {},
+    }
+
+    local saved = world({
+        fs = fs_stub({
+            exists = function(path)
+                return state.exists[path] == true
+            end,
+            list_recursive = function(root)
+                if root == BIN_DIR then
+                    return state.entries
+                end
+                return {}
+            end,
+            create_directories = function(path)
+                state.created[#state.created + 1] = path
+                state.exists[path] = true
+                return true
+            end,
+        }),
+        json = json_stub(),
+        logger = quiet_logger(),
+        millennium = {
+            ready = function() end,
+            steam_path = function()
+                return "C:/Steam"
+            end,
+        },
+        steam = {
+            request = function()
+                return {}
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        emulators = {
+            read = function()
+                return { source = "rune", entries = 2, earned = {}, sources = { "rune" } }
+            end,
+            paths = function()
+                return {}
+            end,
+            stamp = function()
+                return { mtime = 0, source = "", sources = {} }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        utils = utils_stub({
+            getenv = env_stub("C:/App", "C:/Pub"),
+            read_file = function()
+                return nil
+            end,
+            write_file = function(path, contents)
+                state.writes[#state.writes + 1] = { path = path, contents = contents }
+                state.exists[path] = true
+                return true
+            end,
+        }),
+    })
+
+    local loaded, main = pcall(require, "main")
+    if not loaded then
+        restore(saved)
+        report("loads: backend/main.lua for the schema location test", false, main)
+        return
+    end
+
+    local probe = main.emulator_probe({
+        shortcutAppId = SHORTCUT_ID,
+        steamAppId = STEAM_ID,
+        exePath = EXE,
+    })
+    report(
+        "a sibling emulator DLL is found",
+        contains(probe, '"dllExists":true') and contains(probe, "Win64Shared"),
+        probe
+    )
+    report(
+        "the schema path follows the DLL, not the exe",
+        contains(probe, "Win64Shared") and contains(probe, "achievements.json") and not contains(probe, "Win64MasterMasterSteamPGO\\\\steam_settings"),
+        probe
+    )
+
+    local write = main.emulator_write_schema({
+        exePath = EXE,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "the schema is written next to the DLL",
+        contains(write, '"ok":true') and #state.writes == 1 and state.writes[1].path == SCHEMA,
+        tostring(write) .. " writes=" .. tostring(#state.writes)
+    )
+    report(
+        "the emulator's own steam_settings folder is created",
+        #state.created == 1 and state.created[1] == SETTINGS,
+        table.concat(state.created, ",")
+    )
+
+    restore(saved)
+end
+
+-- 9. #15: utils first, CRT io/os fallback for old builds and non-ASCII paths.
 local function test_io_fallback(report)
     local STEAM = "C:/Игры/Steam"
     local LOGINUSERS = STEAM .. "/config/loginusers.vdf"
@@ -1822,6 +1948,7 @@ function M.run(report, support)
         { name = "emulator paths and stamp", body = test_emulator_paths_and_stamp },
         { name = "account context", body = test_get_context },
         { name = "emulator probe", body = test_emulator_probe },
+        { name = "emulator schema location", body = test_emulator_schema_location },
         { name = "overlay migration", body = test_overlay_migration },
         { name = "overlay loader", body = test_overlay_loader },
         { name = "overlay icons", body = test_overlay_icons },

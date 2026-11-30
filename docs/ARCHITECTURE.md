@@ -278,7 +278,12 @@ the shortcut AppID second, and the watcher polls both.
 
 GSE/Goldberg need a schema to answer `GetAchievement`: with an empty defined
 list the call returns false and the game refuses to unlock anything. The schema
-is the array in `steam_settings\achievements.json` next to the executable.
+is the array in `steam_settings\achievements.json` next to the emulator's
+`steam_api64.dll`. That DLL is looked up next to the executable first, then in
+`_storage_`, then in a sibling folder: KCD2's RUNE build keeps
+`steam_api64.dll` and `steam_emu.ini` in `Bin\Win64Shared` while the game runs
+from `Bin\Win64MasterMasterSteamPGO`, and the emulator reads its settings from
+the DLL's folder, not the exe's.
 
 The panel probes this read-only: the launch path from
 `appDetailsStore.GetAppDetails`, `steam_api64.dll`, whether it looks like

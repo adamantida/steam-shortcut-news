@@ -440,6 +440,91 @@ local function read_emulator_progress(appid)
     }
 end
 
+---The emulator's steam_api64.dll (or steam_api.dll). It normally sits next to
+---the executable, but some builds keep it in a sibling folder: KCD2's RUNE
+---release puts steam_api64.dll in Bin\Win64Shared while the game runs from
+---Bin\Win64MasterMasterSteamPGO. The DLL folder is also where that emulator
+---reads steam_emu.ini and steam_settings, so the schema has to go there.
+---@param exe_dir string
+---@return string|nil
+local function find_emulator_dll(exe_dir)
+    if type(exe_dir) ~= "string" or exe_dir == "" then
+        return nil
+    end
+
+    local names = { "steam_api64.dll", "steam_api.dll" }
+    for _, name in ipairs(names) do
+        local direct = path_join(exe_dir, name)
+        if path_exists(direct) then
+            return direct
+        end
+    end
+
+    local storage = path_join(exe_dir, "_storage_")
+    for _, name in ipairs(names) do
+        local stored = path_join(storage, name)
+        if path_exists(stored) then
+            return stored
+        end
+    end
+
+    -- Sibling folders, checked without recursing: the game's parent directory
+    -- can hold a whole library, so only a handful of candidate folders are
+    -- probed. fs.list is used when the client exposes it; the fixed names cover
+    -- the known layouts (Unreal Bin\Win64Shared, _storage_, plain bin folders).
+    local parent = path_dirname(exe_dir)
+    if not parent then
+        return nil
+    end
+
+    local candidates = { parent }
+    for _, name in ipairs({ "Win64Shared", "Win64", "x64", "Bin", "bin", "_storage_" }) do
+        candidates[#candidates + 1] = path_join(parent, name)
+    end
+    if type(fs.list) == "function" then
+        local called, entries = pcall(fs.list, parent)
+        if called and type(entries) == "table" then
+            local seen = 0
+            for _, entry in ipairs(entries) do
+                seen = seen + 1
+                if seen > 200 then
+                    break
+                end
+                local path = type(entry) == "table" and entry.path or entry
+                if type(path) == "string" and path ~= "" then
+                    candidates[#candidates + 1] = path
+                end
+            end
+        end
+    end
+
+    local fallback = nil
+    local checked = 0
+    for _, dir in ipairs(candidates) do
+        checked = checked + 1
+        if checked > 260 then
+            break
+        end
+        if dir ~= exe_dir then
+            for _, name in ipairs(names) do
+                local candidate = path_join(dir, name)
+                if path_exists(candidate) then
+                    -- A folder with steam_emu.ini or steam_settings is the one
+                    -- the emulator actually owns; prefer it over a stray copy.
+                    if path_exists(path_join(dir, "steam_emu.ini"))
+                        or path_exists(path_join(dir, "steam_settings")) then
+                        return candidate
+                    end
+                    if not fallback and name == "steam_api64.dll" then
+                        fallback = candidate
+                    end
+                end
+            end
+        end
+    end
+    return fallback
+end
+
 ---Explain how a shortcut's game talks to the local emulator and what is missing
 ---for achievements. Read-only: nothing is created or changed here.
 ---@param payload string JSON { shortcutAppId, steamAppId, exePath }
@@ -487,17 +572,17 @@ function emulator_probe(payload)
         return json.encode({ ok = false, reason = "exe-dir-missing", exePath = exe_path })
     end
 
-    local dll_path = path_join(exe_dir, "steam_api64.dll")
-    local dll_exists = path_exists(dll_path)
-    if not dll_exists then
-        local dll32_path = path_join(exe_dir, "steam_api.dll")
-        if path_exists(dll32_path) then
-            dll_path = dll32_path
-            dll_exists = true
-        end
+    -- The emulator DLL may live next to the exe or in a sibling folder; its
+    -- directory is where the emulator reads steam_emu.ini and steam_settings.
+    local dll_path = find_emulator_dll(exe_dir)
+    local dll_exists = dll_path ~= nil
+    local dll_dir = exe_dir
+    if dll_path then
+        dll_dir = path_dirname(dll_path) or exe_dir
     end
 
-    local settings_dir = path_join(exe_dir, "steam_settings")
+    local settings_dir = path_join(dll_dir, "steam_settings")
+    local exe_settings_exists = path_exists(path_join(exe_dir, "steam_settings"))
     local settings_exists = path_exists(settings_dir)
     local schema_path = path_join(settings_dir, "achievements.json")
     local schema_exists = path_exists(schema_path)
@@ -538,6 +623,7 @@ function emulator_probe(payload)
     -- also report no progress (private profile).
     local evidence = progress.entries > 0
         or settings_exists
+        or exe_settings_exists
         or schema_exists
         or appid_state ~= "missing"
 
@@ -562,7 +648,7 @@ function emulator_probe(payload)
     })
 end
 
----Write the Steam achievement schema next to the game so the emulator can answer
+---Write the Steam achievement schema next to the emulator's DLL so it can answer
 ---GetAchievement. Creates only steam_settings/achievements.json and never
 ---overwrites an existing schema.
 ---@param payload string JSON { exePath: string, achievements: table[] }
@@ -590,10 +676,11 @@ function emulator_write_schema(payload)
     if not exe_dir then
         return json.encode({ ok = false, reason = "exe-dir-missing" })
     end
-    if not path_exists(path_join(exe_dir, "steam_api64.dll"))
-        and not path_exists(path_join(exe_dir, "steam_api.dll")) then
+    local dll_path = find_emulator_dll(exe_dir)
+    if not dll_path then
         return json.encode({ ok = false, reason = "no-emulator" })
     end
+    local dll_dir = path_dirname(dll_path) or exe_dir
 
     local normalized = {}
     for index = 1, #list do
@@ -609,7 +696,7 @@ function emulator_write_schema(payload)
         }
     end
 
-    local settings_dir = path_join(exe_dir, "steam_settings")
+    local settings_dir = path_join(dll_dir, "steam_settings")
     local schema_path = path_join(settings_dir, "achievements.json")
     if path_exists(schema_path) then
         return json.encode({ ok = true, wrote = false, reason = "exists", path = schema_path, count = #normalized })
