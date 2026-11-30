@@ -36,6 +36,12 @@ A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where 
 
 <p align="center"><em>The same game in D3D11. The overlay draws the unlock toast over the game itself, with the achievement art downloaded from the Steam CDN.</em></p>
 
+<p align="center">
+  <img src="./assets/readme/in-game-toast-goldberg.jpg" width="100%" alt="Cat Mail Co. on Goldberg: the same overlay toast, this time reading the unlock from the Goldberg store">
+</p>
+
+<p align="center"><em>Cat Mail Co. on Goldberg. The same overlay and the same card — this unlock was read from a different emulator store.</em></p>
+
 ## How it works
 
 <p align="center">
