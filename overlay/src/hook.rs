@@ -209,12 +209,14 @@ pub unsafe fn install_flip() -> windows::core::Result<()> {
     {
         let queue_vtable = *(queue.as_raw() as *const *const usize);
         let execute = *queue_vtable.add(EXECUTE_COMMAND_LISTS_SLOT);
+        let frozen = ThreadFreeze::new();
         let raw = retour::RawDetour::new(
             execute as *const (),
             execute_command_lists_detour as *const (),
         )
         .map_err(detour_error)?;
         raw.enable().map_err(detour_error)?;
+        drop(frozen);
         EXECUTE_ORIGINAL.store(raw.trampoline() as *const () as usize, Ordering::SeqCst);
         std::mem::forget(raw);
     }
@@ -296,13 +298,77 @@ unsafe fn hook_one(
         crate::log::write("present: both hook slots are taken");
         return Ok(());
     };
+    // Every other thread is frozen while the prologue is rewritten: a thread
+    // executing those bytes during the patch crashes the game (DD2 did exactly
+    // that, at a different address every run).
+    let frozen = ThreadFreeze::new();
     let raw = retour::RawDetour::new(target as *const (), detour).map_err(detour_error)?;
     raw.enable().map_err(detour_error)?;
+    drop(frozen);
     slot.target.store(target, Ordering::SeqCst);
     slot.original
         .store(raw.trampoline() as *const () as usize, Ordering::SeqCst);
     std::mem::forget(raw);
     Ok(())
+}
+
+/// Suspends every other thread of the process until it is dropped.
+struct ThreadFreeze {
+    handles: Vec<windows::Win32::Foundation::HANDLE>,
+}
+
+impl ThreadFreeze {
+    unsafe fn new() -> Self {
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+            THREADENTRY32,
+        };
+        use windows::Win32::System::Threading::{
+            GetCurrentProcessId, GetCurrentThreadId, OpenThread, SuspendThread,
+            THREAD_SUSPEND_RESUME,
+        };
+
+        let mut handles = Vec::new();
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else {
+            return Self { handles };
+        };
+        let process = GetCurrentProcessId();
+        let current = GetCurrentThreadId();
+        let mut entry = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        if Thread32First(snapshot, &mut entry).is_ok() {
+            loop {
+                if entry.th32OwnerProcessID == process && entry.th32ThreadID != current {
+                    if let Ok(handle) = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) {
+                        if SuspendThread(handle) != u32::MAX {
+                            handles.push(handle);
+                            continue;
+                        }
+                        let _ = windows::Win32::Foundation::CloseHandle(handle);
+                    }
+                }
+                if Thread32Next(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snapshot);
+        Self { handles }
+    }
+}
+
+impl Drop for ThreadFreeze {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::ResumeThread;
+        for handle in self.handles.drain(..) {
+            unsafe {
+                let _ = ResumeThread(handle);
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+        }
+    }
 }
 
 /// The detour crate has its own error type; log it and answer with a plain
