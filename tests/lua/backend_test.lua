@@ -67,6 +67,19 @@ local function contains(text, needle)
     return type(text) == "string" and string.find(text, needle, 1, true) ~= nil
 end
 
+local function count_of(text, needle)
+    local total = 0
+    local start = 1
+    while true do
+        local found = string.find(text, needle, start, true)
+        if not found then
+            return total
+        end
+        total = total + 1
+        start = found + #needle
+    end
+end
+
 local function quiet_logger(sink)
     local function push(_, ...)
         if not sink then
@@ -1900,6 +1913,47 @@ local function test_overlay_icons(report)
         report("manifest drops a bad name", not contains(written, "bad name"), written)
         report("manifest drops a foreign host", not contains(written, "evil.example.com"), written)
         report("manifest drops a relative path", not contains(written, "steam_settings"), written)
+
+        -- Rarity: an optional Steam global percent rides along with the entry.
+        -- Only a finite number in 0..100 is written; anything else is omitted.
+        local cdn = "https://shared.fastly.steamstatic.com/community_assets/images/apps/3204330/"
+        local percent_result = main.overlay_icons({
+            exePath = exe,
+            steamAppId = 3204330,
+            icons = {
+                { name = "rare_unlock", icon = cdn .. "rare.jpg", percent = 4.2 },
+                { name = "common_unlock", icon = cdn .. "common.jpg", percent = 72.5 },
+                { name = "free_unlock", icon = cdn .. "free.jpg", percent = 0 },
+                { name = "no_percent", icon = cdn .. "none.jpg" },
+                { name = "nan_percent", icon = cdn .. "nan.jpg", percent = 0 / 0 },
+                { name = "negative_percent", icon = cdn .. "negative.jpg", percent = -1 },
+                { name = "over_percent", icon = cdn .. "over.jpg", percent = 101 },
+                { name = "string_percent", icon = cdn .. "string.jpg", percent = "rare" },
+            },
+        })
+        report("overlay_icons accepts a percent", contains(percent_result, '"ok":true'), percent_result)
+
+        local percent_manifest = files[manifest] or ""
+        report("manifest writes a valid percent", contains(percent_manifest, '"percent":4.2'), percent_manifest)
+        report("manifest writes a common percent", contains(percent_manifest, '"percent":72.5'), percent_manifest)
+        report("manifest keeps a zero percent", contains(percent_manifest, '"percent":0'), percent_manifest)
+        report(
+            "manifest drops invalid percents",
+            count_of(percent_manifest, '"percent"') == 3
+                and not contains(percent_manifest, '"percent":-1')
+                and not contains(percent_manifest, '"percent":101')
+                and not contains(percent_manifest, '"percent":"rare"'),
+            percent_manifest
+        )
+        report(
+            "manifest keeps entries whose percent was dropped",
+            contains(percent_manifest, '"nan_percent"')
+                and contains(percent_manifest, '"negative_percent"')
+                and contains(percent_manifest, '"over_percent"')
+                and contains(percent_manifest, '"string_percent"')
+                and contains(percent_manifest, '"no_percent"'),
+            percent_manifest
+        )
 
         local status = main.overlay_status({ exePath = exe })
         report("status reports the manifest", contains(status, '"manifest":true'), status)

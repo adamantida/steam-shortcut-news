@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
@@ -41,10 +41,50 @@ struct Entry {
     icon: String,
     #[serde(default)]
     gray: String,
+    /// Steam global unlock percentage, when the plugin supplied one. Older
+    /// manifests have no field; a malformed value only drops that entry.
+    #[serde(default, deserialize_with = "loose_percent")]
+    percent: Option<f32>,
+}
+
+/// Read a percentage leniently: a string, NaN, an out-of-range number or any
+/// other wrong type becomes `None` instead of failing the whole manifest, so
+/// one bad value cannot hide every icon or percentage around it.
+fn loose_percent<'de, D>(deserializer: D) -> Result<Option<f32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_f64().and_then(|value| {
+        let value = value as f32;
+        if value.is_finite() && (0.0..=100.0).contains(&value) {
+            Some(value)
+        } else {
+            None
+        }
+    }))
+}
+
+/// Name -> global unlock percentage from an `icons.json` manifest. Entries
+/// without a usable percentage are skipped, and a malformed manifest yields an
+/// empty map; the caller decides whether to replace what it already has.
+pub fn percentages_from_manifest(text: &str) -> HashMap<String, f32> {
+    let Ok(manifest) = serde_json::from_str::<Manifest>(text) else {
+        return HashMap::new();
+    };
+    manifest
+        .icons
+        .into_iter()
+        .filter_map(|(name, entry)| entry.percent.map(|percent| (name, percent)))
+        .collect()
+}
+
+pub fn manifest_path_in(dir: &Path) -> PathBuf {
+    dir.join(MANIFEST)
 }
 
 pub fn manifest_path() -> Option<PathBuf> {
-    crate::state::module_dir().map(|dir| dir.join(MANIFEST))
+    crate::state::module_dir().map(|dir| manifest_path_in(&dir))
 }
 
 pub fn cache_dir() -> Option<PathBuf> {
@@ -311,7 +351,8 @@ fn download(url: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        extension_from_url, host_allowed, magic_extension, magic_ok, safe_name, EXTENSIONS,
+        extension_from_url, host_allowed, magic_extension, magic_ok, percentages_from_manifest,
+        safe_name, EXTENSIONS,
     };
 
     #[test]
@@ -352,5 +393,31 @@ mod tests {
         assert!(!magic_ok(b"<html>error</html>"));
         assert_eq!(magic_extension(&[0xFF, 0xD8, 0xFF]), Some(".jpg"));
         assert_eq!(magic_extension(b"<html>"), None);
+    }
+
+    #[test]
+    fn manifest_percentages_keep_only_valid_values() {
+        let json = r#"{
+            "appid": "3204330",
+            "icons": {
+                "normal": { "icon": "https://shared.fastly.steamstatic.com/a.jpg", "percent": 4.5 },
+                "free": { "icon": "https://shared.fastly.steamstatic.com/z.jpg", "percent": 0 },
+                "missing": { "icon": "https://shared.fastly.steamstatic.com/b.jpg" },
+                "negative": { "icon": "https://shared.fastly.steamstatic.com/c.jpg", "percent": -1 },
+                "over": { "icon": "https://shared.fastly.steamstatic.com/d.jpg", "percent": 101 },
+                "text": { "icon": "https://shared.fastly.steamstatic.com/e.jpg", "percent": "rare" },
+                "null": { "icon": "https://shared.fastly.steamstatic.com/f.jpg", "percent": null }
+            }
+        }"#;
+        let percentages = percentages_from_manifest(json);
+        assert_eq!(percentages.len(), 2);
+        assert_eq!(percentages.get("normal"), Some(&4.5));
+        assert_eq!(percentages.get("free"), Some(&0.0));
+        assert!(!percentages.contains_key("missing"));
+        assert!(!percentages.contains_key("negative"));
+        assert!(!percentages.contains_key("over"));
+        assert!(!percentages.contains_key("text"));
+        assert!(!percentages.contains_key("null"));
+        assert!(percentages_from_manifest("not json").is_empty());
     }
 }

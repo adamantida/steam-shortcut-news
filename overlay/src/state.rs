@@ -55,6 +55,9 @@ pub struct Toast {
     pub description: String,
     pub game: String,
     pub icon: Option<PathBuf>,
+    /// Steam global unlock percentage is at or below 10, so the renderer may
+    /// draw the rare treatment. Unknown rarity is never rare.
+    pub rare: bool,
     pub created: Instant,
     pub duration: Duration,
 }
@@ -76,6 +79,7 @@ static CONFIG: OnceLock<RwLock<Config>> = OnceLock::new();
 static MODULE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 static TOASTS: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
 static SCHEMA: OnceLock<RwLock<HashMap<String, SchemaEntry>>> = OnceLock::new();
+static PERCENTAGES: OnceLock<RwLock<HashMap<String, f32>>> = OnceLock::new();
 
 pub fn load_config(module_dir: Option<&Path>) {
     let _ = MODULE_DIR.set(module_dir.map(|p| p.to_path_buf()));
@@ -91,6 +95,7 @@ pub fn load_config(module_dir: Option<&Path>) {
             crate::log::write("config file missing, using defaults");
         }
         load_schema(dir);
+        load_percentages(dir);
     }
     let lock = CONFIG.get_or_init(|| RwLock::new(Config::default()));
     if let Ok(mut guard) = lock.write() {
@@ -186,6 +191,32 @@ pub fn schema_entry(name: &str) -> Option<SchemaEntry> {
     SCHEMA
         .get()
         .and_then(|lock| lock.read().ok().and_then(|guard| guard.get(name).cloned()))
+}
+
+/// Load the achievement rarity map from `icons.json`. The watcher calls this
+/// again when the manifest changes during play, so a sync needs no restart.
+pub fn load_percentages(module_dir: &Path) {
+    let path = crate::icons::manifest_path_in(module_dir);
+    let Ok(text) = std::fs::read_to_string(path) else { return };
+    // The plugin writes the manifest in place, so a half-written file must not
+    // wipe the rarity the overlay already knows: only valid JSON replaces it.
+    if serde_json::from_str::<serde_json::Value>(&text).is_err() {
+        crate::log::write("icons: manifest is not valid json, keeping rarity");
+        return;
+    }
+    let map = crate::icons::percentages_from_manifest(&text);
+    let lock = PERCENTAGES.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = map;
+    }
+}
+
+/// Steam global unlock percentage for one achievement, when the manifest
+/// carried a valid value. `None` means unknown, which is not rare.
+pub fn percent_for(name: &str) -> Option<f32> {
+    PERCENTAGES
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|guard| guard.get(name).copied()))
 }
 
 pub fn push_toast(toast: Toast) {

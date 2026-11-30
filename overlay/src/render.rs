@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::core::{w, Interface, PCSTR, PCWSTR};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -14,8 +14,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1Bitmap1,
+    D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1Bitmap1,
     ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
@@ -53,7 +54,59 @@ const TOAST_H: f32 = 108.0;
 const MARGIN: f32 = 16.0;
 const GAP: f32 = 8.0;
 const ICON: f32 = 48.0;
-const ANIMATION_SECONDS: f32 = 0.18;
+
+/// Appear: the card slides in from the right and scales up. Exit: it fades
+/// and drifts a little further right.
+const APPEAR_SECONDS: f32 = 0.42;
+const EXIT_SECONDS: f32 = 0.24;
+const SLIDE_PX: f32 = 34.0;
+const EXIT_SLIDE_PX: f32 = 10.0;
+const SCALE_FROM: f32 = 0.96;
+const ICON_FROM: f32 = 0.86;
+
+/// Stack reflow: how fast a toast eases into its slot, and the longest frame
+/// step it accepts, so a hitch cannot teleport the stack.
+const REFLOW_RATE: f32 = 20.0;
+const MAX_FRAME_SECONDS: f32 = 0.1;
+
+/// Rare treatment: ten thin gold rays and a ring behind the icon. The rays
+/// keep turning for the whole toast, so the halo never freezes.
+const RAY_COUNT: usize = 10;
+const RAY_INNER: f32 = 24.0;
+const RAY_LENGTH_FROM: f32 = 26.0;
+const RAY_LENGTH_TO: f32 = 40.0;
+const RAY_WIDTH: f32 = 2.0;
+/// The halo blooms once over this long and then holds its steady alpha; the
+/// card alpha fades it out on the way out.
+const RAY_FADE_SECONDS: f32 = 0.6;
+const RAY_ALPHA: f32 = 0.22;
+/// Degrees per second: a full turn takes about 18 s.
+const RAY_TURN_PER_SECOND: f32 = 20.0;
+
+/// The ring turns the other way (a full turn in about 24 s) and breathes.
+const RING_RADIUS: f32 = 31.0;
+const RING_WIDTH: f32 = 1.5;
+const RING_TURN_PER_SECOND: f32 = -15.0;
+/// A closed circle would hide the turn, so the ring is drawn as dashes.
+const RING_DASHES: usize = 6;
+const RING_DASH_FILL: f32 = 0.45;
+const RING_PULSE_SECONDS: f32 = 1.8;
+const RING_ALPHA_BASE: f32 = 0.18;
+const RING_ALPHA_SWING: f32 = 0.08;
+
+/// Soft static ring that keeps the halo grounded under the moving parts.
+const SOFT_RING_RADIUS: f32 = 26.0;
+const SOFT_RING_TONE: f32 = 0.35;
+
+/// Direct2D identity transform, restored after each card.
+const IDENTITY: Matrix3x2 = Matrix3x2 {
+    M11: 1.0,
+    M12: 0.0,
+    M21: 0.0,
+    M22: 1.0,
+    M31: 0.0,
+    M32: 0.0,
+};
 
 /// Toast palette, built in const context. The card is a true neutral black:
 /// every channel is identical, so it cannot pick up the blue cast the old fill
@@ -63,6 +116,10 @@ const CARD_BORDER: D2D1_COLOR_F = rgba(1.0, 1.0, 1.0, 0.08);
 const CAPTION: D2D1_COLOR_F = rgba(0.60, 0.60, 0.60, 1.0);
 const DESCRIPTION: D2D1_COLOR_F = rgba(0.73, 0.73, 0.73, 1.0);
 const FOOTER: D2D1_COLOR_F = rgba(0.56, 0.56, 0.56, 1.0);
+
+/// The rare halo's gold. It is the only warm colour in the toast and it is
+/// drawn behind the icon, so the neutral palette above stays neutral.
+const GOLD_RAY: D2D1_COLOR_F = rgba(0.894, 0.655, 0.290, 1.0);
 
 /// Soft drop shadow, drawn widest-last: (spread per side, downward offset,
 /// alpha). The largest spread (8.0) stays below `MARGIN` (16.0), so the screen
@@ -82,6 +139,10 @@ pub(crate) struct Renderer {
     title: IDWriteTextFormat,
     small: IDWriteTextFormat,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
+    /// Bottom offset of every toast on screen, keyed by its creation time.
+    /// Easing these is what makes the stack reflow instead of jump.
+    offsets: HashMap<Instant, f32>,
+    last_frame: Option<Instant>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     overlay_texture: Option<ID3D11Texture2D>,
@@ -271,6 +332,8 @@ impl Renderer {
             title,
             small,
             icons: HashMap::new(),
+            offsets: HashMap::new(),
+            last_frame: None,
             device: device.clone(),
             context: context.clone(),
             overlay_texture: None,
@@ -351,6 +414,9 @@ impl Renderer {
         if toasts.is_empty() {
             return Ok(false);
         }
+        let now = Instant::now();
+        let dt = frame_delta(self.last_frame, now);
+        self.last_frame = Some(now);
         self.ensure_overlay(width, height)?;
 
         if let Some(target) = &self.overlay_target {
@@ -371,8 +437,10 @@ impl Renderer {
                 &mut self.icons,
                 &self.wic,
                 &toasts,
+                &mut self.offsets,
                 width as f32,
                 height as f32,
+                dt,
             );
             self.d2d.EndDraw(None, None)?;
             self.d2d.SetTarget(None);
@@ -520,6 +588,196 @@ pub(crate) unsafe fn make_format(
     Ok(format)
 }
 
+/// One frame of a toast's animation: a fade, a horizontal slide and the two
+/// pop-in scales. All of it is pure, so the timing is testable without a
+/// device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ToastMotion {
+    pub alpha: f32,
+    /// Horizontal offset in pixels; the card slides in from the right and
+    /// drifts a little further right as it leaves.
+    pub dx: f32,
+    /// Card scale, about the card centre.
+    pub scale: f32,
+    /// Icon scale, about the icon centre and composed with the card scale.
+    pub icon_scale: f32,
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Cubic ease-out with a small overshoot. The card and the icon use it so the
+/// pop lands a touch past its resting size before it settles.
+fn ease_out_back(t: f32) -> f32 {
+    const C1: f32 = 1.70158;
+    const C3: f32 = C1 + 1.0;
+    let t = t.clamp(0.0, 1.0);
+    1.0 + C3 * (t - 1.0).powi(3) + C1 * (t - 1.0).powi(2)
+}
+
+/// Where a toast is at age seconds into a total second life.
+pub(crate) fn toast_motion(age: f32, total: f32) -> ToastMotion {
+    let appear = (age / APPEAR_SECONDS).clamp(0.0, 1.0);
+    let exit = ((total - age) / EXIT_SECONDS).clamp(0.0, 1.0);
+    let slide_in = 1.0 - ease_out_cubic(appear);
+    let slide_out = 1.0 - ease_out_cubic(exit);
+    ToastMotion {
+        alpha: ease_out_cubic(appear) * ease_out_cubic(exit),
+        dx: slide_in * SLIDE_PX + slide_out * EXIT_SLIDE_PX,
+        scale: SCALE_FROM + (1.0 - SCALE_FROM) * ease_out_back(appear),
+        icon_scale: ICON_FROM + (1.0 - ICON_FROM) * ease_out_back(appear),
+    }
+}
+
+/// Exponential smoothing factor for one frame: 1 - exp(-dt * 20).
+fn reflow_step(dt: f32) -> f32 {
+    1.0 - (-dt.clamp(0.0, MAX_FRAME_SECONDS) * REFLOW_RATE).exp()
+}
+
+/// Ease a stack offset toward its slot. The factor never exceeds one, so the
+/// stack can approach its slot but never overshoot it.
+fn reflow(current: f32, target: f32, dt: f32) -> f32 {
+    current + (target - current) * reflow_step(dt)
+}
+
+/// Seconds since the previous frame, clamped so a long hitch cannot jump the
+/// stack. The first frame starts at zero: nothing moves before there is a
+/// previous frame to measure against.
+pub(crate) fn frame_delta(last: Option<Instant>, now: Instant) -> f32 {
+    match last {
+        Some(last) => now
+            .saturating_duration_since(last)
+            .as_secs_f32()
+            .clamp(0.0, MAX_FRAME_SECONDS),
+        None => 0.0,
+    }
+}
+
+/// Rotation of the rays in radians at age seconds. It only ever grows, so the
+/// halo keeps turning for as long as the toast lives.
+fn ray_turn(age: f32) -> f32 {
+    age.max(0.0) * RAY_TURN_PER_SECOND.to_radians()
+}
+
+/// Rotation of the ring in radians at age seconds; it turns the other way.
+fn ring_turn(age: f32) -> f32 {
+    age.max(0.0) * RING_TURN_PER_SECOND.to_radians()
+}
+
+/// Alpha of the rare halo: it blooms over RAY_FADE_SECONDS and then holds for
+/// the rest of the toast. The card alpha fades it out on the way out.
+fn ray_envelope(age: f32) -> f32 {
+    if !(age > 0.0) {
+        return 0.0;
+    }
+    RAY_ALPHA * ease_out_cubic((age / RAY_FADE_SECONDS).min(1.0))
+}
+
+/// Soft breath of the ring: RING_ALPHA_BASE +/- RING_ALPHA_SWING with a
+/// RING_PULSE_SECONDS period. It never reaches zero and never outshines the
+/// rays.
+fn ring_alpha(age: f32) -> f32 {
+    let phase = std::f32::consts::TAU * age.max(0.0) / RING_PULSE_SECONDS;
+    RING_ALPHA_BASE + RING_ALPHA_SWING * phase.sin()
+}
+
+/// The ten ray segments of one halo frame, already clipped to the card. The
+/// rays grow in over RAY_FADE_SECONDS and turn for the whole toast.
+fn ray_segments(centre: Vector2, card: D2D_RECT_F, age: f32) -> Vec<(Vector2, Vector2)> {
+    let age = age.max(0.0);
+    let grow = ease_out_cubic((age / RAY_FADE_SECONDS).min(1.0));
+    let length = RAY_LENGTH_FROM + (RAY_LENGTH_TO - RAY_LENGTH_FROM) * grow;
+    let turn = ray_turn(age);
+    let mut segments = Vec::with_capacity(RAY_COUNT);
+    for index in 0..RAY_COUNT {
+        let angle = turn + index as f32 * std::f32::consts::TAU / RAY_COUNT as f32;
+        let (sin, cos) = (angle.sin(), angle.cos());
+        let start = Vector2 {
+            X: centre.X + cos * RAY_INNER,
+            Y: centre.Y + sin * RAY_INNER,
+        };
+        let end = Vector2 {
+            X: centre.X + cos * (RAY_INNER + length),
+            Y: centre.Y + sin * (RAY_INNER + length),
+        };
+        // The icon sits close to the card edge, so a full-length ray would
+        // leave the card. Clip it here as well as by the D2D clip, so the
+        // geometry stays inside the card by construction.
+        if let Some(segment) = clip_segment(start, end, card) {
+            segments.push(segment);
+        }
+    }
+    segments
+}
+
+/// Clip a segment to an axis-aligned rectangle (Liang-Barsky). None when the
+/// segment does not touch the rectangle at all.
+fn clip_segment(start: Vector2, end: Vector2, rect: D2D_RECT_F) -> Option<(Vector2, Vector2)> {
+    let dx = end.X - start.X;
+    let dy = end.Y - start.Y;
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+    for (p, q) in [
+        (-dx, start.X - rect.left),
+        (dx, rect.right - start.X),
+        (-dy, start.Y - rect.top),
+        (dy, rect.bottom - start.Y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    Some((
+        Vector2 {
+            X: start.X + dx * t0,
+            Y: start.Y + dy * t0,
+        },
+        Vector2 {
+            X: start.X + dx * t1,
+            Y: start.Y + dy * t1,
+        },
+    ))
+}
+/// The ring, drawn as short dashes: a closed circle would make its turn
+/// invisible, and the gaps are what the eye tracks. Each dash is a chord, so
+/// they stay short enough that the chord cannot be told from an arc.
+fn ring_dashes(centre: Vector2, radius: f32, turn: f32) -> Vec<(Vector2, Vector2)> {
+    let slot = std::f32::consts::TAU / RING_DASHES as f32;
+    let mut dashes = Vec::with_capacity(RING_DASHES);
+    for index in 0..RING_DASHES {
+        let start = turn + index as f32 * slot;
+        let end = start + slot * RING_DASH_FILL;
+        dashes.push((
+            Vector2 {
+                X: centre.X + start.cos() * radius,
+                Y: centre.Y + start.sin() * radius,
+            },
+            Vector2 {
+                X: centre.X + end.cos() * radius,
+                Y: centre.Y + end.sin() * radius,
+            },
+        ));
+    }
+    dashes
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn draw_toasts(
     dwrite: &IDWriteFactory,
@@ -530,22 +788,39 @@ pub(crate) unsafe fn draw_toasts(
     icons: &mut HashMap<PathBuf, ID2D1Bitmap>,
     wic: &IWICImagingFactory,
     toasts: &[Toast],
+    offsets: &mut HashMap<Instant, f32>,
     width: f32,
     height: f32,
+    dt: f32,
 ) {
+    // Newest first: index 0 is the toast that just appeared, and every older
+    // one sits one slot lower.
+    let stacked: Vec<&Toast> = toasts.iter().rev().collect();
+
+    // A toast that left the screen must not leave its offset behind, or the
+    // next unlock would start from the old position.
+    let active: Vec<Instant> = stacked.iter().map(|toast| toast.created).collect();
+    offsets.retain(|created, _| active.contains(created));
+
+    // Reflow before drawing, so a toast that is still easing toward its slot
+    // is drawn where it is now, not where it will end up.
+    for (index, toast) in stacked.iter().enumerate() {
+        let target = MARGIN + index as f32 * (TOAST_H + GAP);
+        let offset = offsets.entry(toast.created).or_insert(target);
+        *offset = reflow(*offset, target, dt);
+    }
+
     let now = Instant::now();
-    for (index, toast) in toasts.iter().rev().enumerate() {
+    for toast in &stacked {
         let age = now.duration_since(toast.created).as_secs_f32();
         let total = toast.duration.as_secs_f32();
-        let appear = (age / ANIMATION_SECONDS).min(1.0);
-        let exit = ((total - age) / ANIMATION_SECONDS).min(1.0).max(0.0);
-        let alpha = appear * exit;
-        if alpha <= 0.0 {
+        let motion = toast_motion(age, total);
+        if motion.alpha <= 0.0 {
             continue;
         }
-        let offset = (1.0 - appear) * 36.0;
-        let bottom = MARGIN + index as f32 * (TOAST_H + GAP);
-        let left = width - MARGIN - TOAST_W + offset;
+        let alpha = motion.alpha;
+        let bottom = offsets.get(&toast.created).copied().unwrap_or(MARGIN);
+        let left = width - MARGIN - TOAST_W + motion.dx;
         let top = height - bottom - TOAST_H;
         let rect = D2D_RECT_F {
             left,
@@ -553,6 +828,14 @@ pub(crate) unsafe fn draw_toasts(
             right: left + TOAST_W,
             bottom: top + TOAST_H,
         };
+        let centre = Vector2 {
+            X: left + TOAST_W * 0.5,
+            Y: top + TOAST_H * 0.5,
+        };
+
+        // The whole card moves as one piece: the shadow, the plate, the halo
+        // and the icon share one scale about the card centre and one slide.
+        context.SetTransform(&card_transform(centre, motion.scale, motion.dx));
 
         // A soft drop shadow instead of a hard offset plate: four stacked
         // rounded rects, each wider, lower and fainter than the one before.
@@ -583,6 +866,26 @@ pub(crate) unsafe fn draw_toasts(
             right: left + 12.0 + ICON,
             bottom: top + 30.0 + ICON,
         };
+        let icon_centre = Vector2 {
+            X: left + 12.0 + ICON * 0.5,
+            Y: top + 30.0 + ICON * 0.5,
+        };
+
+        // The rare halo goes behind the icon bitmap and stays inside the card
+        // clip that is already pushed.
+        if toast.rare {
+            draw_rays(context, icon_centre, rect, age, alpha);
+        }
+
+        // The icon pops in harder than the card, so it gets its own scale
+        // about its own centre, composed with the card transform.
+        context.SetTransform(&icon_transform(
+            centre,
+            icon_centre,
+            motion.scale,
+            motion.icon_scale,
+            motion.dx,
+        ));
         let mut drew_icon = false;
         if let Some(path) = &toast.icon {
             if let Ok(bitmap) = icon_bitmap(context, wic, icons, path) {
@@ -599,6 +902,7 @@ pub(crate) unsafe fn draw_toasts(
         if !drew_icon {
             fill(context, &rounded(icon_rect, 4.0), rgba(0.24, 0.24, 0.24, alpha));
         }
+        context.SetTransform(&card_transform(centre, motion.scale, motion.dx));
 
         let text_left = left + 12.0 + ICON + 12.0;
         let text_width = TOAST_W - (ICON + 36.0);
@@ -666,6 +970,78 @@ pub(crate) unsafe fn draw_toasts(
         }
 
         context.PopAxisAlignedClip();
+        // The next toast sets its own transform; this keeps the render target
+        // clean if anything else is drawn after the stack.
+        context.SetTransform(&IDENTITY);
+    }
+}
+
+/// Scale about a point plus a horizontal slide, as a Direct2D matrix.
+fn card_transform(centre: Vector2, scale: f32, dx: f32) -> Matrix3x2 {
+    Matrix3x2 {
+        M11: scale,
+        M12: 0.0,
+        M21: 0.0,
+        M22: scale,
+        M31: centre.X * (1.0 - scale) + dx,
+        M32: centre.Y * (1.0 - scale),
+    }
+}
+
+/// The card transform with the icon's own pop-in scale composed in, about the
+/// icon centre, so the icon grows in place instead of drifting.
+fn icon_transform(
+    centre: Vector2,
+    icon_centre: Vector2,
+    scale: f32,
+    icon_scale: f32,
+    dx: f32,
+) -> Matrix3x2 {
+    let combined = scale * icon_scale;
+    Matrix3x2 {
+        M11: combined,
+        M12: 0.0,
+        M21: 0.0,
+        M22: combined,
+        M31: centre.X * (1.0 - scale) + dx + icon_centre.X * scale * (1.0 - icon_scale),
+        M32: centre.Y * (1.0 - scale) + icon_centre.Y * scale * (1.0 - icon_scale),
+    }
+}
+
+/// The rare treatment: ten thin gold rays, a soft inner ring and a dashed ring
+/// that turns the other way and breathes, all behind the icon. Everything is
+/// drawn inside the card clip and lives as long as the toast does.
+unsafe fn draw_rays(
+    context: &ID2D1RenderTarget,
+    centre: Vector2,
+    card: D2D_RECT_F,
+    age: f32,
+    alpha: f32,
+) {
+    let envelope = ray_envelope(age);
+    if envelope <= 0.0 || alpha <= 0.0 {
+        return;
+    }
+    if let Ok(brush) = solid(context, fade(GOLD_RAY, envelope * alpha)) {
+        for (start, end) in ray_segments(centre, card, age) {
+            context.DrawLine(start, end, &brush, RAY_WIDTH, None::<&ID2D1StrokeStyle>);
+        }
+    }
+    // The soft ring keeps the halo grounded while the rays turn.
+    let soft = D2D1_ELLIPSE {
+        point: centre,
+        radiusX: SOFT_RING_RADIUS,
+        radiusY: SOFT_RING_RADIUS,
+    };
+    if let Ok(brush) = solid(context, fade(GOLD_RAY, envelope * alpha * SOFT_RING_TONE)) {
+        context.DrawEllipse(&soft, &brush, RING_WIDTH, None::<&ID2D1StrokeStyle>);
+    }
+    // The dashed ring counter-rotates and pulses; the icon goes on top.
+    let pulse = ring_alpha(age) * alpha;
+    if let Ok(brush) = solid(context, fade(GOLD_RAY, pulse)) {
+        for (start, end) in ring_dashes(centre, RING_RADIUS, ring_turn(age)) {
+            context.DrawLine(start, end, &brush, RING_WIDTH, None::<&ID2D1StrokeStyle>);
+        }
     }
 }
 
@@ -792,6 +1168,7 @@ unsafe fn icon_bitmap(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     /// The palette is neutral black: every channel is identical, so the toast
     /// cannot pick up a tint of any hue.
@@ -832,6 +1209,350 @@ mod tests {
         assert!(
             widest < MARGIN - 4.0,
             "the widest shadow ({widest}) must stay inside the margin ({MARGIN})"
+        );
+    }
+
+    /// The same 340 x 108 card the renderer draws, with the icon where it
+    /// always sits: 12 px from the left edge and 30 px from the top.
+    fn card_box() -> D2D_RECT_F {
+        D2D_RECT_F {
+            left: 100.0,
+            top: 40.0,
+            right: 440.0,
+            bottom: 148.0,
+        }
+    }
+
+    fn icon_centre_of(card: D2D_RECT_F) -> Vector2 {
+        Vector2 {
+            X: card.left + 12.0 + ICON * 0.5,
+            Y: card.top + 30.0 + ICON * 0.5,
+        }
+    }
+
+    #[test]
+    fn gold_ray_is_warm() {
+        assert!(
+            GOLD_RAY.r > GOLD_RAY.g && GOLD_RAY.g > GOLD_RAY.b,
+            "the rare halo must stay gold: {GOLD_RAY:?}"
+        );
+        assert!(GOLD_RAY.a > 0.0);
+    }
+    #[test]
+    fn appear_alpha_rises_monotonically() {
+        let total = 4.0;
+        let mut previous = 0.0;
+        for step in 0..=100 {
+            let age = APPEAR_SECONDS * step as f32 / 100.0;
+            let alpha = toast_motion(age, total).alpha;
+            assert!(alpha >= previous, "alpha fell at {age}s: {previous} -> {alpha}");
+            previous = alpha;
+        }
+        assert!(
+            (previous - 1.0).abs() < 1e-4,
+            "the card must be fully opaque when it appears, got {previous}"
+        );
+    }
+
+    #[test]
+    fn appear_settles_and_the_overshoot_stays_small() {
+        let total = 4.0;
+        let settled = toast_motion(APPEAR_SECONDS, total);
+        assert!(settled.dx.abs() < 1e-4, "the slide must end at zero, got {}", settled.dx);
+        assert!((settled.scale - 1.0).abs() < 1e-4, "card scale must settle, got {}", settled.scale);
+        assert!(
+            (settled.icon_scale - 1.0).abs() < 1e-4,
+            "icon scale must settle, got {}",
+            settled.icon_scale
+        );
+        let mut peak_card = 0.0f32;
+        let mut peak_icon = 0.0f32;
+        for step in 0..=200 {
+            let age = APPEAR_SECONDS * step as f32 / 200.0;
+            let motion = toast_motion(age, total);
+            assert!(motion.scale >= SCALE_FROM - 1e-4, "the card may not shrink below SCALE_FROM");
+            assert!(motion.icon_scale >= ICON_FROM - 1e-4, "the icon may not shrink below ICON_FROM");
+            peak_card = peak_card.max(motion.scale);
+            peak_icon = peak_icon.max(motion.icon_scale);
+        }
+        assert!(peak_card > 1.0, "the card must actually overshoot");
+        assert!(peak_card <= 1.008, "card overshoot must stay under 1.008, got {peak_card}");
+        assert!(peak_icon <= 1.04, "icon overshoot must stay under 1.04, got {peak_icon}");
+    }
+    #[test]
+    fn exit_fades_out_and_drifts_right() {
+        let total = 4.0;
+        let ended = toast_motion(total, total);
+        assert_eq!(ended.alpha, 0.0, "the exit must fade to nothing");
+        assert!(
+            (ended.dx - EXIT_SLIDE_PX).abs() < 1e-4,
+            "the exit drifts {} px, got {}",
+            EXIT_SLIDE_PX,
+            ended.dx
+        );
+        let half = toast_motion(total - EXIT_SECONDS * 0.5, total);
+        assert!(
+            half.alpha > 0.2 && half.alpha < 1.0,
+            "halfway through the exit the card is still visible, got {}",
+            half.alpha
+        );
+        let after = toast_motion(total + 1.0, total);
+        assert_eq!(after.alpha, 0.0);
+    }
+
+    #[test]
+    fn reflow_step_matches_exponential_smoothing() {
+        assert_eq!(reflow_step(0.0), 0.0);
+        let step = reflow_step(0.05);
+        let expected = 1.0 - (-0.05f32 * REFLOW_RATE).exp();
+        assert!((step - expected).abs() < 1e-6, "step {step} != {expected}");
+        assert!(
+            (reflow_step(1.0) - reflow_step(MAX_FRAME_SECONDS)).abs() < 1e-6,
+            "a hitch longer than MAX_FRAME_SECONDS must be clamped"
+        );
+        assert!(reflow_step(1.0) < 1.0, "one frame must never reach the target outright");
+    }
+
+    #[test]
+    fn reflow_eases_toward_the_target_without_overshooting() {
+        let target = MARGIN + 2.0 * (TOAST_H + GAP);
+        let mut offset = MARGIN;
+        for _ in 0..120 {
+            let next = reflow(offset, target, 1.0 / 60.0);
+            assert!(next >= offset, "the stack must not move up");
+            assert!(next <= target, "the stack must not overshoot its slot");
+            offset = next;
+        }
+        assert!(
+            (offset - target).abs() < 0.5,
+            "the stack settles on its slot, got {offset} for {target}"
+        );
+        let jump = reflow(MARGIN, target, 1.0);
+        assert!(jump > target * 0.8 && jump <= target, "a clamped hitch jumps too far: {jump}");
+    }
+
+    #[test]
+    fn frame_delta_is_clamped_and_starts_at_zero() {
+        let now = Instant::now();
+        assert_eq!(frame_delta(None, now), 0.0);
+        assert_eq!(
+            frame_delta(Some(now - Duration::from_secs(5)), now),
+            MAX_FRAME_SECONDS
+        );
+        let short = frame_delta(Some(now - Duration::from_millis(10)), now);
+        assert!((short - 0.01).abs() < 1e-3, "a normal frame is about 10 ms, got {short}");
+    }
+    #[test]
+    fn ray_envelope_blooms_then_holds() {
+        assert_eq!(ray_envelope(0.0), 0.0);
+        assert_eq!(ray_envelope(-1.0), 0.0);
+        let bloomed = ray_envelope(RAY_FADE_SECONDS);
+        assert!(
+            (bloomed - RAY_ALPHA).abs() < 1e-5,
+            "the halo holds {RAY_ALPHA} once it has bloomed, got {bloomed}"
+        );
+        let mut previous = 0.0;
+        for step in 0..=20 {
+            let age = RAY_FADE_SECONDS * step as f32 / 20.0;
+            let value = ray_envelope(age);
+            assert!(value >= previous - 1e-6, "the halo must bloom, not flicker");
+            assert!(value <= RAY_ALPHA + 1e-6);
+            previous = value;
+        }
+        // It stays on for the rest of the toast instead of fading out early.
+        for age in [0.7f32, 1.0, 2.5, 4.0, 5.9] {
+            let value = ray_envelope(age);
+            assert!(
+                (value - RAY_ALPHA).abs() < 1e-5,
+                "the halo must stay on at {age}s, got {value}"
+            );
+            assert!(value > 0.0);
+        }
+    }
+
+    #[test]
+    fn ray_halo_is_ten_segments_inside_the_card() {
+        let card = card_box();
+        let centre = icon_centre_of(card);
+        for step in 0..=24 {
+            let age = 6.0 * step as f32 / 24.0;
+            let segments = ray_segments(centre, card, age);
+            assert_eq!(segments.len(), RAY_COUNT, "the halo is {RAY_COUNT} rays");
+            for (start, end) in segments {
+                for point in [start, end] {
+                    assert!(
+                        point.X >= card.left - 0.01 && point.X <= card.right + 0.01,
+                        "a ray escapes the card horizontally at {point:?}"
+                    );
+                    assert!(
+                        point.Y >= card.top - 0.01 && point.Y <= card.bottom + 0.01,
+                        "a ray escapes the card vertically at {point:?}"
+                    );
+                }
+                let start_radius =
+                    ((start.X - centre.X).powi(2) + (start.Y - centre.Y).powi(2)).sqrt();
+                assert!(
+                    (start_radius - RAY_INNER).abs() < 1e-3,
+                    "a ray must start at RAY_INNER, got {start_radius}"
+                );
+                let length = ((end.X - start.X).powi(2) + (end.Y - start.Y).powi(2)).sqrt();
+                assert!(length > 0.0, "a ray must have length");
+            }
+        }
+    }
+    #[test]
+    fn ray_rotation_grows_monotonically() {
+        assert_eq!(ray_turn(0.0), 0.0);
+        assert_eq!(ray_turn(-1.0), 0.0);
+        let mut previous = ray_turn(0.0);
+        for step in 1..=60 {
+            let age = 6.0 * step as f32 / 60.0;
+            let turn = ray_turn(age);
+            assert!(turn > previous, "the rays must keep turning: {previous} -> {turn}");
+            previous = turn;
+        }
+        assert!(
+            (ray_turn(1.0) - 20.0f32.to_radians()).abs() < 1e-4,
+            "the rays turn about 20 degrees per second, got {}",
+            ray_turn(1.0)
+        );
+        let seconds_per_turn = std::f32::consts::TAU / RAY_TURN_PER_SECOND.to_radians();
+        assert!(
+            (seconds_per_turn - 18.0).abs() < 0.01,
+            "a full ray turn takes about 18 s, got {seconds_per_turn}"
+        );
+    }
+
+    #[test]
+    fn ring_counter_rotates() {
+        assert_eq!(ring_turn(0.0), 0.0);
+        let mut previous = ring_turn(0.0);
+        for step in 1..=60 {
+            let age = 6.0 * step as f32 / 60.0;
+            let turn = ring_turn(age);
+            assert!(turn < previous, "the ring must turn the other way: {previous} -> {turn}");
+            previous = turn;
+        }
+        assert!(
+            (ring_turn(1.0) + 15.0f32.to_radians()).abs() < 1e-4,
+            "the ring turns about 15 degrees per second, got {}",
+            ring_turn(1.0)
+        );
+        let seconds_per_turn = std::f32::consts::TAU / RING_TURN_PER_SECOND.abs().to_radians();
+        assert!(
+            (seconds_per_turn - 24.0).abs() < 0.01,
+            "a full ring turn takes about 24 s, got {seconds_per_turn}"
+        );
+        for age in [0.5f32, 1.0, 3.0, 5.5] {
+            assert!(ray_turn(age) > 0.0, "the rays turn one way");
+            assert!(ring_turn(age) < 0.0, "the ring turns the other way");
+        }
+    }
+
+    #[test]
+    fn ring_pulse_stays_within_bounds() {
+        let low = RING_ALPHA_BASE - RING_ALPHA_SWING;
+        let high = RING_ALPHA_BASE + RING_ALPHA_SWING;
+        let mut seen_low = f32::INFINITY;
+        let mut seen_high = f32::NEG_INFINITY;
+        for step in 0..=1800 {
+            let age = 6.0 * step as f32 / 1800.0;
+            let value = ring_alpha(age);
+            assert!(
+                value >= low - 1e-5 && value <= high + 1e-5,
+                "ring alpha {value} left its bounds at {age}s"
+            );
+            assert!(value > 0.0, "the ring must never disappear");
+            seen_low = seen_low.min(value);
+            seen_high = seen_high.max(value);
+        }
+        assert!(seen_low < low + 0.01, "the ring must actually dim, got {seen_low}");
+        assert!(
+            seen_high > high - 0.01,
+            "the ring must actually brighten, got {seen_high}"
+        );
+        // One breath per RING_PULSE_SECONDS.
+        assert!(
+            (ring_alpha(0.5) - ring_alpha(0.5 + RING_PULSE_SECONDS)).abs() < 1e-3,
+            "the pulse repeats every {RING_PULSE_SECONDS} s"
+        );
+    }
+
+    #[test]
+    fn ring_dashes_stay_inside_the_card() {
+        let card = card_box();
+        let centre = icon_centre_of(card);
+        for step in 0..=24 {
+            let age = 6.0 * step as f32 / 24.0;
+            let dashes = ring_dashes(centre, RING_RADIUS, ring_turn(age));
+            assert_eq!(dashes.len(), RING_DASHES, "the ring is {RING_DASHES} dashes");
+            for (start, end) in dashes {
+                for point in [start, end] {
+                    assert!(
+                        point.X >= card.left - 0.01 && point.X <= card.right + 0.01,
+                        "a ring dash escapes the card horizontally at {point:?}"
+                    );
+                    assert!(
+                        point.Y >= card.top - 0.01 && point.Y <= card.bottom + 0.01,
+                        "a ring dash escapes the card vertically at {point:?}"
+                    );
+                }
+                let radius =
+                    ((start.X - centre.X).powi(2) + (start.Y - centre.Y).powi(2)).sqrt();
+                assert!(
+                    (radius - RING_RADIUS).abs() < 1e-3,
+                    "a ring dash sits at RING_RADIUS, got {radius}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clip_segment_keeps_only_the_visible_part() {
+        let card = card_box();
+        let outside = clip_segment(
+            Vector2 { X: 0.0, Y: 0.0 },
+            Vector2 { X: 50.0, Y: 20.0 },
+            card,
+        );
+        assert!(outside.is_none(), "a segment away from the card has nothing to draw");
+        let (start, end) = clip_segment(
+            Vector2 { X: 90.0, Y: 94.0 },
+            Vector2 { X: 130.0, Y: 94.0 },
+            card,
+        )
+        .expect("the segment crosses the left edge");
+        assert!((start.X - card.left).abs() < 1e-4, "clipped start {start:?}");
+        assert!((end.X - 130.0).abs() < 1e-4, "clipped end {end:?}");
+    }
+
+    #[test]
+    fn card_transform_scales_about_the_centre() {
+        let centre = Vector2 { X: 270.0, Y: 94.0 };
+        let matrix = card_transform(centre, 0.96, 12.0);
+        let x = centre.X * matrix.M11 + centre.Y * matrix.M21 + matrix.M31;
+        let y = centre.X * matrix.M12 + centre.Y * matrix.M22 + matrix.M32;
+        assert!((x - (centre.X + 12.0)).abs() < 1e-3, "the centre only slides: {x}");
+        assert!((y - centre.Y).abs() < 1e-3, "the centre keeps its height: {y}");
+    }
+
+    #[test]
+    fn icon_transform_anchors_the_icon_centre() {
+        let centre = Vector2 { X: 270.0, Y: 94.0 };
+        let icon = Vector2 { X: 136.0, Y: 94.0 };
+        let card = card_transform(centre, 0.96, 12.0);
+        let matrix = icon_transform(centre, icon, 0.96, 0.86, 12.0);
+        let x = icon.X * matrix.M11 + icon.Y * matrix.M21 + matrix.M31;
+        let y = icon.X * matrix.M12 + icon.Y * matrix.M22 + matrix.M32;
+        let expected_x = icon.X * card.M11 + icon.Y * card.M21 + card.M31;
+        let expected_y = icon.X * card.M12 + icon.Y * card.M22 + card.M32;
+        assert!(
+            (x - expected_x).abs() < 1e-3,
+            "the icon centre follows the card: {x} vs {expected_x}"
+        );
+        assert!(
+            (y - expected_y).abs() < 1e-3,
+            "the icon centre follows the card: {y} vs {expected_y}"
         );
     }
 }

@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
@@ -53,6 +54,10 @@ struct Painter {
     /// Decoded achievement icons, keyed by path. It has to outlive a single
     /// frame: a present must never redraw by re-decoding a PNG from disk.
     icons: HashMap<PathBuf, ID2D1Bitmap>,
+    /// Bottom offset of every toast on screen, keyed by its creation time.
+    /// It lives here so the D3D12 path reflows exactly like the D3D11 one.
+    offsets: HashMap<Instant, f32>,
+    last_frame: Option<Instant>,
     surface: Option<Surface>,
 }
 
@@ -107,6 +112,8 @@ impl Painter {
             title,
             small,
             icons: HashMap::new(),
+            offsets: HashMap::new(),
+            last_frame: None,
             surface: None,
         })
     }
@@ -117,6 +124,9 @@ impl Painter {
         width: u32,
         height: u32,
     ) -> Option<ToastImage> {
+        let now = Instant::now();
+        let dt = crate::render::frame_delta(self.last_frame, now);
+        self.last_frame = Some(now);
         if self.surface.as_ref().map(|surface| surface.size) != Some((width, height)) {
             self.surface = None;
             match self.create_surface(width, height) {
@@ -132,6 +142,7 @@ impl Painter {
         let Painter {
             surface,
             icons,
+            offsets,
             dwrite,
             caption,
             title,
@@ -157,8 +168,10 @@ impl Painter {
             icons,
             wic,
             toasts,
+            offsets,
             width as f32,
             height as f32,
+            dt,
         );
         if let Err(error) = surface.target.EndDraw(None, None) {
             crate::log::write(&format!("toast image draw failed: {error}"));

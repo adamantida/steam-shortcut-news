@@ -286,6 +286,33 @@ The toast is 340×108. Every text block is a DirectWrite layout with
 inside an axis-aligned clip: title one line, description two, game name one. Never
 draw toast text with `NO_WRAP` — a long Russian name would leave the card.
 
+### Toast animation
+
+The toast animates for the whole 6 s it is on screen. The card slides in from the
+right (34 px) while scaling 0.96 → 1.0 with a small overshoot over 420 ms; the
+icon pops 0.86 → 1.0 inside it. The exit takes 240 ms: fade plus a 10 px drift.
+When a second toast arrives the stack reflows smoothly instead of jumping.
+
+Rare achievements (global unlock rate ≤ 10 %) get gold rays behind the icon: ten
+thin rays and a counter-rotating gold ring that keep turning slowly for the whole
+toast, with the ring pulsing every 1.8 s. Rarity comes from `icons.json` (the
+panel writes `percent` per achievement); a manifest without the field simply
+never marks a toast rare. Everything is drawn inside the card clip, so the effect
+cannot escape the card. The demo's test toast is created rare on purpose, so the
+rays are visible without a game.
+
+Verify on the demo binaries, not in a game: copy the built DLL into `build/demo`,
+start `overlay_demo.exe build/demo` (D3D11) or `dx12_demo.exe build/demo`
+(D3D12), and capture a burst around the test toast (12 s / 8 s after start, then
+every 6 s):
+
+```powershell
+build/capture-burst.ps1 -Title "Shortcut News overlay demo" -OutDir build/frames -Count 30 -IntervalMs 50 -DelayMs 500
+build/contact-sheet.ps1 -InDir build/frames -Out build/sheet.png -Columns 5 -Scale 4
+```
+
+Both renderers share `draw_toasts`, so the D3D11 and D3D12 frames must match.
+
 ### Achievement art in the toast
 
 The emulator schema rarely carries icons, so the panel supplies them. When it has

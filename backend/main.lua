@@ -1135,6 +1135,22 @@ local function normalize_icon_url(url)
     return ""
 end
 
+---Steam's global unlock percentage is optional. Only a finite number in
+---0..100 is written; anything else is omitted so the manifest stays valid.
+---@param value any
+---@return number|nil
+local function normalize_percent(value)
+    if type(value) ~= "number" then
+        return nil
+    end
+    -- NaN is the only number that is not equal to itself; the range check
+    -- rejects both infinities.
+    if value ~= value or value < 0 or value > 100 then
+        return nil
+    end
+    return value
+end
+
 local function overlay_icons_dir(load_dir)
     return path_join(load_dir, "icons")
 end
@@ -1167,7 +1183,7 @@ end
 
 ---Save the achievement icon URLs for the overlay. The overlay downloads and
 ---caches the images itself (binary-safe); this only writes the manifest.
----@param payload string JSON { exePath, steamAppId, icons = [{ name, icon, icongray }] }
+---@param payload string JSON { exePath, steamAppId, icons = [{ name, icon, icongray, percent }] }
 ---@return string JSON
 function overlay_icons(payload)
     local request = decode_payload(payload)
@@ -1194,7 +1210,12 @@ function overlay_icons(payload)
                 local icon = normalize_icon_url(item.icon)
                 local gray = normalize_icon_url(item.icongray)
                 if icon ~= "" or gray ~= "" then
-                    icons[name] = { icon = icon, gray = gray }
+                    local entry = { icon = icon, gray = gray }
+                    local percent = normalize_percent(item.percent)
+                    if percent ~= nil then
+                        entry.percent = percent
+                    end
+                    icons[name] = entry
                     count = count + 1
                 end
             end

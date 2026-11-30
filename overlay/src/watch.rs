@@ -66,6 +66,9 @@ fn watch_loop(module_dir: Option<PathBuf>) {
                             last_icons_mtime = modified;
                             crate::log::write("icons: manifest changed, refreshing cache");
                             crate::icons::start_prefetch();
+                            if let Some(dir) = &module_dir {
+                                state::load_percentages(dir);
+                            }
                         }
                     }
                 }
@@ -105,6 +108,7 @@ fn watch_loop(module_dir: Option<PathBuf>) {
                     "This is a test notification from Shortcut News.".into(),
                     config.game_name.clone(),
                     state::sample_icon(),
+                    true,
                 );
                 play_sound(&module_dir, config.sound);
             }
@@ -181,7 +185,8 @@ fn watch_loop(module_dir: Option<PathBuf>) {
                 if icon.is_none() {
                     crate::icons::start_prefetch();
                 }
-                push(title, description, config.game_name.clone(), icon);
+                let rare = state::percent_for(&name).map(|percent| percent <= 10.0).unwrap_or(false);
+                push(title, description, config.game_name.clone(), icon, rare);
                 shown = true;
             }
         }
@@ -195,14 +200,15 @@ fn watch_ids(config: &Config) -> Vec<String> {
     config.watch_ids()
 }
 
-fn push(title: String, description: String, game: String, icon: Option<PathBuf>) {
+fn push(title: String, description: String, game: String, icon: Option<PathBuf>, rare: bool) {
     state::push_toast(Toast {
         title,
         description,
         game,
         icon,
+        rare,
         created: std::time::Instant::now(),
-        duration: Duration::from_secs(5),
+        duration: Duration::from_secs(6),
     });
 }
 
