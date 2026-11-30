@@ -1,0 +1,341 @@
+//! Achievement art for the in-game toast.
+//!
+//! The plugin writes `icons.json` with Steam CDN URLs; this module downloads
+//! the images once through WinINet (binary-safe) and caches them next to the
+//! overlay. `state::icon_for` then resolves `<icons>/<apiname>.<ext>` without
+//! any network call at toast time.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+const MANIFEST: &str = "icons.json";
+const CACHE_DIR: &str = "icons";
+const MAX_ICON_BYTES: usize = 1024 * 1024;
+const MAX_ICONS: usize = 500;
+const EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".webp", ".gif"];
+
+/// The only hosts the overlay will download from. The backend writes the
+/// manifest, and this list keeps a modified manifest from becoming a general
+/// purpose downloader inside the game process.
+const HOSTS: [&str; 5] = [
+    "shared.fastly.steamstatic.com",
+    "cdn.akamai.steamstatic.com",
+    "cdn.cloudflare.steamstatic.com",
+    "media.steampowered.com",
+    "steamcdn-a.akamaihd.net",
+];
+
+#[derive(Deserialize, Default)]
+struct Manifest {
+    #[serde(default)]
+    icons: HashMap<String, Entry>,
+}
+
+#[derive(Deserialize, Default)]
+struct Entry {
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    gray: String,
+}
+
+pub fn manifest_path() -> Option<PathBuf> {
+    crate::state::module_dir().map(|dir| dir.join(MANIFEST))
+}
+
+pub fn cache_dir() -> Option<PathBuf> {
+    crate::state::module_dir().map(|dir| dir.join(CACHE_DIR))
+}
+
+/// A cached icon for one achievement API name, if the download already ran.
+pub fn cached_icon(name: &str) -> Option<PathBuf> {
+    if safe_name(name).is_none() {
+        return None;
+    }
+    let dir = cache_dir()?;
+    for extension in EXTENSIONS {
+        let path = dir.join(format!("{name}{extension}"));
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// The first cached icon, used by the test toast when the schema has none.
+pub fn first_cached_icon() -> Option<PathBuf> {
+    let dir = cache_dir()?;
+    let mut names: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(|value| {
+                        let lower = value.to_ascii_lowercase();
+                        matches!(lower.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif")
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    names.sort();
+    names.into_iter().next()
+}
+
+/// Achievement names are schema keys, but they become file names here.
+fn safe_name(name: &str) -> Option<&str> {
+    if name.is_empty() || name.len() > 96 {
+        return None;
+    }
+    if !name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return None;
+    }
+    Some(name)
+}
+
+fn extension_from_url(url: &str) -> Option<&'static str> {
+    let path = url.split(['?', '#']).next().unwrap_or(url).to_ascii_lowercase();
+    if path.ends_with(".png") {
+        Some(".png")
+    } else if path.ends_with(".jpg") || path.ends_with(".jpeg") {
+        Some(".jpg")
+    } else if path.ends_with(".webp") {
+        Some(".webp")
+    } else if path.ends_with(".gif") {
+        Some(".gif")
+    } else {
+        None
+    }
+}
+
+fn host_allowed(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    HOSTS.iter().any(|allowed| allowed.eq_ignore_ascii_case(host))
+}
+
+fn magic_ok(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(b"GIF8")
+        || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+}
+
+fn magic_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some(".png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(".jpg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some(".gif")
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(".webp")
+    } else {
+        None
+    }
+}
+
+/// Download the missing icons in a background thread. Never blocks the hook or
+/// the toast watcher, and every failure is only a log line.
+pub fn start_prefetch() {
+    let _ = std::thread::Builder::new()
+        .name("shortcut-news-icons".into())
+        .spawn(prefetch);
+}
+
+fn prefetch() {
+    let Some(dir) = cache_dir() else { return };
+    let _ = fs::create_dir_all(&dir);
+
+    let mut wanted: Vec<(String, String)> = Vec::new();
+    if let Some(path) = manifest_path() {
+        if let Ok(text) = fs::read_to_string(&path) {
+            match serde_json::from_str::<Manifest>(&text) {
+                Ok(manifest) => {
+                    for (name, entry) in manifest.icons {
+                        let url = if entry.icon.is_empty() { entry.gray } else { entry.icon };
+                        if !url.is_empty() {
+                            wanted.push((name, url));
+                        }
+                    }
+                }
+                Err(error) => crate::log::write(&format!("icons: manifest parse failed: {error}")),
+            }
+        }
+    }
+    // Goldberg-style schemas may already carry absolute icon URLs.
+    wanted.extend(crate::state::schema_icon_urls());
+
+    let mut downloaded = 0usize;
+    let mut cached = 0usize;
+    let mut failed = 0usize;
+    let total = wanted.len().min(MAX_ICONS);
+
+    for (name, url) in wanted.into_iter().take(MAX_ICONS) {
+        let Some(name) = safe_name(&name) else {
+            failed += 1;
+            continue;
+        };
+        if cached_icon(name).is_some() {
+            cached += 1;
+            continue;
+        }
+        if !host_allowed(&url) {
+            failed += 1;
+            continue;
+        }
+        let Some(bytes) = download(&url) else {
+            failed += 1;
+            continue;
+        };
+        let extension = extension_from_url(&url)
+            .or_else(|| magic_extension(&bytes))
+            .unwrap_or(".png");
+        let target = dir.join(format!("{name}{extension}"));
+        let temporary = dir.join(format!("{name}.tmp"));
+        let written = fs::write(&temporary, &bytes).is_ok();
+        if written && fs::rename(&temporary, &target).is_ok() {
+            downloaded += 1;
+        } else {
+            let _ = fs::remove_file(&temporary);
+            failed += 1;
+        }
+    }
+
+    crate::log::write(&format!(
+        "icons: manifest={total} cached={cached} downloaded={downloaded} failed={failed}"
+    ));
+}
+
+fn download(url: &str) -> Option<Vec<u8>> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Networking::WinInet::{
+        InternetCloseHandle, InternetOpenUrlW, InternetOpenW, InternetReadFile, InternetSetOptionW,
+        INTERNET_FLAG_NO_CACHE_WRITE, INTERNET_FLAG_RELOAD, INTERNET_OPEN_TYPE_PRECONFIG,
+        INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT,
+    };
+
+    let agent: Vec<u16> = "Shortcut News Overlay/0.7.5\0".encode_utf16().collect();
+    let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+
+    unsafe {
+        let session = InternetOpenW(
+            PCWSTR(agent.as_ptr()),
+            INTERNET_OPEN_TYPE_PRECONFIG.0,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return None;
+        }
+
+        let timeout: u32 = 8_000;
+        for option in [INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT] {
+            let _ = InternetSetOptionW(
+                Some(session as *const _),
+                option,
+                Some(&timeout as *const u32 as *const _),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+
+        let request = InternetOpenUrlW(
+            session as *const _,
+            PCWSTR(target.as_ptr()),
+            None,
+            INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE,
+            None,
+        );
+        if request.is_null() {
+            let _ = InternetCloseHandle(session as *const _);
+            return None;
+        }
+
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            let mut read: u32 = 0;
+            let result = InternetReadFile(
+                request as *const _,
+                buffer.as_mut_ptr() as *mut _,
+                buffer.len() as u32,
+                &mut read,
+            );
+            if result.is_err() || read == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..read as usize]);
+            if data.len() > MAX_ICON_BYTES {
+                data.clear();
+                break;
+            }
+        }
+
+        let _ = InternetCloseHandle(request as *const _);
+        let _ = InternetCloseHandle(session as *const _);
+
+        if data.is_empty() || !magic_ok(&data) {
+            return None;
+        }
+        Some(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        extension_from_url, host_allowed, magic_extension, magic_ok, safe_name, EXTENSIONS,
+    };
+
+    #[test]
+    fn schema_names_become_safe_file_names() {
+        assert!(safe_name("class_0_unlocked").is_some());
+        assert!(safe_name("A-1.b").is_some());
+        assert!(safe_name("").is_none());
+        assert!(safe_name("..\\evil").is_none());
+        assert!(safe_name("with space").is_none());
+        assert!(safe_name(&"x".repeat(97)).is_none());
+    }
+
+    #[test]
+    fn the_extension_comes_from_the_url() {
+        assert_eq!(extension_from_url("https://host/a/b.jpg"), Some(".jpg"));
+        assert_eq!(extension_from_url("https://host/a/b.JPEG?x=1"), Some(".jpg"));
+        assert_eq!(extension_from_url("https://host/a/b.png#frag"), Some(".png"));
+        assert_eq!(extension_from_url("https://host/a/b.webp"), Some(".webp"));
+        assert_eq!(extension_from_url("https://host/a/b"), None);
+        assert_eq!(EXTENSIONS[0], ".png");
+    }
+
+    #[test]
+    fn only_steam_cdn_hosts_are_allowed() {
+        assert!(host_allowed("https://shared.fastly.steamstatic.com/a.jpg"));
+        assert!(host_allowed("https://cdn.akamai.steamstatic.com/a.jpg"));
+        assert!(!host_allowed("https://evil.example.com/a.jpg"));
+        assert!(!host_allowed("http://shared.fastly.steamstatic.com/a.jpg"));
+        assert!(!host_allowed("https://shared.fastly.steamstatic.com.evil/a.jpg"));
+    }
+
+    #[test]
+    fn image_signatures_are_recognised() {
+        assert!(magic_ok(&[0x89, b'P', b'N', b'G', 0x0D]));
+        assert!(magic_ok(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(magic_ok(b"GIF89a"));
+        assert!(magic_ok(b"RIFF\0\0\0\0WEBPVP8 "));
+        assert!(!magic_ok(b"<html>error</html>"));
+        assert_eq!(magic_extension(&[0xFF, 0xD8, 0xFF]), Some(".jpg"));
+        assert_eq!(magic_extension(b"<html>"), None);
+    }
+}

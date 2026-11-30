@@ -22,5 +22,6 @@ export const overlay_status = callable<[{ payload: string }], string>("overlay_s
 export const overlay_install = callable<[{ payload: string }], string>("overlay_install");
 export const overlay_remove = callable<[{ payload: string }], string>("overlay_remove");
 export const overlay_test = callable<[{ payload: string }], string>("overlay_test");
+export const overlay_icons = callable<[{ payload: string }], string>("overlay_icons");
 export const overlay_migrate_saves = callable<[{ payload: string }], string>("overlay_migrate_saves");
 export const overlay_migrate_achievements = callable<[{ payload: string }], string>("overlay_migrate_achievements");

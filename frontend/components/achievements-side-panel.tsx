@@ -28,6 +28,7 @@ import {
     overlayLoaderKind,
     overlayStatus,
     removeOverlay,
+    syncOverlayIcons,
     testOverlay,
     type OverlayStatus,
 } from "../core/overlay";
@@ -539,6 +540,28 @@ export function AchievementsSidePanel(): JSX.Element | null {
         };
     }, [overlayExe, steamAppId, probeTick]);
 
+    // The toast draws achievement art from the Steam CDN. The plugin only hands
+    // the URLs to the backend; the overlay downloads and caches the images.
+    const iconsSyncRef = useRef<number | null>(null);
+    useEffect(() => {
+        if (appid === null || !overlayExe || steamAppId === null) {
+            return;
+        }
+        if (!overlayState?.installed || !view || view.achievements.length === 0 || !view.hasApiKey) {
+            return;
+        }
+        if (iconsSyncRef.current === appid) {
+            return;
+        }
+        iconsSyncRef.current = appid;
+        void (async () => {
+            const result = await syncOverlayIcons(overlayExe, steamAppId, view.achievements);
+            if (result.ok && result.count > 0) {
+                setOverlayState(await overlayStatus(overlayExe, steamAppId));
+            }
+        })();
+    }, [appid, overlayExe, steamAppId, overlayState?.installed, view]);
+
     // The settings panel can clear the decisions; re-probe immediately when that happens.
     useEffect(() => {
         const handler = (): void => {
@@ -881,6 +904,11 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                         }}
                                     >
                                         {overlayMessage}
+                                    </div>
+                                ) : null}
+                                {overlayState?.icons && overlayState.icons.count > 0 ? (
+                                    <div style={{ color: "#6f7880", marginTop: 4 }}>
+                                        {ui.overlayIconsCount(overlayState.icons.count)}
                                     </div>
                                 ) : null}
                                 {loaderKind === "dxgi" ? (

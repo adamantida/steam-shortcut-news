@@ -831,6 +831,7 @@ test("overlayStatus normalizes the RUNE emulator and the dxgi loader", async () 
             loaderPath: "C:/game/dxgi.dll",
             loaderInstalled: false,
             loaderConflict: false,
+            icons: { manifest: true, count: 7, dir: "C:/game/steam_settings/load_dlls/icons" },
             saves: { active: "rune", target: null, sources: [] },
         }),
     );
@@ -843,7 +844,46 @@ test("overlayStatus normalizes the RUNE emulator and the dxgi loader", async () 
     assert.equal(status.loaderPath, "C:/game/dxgi.dll");
     assert.equal(status.loaderInstalled, false);
     assert.equal(status.loaderConflict, false);
+    assert.equal(status.icons.manifest, true);
+    assert.equal(status.icons.count, 7);
     assert.equal(status.saves.active, "rune");
+    resetCallables();
+});
+
+test("syncOverlayIcons forwards the icon URLs and normalizes the count", async () => {
+    const sync = exported(overlay, "syncOverlayIcons");
+    let seen = null;
+    setCallable("overlay_icons", async (args) => {
+        seen = JSON.parse(args.payload);
+        return JSON.stringify({ ok: true, count: 2 });
+    });
+    const result = await sync("C:/game/TestGame.exe", 3204330, [
+        { apiname: "class_0_unlocked", icon: "https://shared.fastly.steamstatic.com/a.jpg", icongray: "" },
+        { apiname: "class_1_unlocked", icon: "", icongray: "https://cdn.akamai.steamstatic.com/b.jpg" },
+        { apiname: "no_art", icon: "", icongray: "" },
+    ]);
+    assert.equal(result.ok, true);
+    assert.equal(result.count, 2);
+    assert.equal(seen.steamAppId, 3204330);
+    assert.equal(seen.icons.length, 2, "achievements without art are dropped");
+    assert.deepEqual(seen.icons[0], {
+        name: "class_0_unlocked",
+        icon: "https://shared.fastly.steamstatic.com/a.jpg",
+        icongray: "",
+    });
+    resetCallables();
+});
+
+test("syncOverlayIcons skips the backend when nothing has art", async () => {
+    const sync = exported(overlay, "syncOverlayIcons");
+    let calls = 0;
+    setCallable("overlay_icons", async () => {
+        calls += 1;
+        return JSON.stringify({ ok: true, count: 0 });
+    });
+    const result = await sync("C:/game/TestGame.exe", 3204330, [{ apiname: "x", icon: "", icongray: "" }]);
+    assert.equal(result.count, 0);
+    assert.equal(calls, 0, "no callable without icon URLs");
     resetCallables();
 });
 

@@ -132,6 +132,8 @@ The toast host is a separate React root appended to the library document, so it 
 
 The bundled in-process overlay is separate from the client-window toast. It is a Rust DLL installed per game under `steam_settings\load_dlls`; it hooks `IDXGISwapChain::Present`, watches the same GSE saves for the shortcut AppID, the real AppID and any extra IDs, primes a baseline on start and queues up to three Steam-style toasts. `overlay_test` increments `testSeq` in `overlay.json`; the renderer shows a test toast only when the sequence rises, so repeated tests work and a stale value never replays on the next launch. The Test button therefore asks for a fresh notification and the panel says it appears while the game is running. The DLL also compares `exe` from `overlay.json` with the host process and stops on a mismatch, so a shared `load_dlls` folder or a launcher in the same directory cannot hook the wrong process.
 
+Toast art is not part of the emulator schema. With the Steam schema loaded, the panel calls `overlay_icons`, which writes `load_dlls\icons.json` with the Steam CDN URLs; at startup the overlay downloads the missing images (WinINet, signature and host checks) into `load_dlls\icons\<apiname>.<ext>`, and `state::icon_for` falls back to that cache when the schema has no usable icon.
+
 ## Caches
 
 Backend, keyed by host plus path with the API key stripped:

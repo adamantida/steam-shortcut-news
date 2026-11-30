@@ -149,6 +149,10 @@ The overlay is a Rust cdylib in [overlay/](overlay/) plus a dependency-free `dxg
 
 The two DLLs must be placed next to the plugin's `overlay/notification.wav` when packaging: `overlay/target/release/shortcut_news_overlay.dll` and `overlay/target/release/dxgi.dll`. For a local test, copy them to `overlay/`, then use the achievements panel's install action. `overlay.log` next to the overlay DLL records hook, D2D and watcher errors; `overlay-loader.log` next to it records the proxy load (`start system=`, `resolved=20/20`, `overlay loaded`).
 
+### Achievement art in the toast
+
+The emulator schema rarely carries icons, so the panel supplies them. When it has the Steam schema (API key) and the overlay is installed, it calls `overlay_icons`, which writes `steam_settings\load_dlls\icons.json` with the Steam CDN URLs (https only, Steam hosts only, up to 500 entries). At startup the overlay downloads the missing images through WinINet into `icons\<apiname>.<ext>`: it checks the PNG/JPEG/GIF/WebP signature, caps a file at 1 MB, uses 8 s timeouts, and only talks to the Steam CDN hosts. `state::icon_for` tries the schema first and then the cache; `sample_icon` (Test toast) falls back to the first cached file. `overlay.log` records `icons: manifest=N cached=N downloaded=N failed=N`. Without an API key, or offline, the toast keeps the gray placeholder — nothing crashes.
+
 ### Which loader is used
 
 The overlay is a separate DLL. Emulators with Goldberg's `load_dlls` hook (the experimental build) load it from `steam_settings\load_dlls`: in the official Latest Build archive, the root `steam_api64.dll` has no `load_dlls` string, while `experimental/steam_api64.dll` does. RUNE does not replace `steam_api64.dll` at all — it keeps the genuine Valve DLL (1065 exports, no `load_dlls`) and substitutes `Steam\steamclient64.dll` — so it has no hook to piggyback on. For those games the panel installs `dxgi.dll` next to the exe; Windows loads it before the renderer starts, it forwards every system dxgi export and loads the overlay itself. The plugin never replaces `steam_api64.dll` or an emulator's DLL.

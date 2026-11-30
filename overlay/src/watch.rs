@@ -14,6 +14,7 @@ const MAX_PER_TICK: usize = 5;
 const DEDUPE_SECONDS: u64 = 3;
 
 pub fn start(module_dir: Option<PathBuf>) {
+    crate::icons::start_prefetch();
     let _ = std::thread::Builder::new()
         .name("shortcut-news-overlay-watch".into())
         .spawn(move || run(module_dir));
@@ -138,10 +139,7 @@ fn run(module_dir: Option<PathBuf>) {
                     .as_ref()
                     .map(|entry| entry.description.clone())
                     .unwrap_or_default();
-                let icon = entry.as_ref().and_then(|entry| {
-                    let icon = if entry.icon.is_empty() { entry.icon_gray.as_str() } else { entry.icon.as_str() };
-                    state::icon_path(icon)
-                });
+                let icon = state::icon_for(&name);
                 push(title, description, config.game_name.clone(), icon);
                 shown = true;
             }

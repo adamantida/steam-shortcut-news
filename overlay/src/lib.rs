@@ -1,6 +1,7 @@
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
 mod hook;
+mod icons;
 mod log;
 mod render;
 mod state;

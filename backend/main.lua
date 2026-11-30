@@ -1015,6 +1015,120 @@ end
 ---Report whether the in-process overlay is installed for one game.
 ---@param payload string JSON { exePath: string }
 ---@return string JSON
+---Steam CDN hosts the overlay may download achievement art from.
+local ICON_HOSTS = {
+    "shared.fastly.steamstatic.com",
+    "cdn.akamai.steamstatic.com",
+    "cdn.cloudflare.steamstatic.com",
+    "media.steampowered.com",
+    "steamcdn-a.akamaihd.net",
+}
+
+---Only https URLs on a Steam CDN host reach the manifest. The overlay refuses
+---anything else, so a bad URL never turns it into a general downloader.
+---@param url any
+---@return string
+local function normalize_icon_url(url)
+    if type(url) ~= "string" then
+        return ""
+    end
+    local text = string.gsub(url, "^%s*(.-)%s*$", "%1")
+    if string.match(text, "^http://") then
+        text = "https://" .. string.sub(text, 8)
+    end
+    local host = string.match(text, "^https://([^/]+)/")
+    if not host then
+        return ""
+    end
+    for _, allowed in ipairs(ICON_HOSTS) do
+        if host == allowed then
+            return text
+        end
+    end
+    return ""
+end
+
+local function overlay_icons_dir(load_dir)
+    return path_join(load_dir, "icons")
+end
+
+local function overlay_icons_manifest_path(load_dir)
+    return path_join(load_dir, "icons.json")
+end
+
+---Count cached icon files without loading them.
+---@param dir string
+---@return number
+local function count_icon_files(dir)
+    if not path_exists(dir) or type(fs.list_recursive) ~= "function" then
+        return 0
+    end
+    local called, entries = pcall(fs.list_recursive, dir)
+    if not called or type(entries) ~= "table" then
+        return 0
+    end
+    local count = 0
+    for _, entry in ipairs(entries) do
+        local path = type(entry) == "table" and entry.path or entry
+        local is_file = type(entry) ~= "table" or entry.is_file ~= false
+        if is_file and type(path) == "string" and path ~= "" then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+---Save the achievement icon URLs for the overlay. The overlay downloads and
+---caches the images itself (binary-safe); this only writes the manifest.
+---@param payload string JSON { exePath, steamAppId, icons = [{ name, icon, icongray }] }
+---@return string JSON
+function overlay_icons(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local _, _, load_dir, reason = overlay_target(request)
+    if not load_dir then
+        return json.encode({ ok = false, reason = reason })
+    end
+    if type(request.icons) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-icons" })
+    end
+
+    local icons = {}
+    local count = 0
+    for _, item in ipairs(request.icons) do
+        if count >= 500 then
+            break
+        end
+        if type(item) == "table" then
+            local name = type(item.name) == "string" and string.gsub(item.name, "^%s*(.-)%s*$", "%1") or ""
+            if #name > 0 and #name <= 96 and string.match(name, "^[%w_%-%.]+$") then
+                local icon = normalize_icon_url(item.icon)
+                local gray = normalize_icon_url(item.icongray)
+                if icon ~= "" or gray ~= "" then
+                    icons[name] = { icon = icon, gray = gray }
+                    count = count + 1
+                end
+            end
+        end
+    end
+
+    if not ensure_directory(load_dir) then
+        return json.encode({ ok = false, reason = "mkdir-failed", path = load_dir })
+    end
+    local manifest_path = overlay_icons_manifest_path(load_dir)
+    local manifest = {
+        appid = tostring(request.steamAppId or ""),
+        updated = os.time(),
+        icons = icons,
+    }
+    if not write_text(manifest_path, json.encode(manifest)) then
+        return json.encode({ ok = false, reason = "write-failed", path = manifest_path })
+    end
+    return json.encode({ ok = true, count = count, path = manifest_path })
+end
+
 function overlay_status(payload)
     local request = decode_payload(payload)
     if type(request) ~= "table" then
@@ -1047,6 +1161,11 @@ function overlay_status(payload)
         loaderPath = loader_state.path,
         loaderInstalled = loader_state.ours,
         loaderConflict = loader_state.conflict,
+        icons = {
+            manifest = path_exists(overlay_icons_manifest_path(load_dir)),
+            count = count_icon_files(overlay_icons_dir(load_dir)),
+            dir = overlay_icons_dir(load_dir),
+        },
         saves = overlay_saves(steam_appid, emulator.kind),
         achievements = overlay_achievements(steam_appid),
     })
@@ -1166,6 +1285,22 @@ function overlay_remove(payload)
     delete_file(path_join(load_dir, "shortcut_news_overlay.dll"))
     delete_file(path_join(load_dir, "notification.wav"))
     delete_file(path_join(load_dir, "overlay.json"))
+    delete_file(overlay_icons_manifest_path(load_dir))
+    local icons_dir = overlay_icons_dir(load_dir)
+    if path_exists(icons_dir) and type(fs.list_recursive) == "function" then
+        local called, entries = pcall(fs.list_recursive, icons_dir)
+        if called and type(entries) == "table" then
+            for _, entry in ipairs(entries) do
+                local path = type(entry) == "table" and entry.path or entry
+                if type(path) == "string" and path ~= "" then
+                    delete_file(path)
+                end
+            end
+        end
+    end
+    if path_exists(icons_dir) and type(fs.remove) == "function" then
+        pcall(fs.remove, icons_dir)
+    end
     return json.encode({ ok = true, loaderRemoved = loader_removed })
 end
 
@@ -1468,6 +1603,7 @@ return {
     overlay_install = overlay_install,
     overlay_remove = overlay_remove,
     overlay_test = overlay_test,
+    overlay_icons = overlay_icons,
     overlay_migrate_saves = overlay_migrate_saves,
     overlay_migrate_achievements = overlay_migrate_achievements,
     get_context = get_context,

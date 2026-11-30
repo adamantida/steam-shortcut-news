@@ -1627,6 +1627,170 @@ local function test_overlay_loader(report)
     end
 end
 
+---2.y Achievement icons: the panel writes a manifest of Steam CDN URLs and the
+---overlay downloads/caches the images itself. The backend only validates and
+---stores the URLs, so this covers sanitising, host filtering and cleanup.
+local function test_overlay_icons(report)
+    local game = "C:\\Games\\IconGame"
+    local exe = game .. "\\IconGame.exe"
+    local load_dir = game .. "\\steam_settings\\load_dlls"
+    local manifest = load_dir .. "\\icons.json"
+    local icons_dir = load_dir .. "\\icons"
+    local first = icons_dir .. "\\class_0_unlocked.jpg"
+    local second = icons_dir .. "\\class_1_unlocked.jpg"
+
+    local files = {
+        [exe] = "MZ",
+        [first] = "png-bytes",
+        [second] = "jpg-bytes",
+    }
+    local dirs = { [game] = true, [load_dir] = true, [icons_dir] = true }
+
+    local saved = world({
+        fs = fs_stub({
+            exists = function(path)
+                return files[path] ~= nil or dirs[path] == true
+            end,
+            is_directory = function(path)
+                return dirs[path] == true
+            end,
+            create_directories = function(path)
+                dirs[path] = true
+                return true
+            end,
+            list_recursive = function(root)
+                local entries = {}
+                for path in pairs(files) do
+                    if string.sub(path, 1, #root + 1) == root .. "\\" then
+                        entries[#entries + 1] = { path = path, is_file = true }
+                    end
+                end
+                return entries
+            end,
+            remove = function(path)
+                files[path] = nil
+                dirs[path] = nil
+                return true
+            end,
+        }),
+        json = json_stub(),
+        logger = quiet_logger(),
+        millennium = { steam_path = function()
+            return "C:/Steam"
+        end, ready = function() end },
+        steam = {
+            request = function()
+                return { status = 200, body = "" }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        emulators = {
+            save_dirs = function()
+                return {}
+            end,
+            read = function()
+                return { source = "", entries = 0, earned = {}, sources = {} }
+            end,
+            stamp = function()
+                return { mtime = 0, source = "", sources = {} }
+            end,
+            clear_cache = function() end,
+        },
+        utils = {
+            read_file = function(path)
+                return files[path]
+            end,
+            write_file = function(path, contents)
+                files[path] = contents
+                return true
+            end,
+            getenv = env_stub("C:/AppData", "C:/Public"),
+            get_backend_path = function()
+                return "C:/Plugins/steam-shortcut-news\\backend"
+            end,
+        },
+    })
+
+    local saved_io_open = io.open
+    io.open = function(path, mode)
+        if mode ~= "rb" then
+            return nil
+        end
+        local data = files[path]
+        if not data then
+            return nil
+        end
+        return {
+            read = function(_, fmt)
+                return data
+            end,
+            seek = function()
+                return #data
+            end,
+            close = function() end,
+        }
+    end
+
+    local ok, problem = pcall(function()
+        local loaded, main = pcall(require, "main")
+        if not loaded then
+            report("loads: backend/main.lua for the icon manifest", false, main)
+            return
+        end
+
+        local result = main.overlay_icons({
+            exePath = exe,
+            steamAppId = 3204330,
+            icons = {
+                {
+                    name = "class_0_unlocked",
+                    icon = "https://shared.fastly.steamstatic.com/community_assets/images/apps/3204330/a.jpg",
+                },
+                {
+                    name = "class_1_unlocked",
+                    icongray = "http://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/3204330/b.jpg",
+                },
+                { name = "bad name", icon = "https://shared.fastly.steamstatic.com/a.jpg" },
+                { name = "evil_host", icon = "https://evil.example.com/a.jpg" },
+                { name = "not_a_url", icon = "steam_settings\\img\\x.jpg" },
+            },
+        })
+        report("overlay_icons writes the manifest", contains(result, '"ok":true'), result)
+        report("overlay_icons counts the usable URLs", contains(result, '"count":2'), result)
+
+        local written = files[manifest] or ""
+        report(
+            "manifest keeps the https URL",
+            contains(written, "https://shared.fastly.steamstatic.com/community_assets/images/apps/3204330/a.jpg"),
+            written
+        )
+        report(
+            "manifest upgrades the http URL",
+            contains(written, "https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/3204330/b.jpg"),
+            written
+        )
+        report("manifest drops a bad name", not contains(written, "bad name"), written)
+        report("manifest drops a foreign host", not contains(written, "evil.example.com"), written)
+        report("manifest drops a relative path", not contains(written, "steam_settings"), written)
+
+        local status = main.overlay_status({ exePath = exe })
+        report("status reports the manifest", contains(status, '"manifest":true'), status)
+        report("status counts the cached icons", contains(status, '"count":2'), status)
+
+        local removed = main.overlay_remove({ exePath = exe })
+        report("remove deletes the manifest", files[manifest] == nil and contains(removed, '"ok":true'), removed)
+        report("remove deletes the cached icons", files[first] == nil and files[second] == nil, "icons left")
+    end)
+
+    io.open = saved_io_open
+    restore(saved)
+    if not ok then
+        error(problem)
+    end
+end
+
 function M.make_support()
     local support = {
         clock = { now = 1700000000 },
@@ -1660,6 +1824,7 @@ function M.run(report, support)
         { name = "emulator probe", body = test_emulator_probe },
         { name = "overlay migration", body = test_overlay_migration },
         { name = "overlay loader", body = test_overlay_loader },
+        { name = "overlay icons", body = test_overlay_icons },
         { name = "utils/io fallback", body = test_io_fallback },
     }
 

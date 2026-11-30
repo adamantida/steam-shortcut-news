@@ -1,4 +1,5 @@
 import {
+    overlay_icons,
     overlay_install,
     overlay_migrate_achievements,
     overlay_migrate_saves,
@@ -32,6 +33,13 @@ export type OverlayAchievements = {
 
 export type OverlayLoader = "load_dlls" | "dxgi" | "blocked";
 
+/** Achievement art the overlay has cached for its toasts. */
+export type OverlayIcons = {
+    manifest: boolean;
+    count: number;
+    dir: string;
+};
+
 export type OverlayStatus = {
     ok: boolean;
     installed: boolean;
@@ -51,6 +59,7 @@ export type OverlayStatus = {
     loaderPath: string;
     loaderInstalled: boolean;
     loaderConflict: boolean;
+    icons?: OverlayIcons;
     saves?: OverlaySaves;
     achievements?: OverlayAchievements;
     reason?: string;
@@ -172,6 +181,18 @@ function normalizeSaves(value: unknown): OverlaySaves | undefined {
     return { active: typeof raw.active === "string" ? raw.active : "", target, sources };
 }
 
+function normalizeIcons(value: unknown): OverlayIcons | undefined {
+    if (!value || typeof value !== "object") {
+        return undefined;
+    }
+    const raw = value as Record<string, unknown>;
+    return {
+        manifest: raw.manifest === true,
+        count: typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : 0,
+        dir: typeof raw.dir === "string" ? raw.dir : "",
+    };
+}
+
 function normalizeAchievements(value: unknown): OverlayAchievements | undefined {
     if (!value || typeof value !== "object") {
         return undefined;
@@ -226,6 +247,7 @@ export async function overlayStatus(exePath: string, steamAppId?: number | null)
             loaderPath: typeof answer.loaderPath === "string" ? answer.loaderPath : "",
             loaderInstalled: answer.loaderInstalled === true,
             loaderConflict: answer.loaderConflict === true,
+            icons: normalizeIcons(answer.icons),
             saves: normalizeSaves(answer.saves),
             achievements: normalizeAchievements(answer.achievements),
             reason: typeof answer.reason === "string" ? answer.reason : undefined,
@@ -306,6 +328,51 @@ export async function migrateOverlayAchievements(
         };
     } catch {
         return { ok: false, reason: "call-failed" };
+    }
+}
+
+export type OverlayIconSource = {
+    apiname: string;
+    icon: string;
+    icongray: string;
+};
+
+export type OverlayIconSyncResult = {
+    ok: boolean;
+    count: number;
+    reason?: string;
+};
+
+/** Store the icon URLs the overlay will download and cache for its toasts. */
+export async function syncOverlayIcons(
+    exePath: string,
+    steamAppId: number,
+    achievements: OverlayIconSource[],
+): Promise<OverlayIconSyncResult> {
+    const icons = achievements
+        .filter((achievement) => achievement.icon || achievement.icongray)
+        .map((achievement) => ({
+            name: achievement.apiname,
+            icon: achievement.icon,
+            icongray: achievement.icongray,
+        }));
+    if (!exePath || icons.length === 0) {
+        return { ok: true, count: 0 };
+    }
+    try {
+        const answer = parse(
+            await Promise.resolve(overlay_icons({ payload: JSON.stringify({ exePath, steamAppId, icons }) })),
+        );
+        if (!answer) {
+            return { ok: false, count: 0, reason: "invalid-answer" };
+        }
+        return {
+            ok: answer.ok === true,
+            count: typeof answer.count === "number" && Number.isFinite(answer.count) ? answer.count : 0,
+            reason: typeof answer.reason === "string" ? answer.reason : undefined,
+        };
+    } catch {
+        return { ok: false, count: 0, reason: "call-failed" };
     }
 }
 

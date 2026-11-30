@@ -136,6 +136,13 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - The save/achievement migration cards are only offered when the running emulator is Goldberg or GSE; copying RUNE saves into the Goldberg store cannot work, which the DD2 test confirmed.
 - Fixed: `overlay_migrate_saves` and `overlay_migrate_achievements` were defined but missing from the backend's exported table, so the panel buttons could not reach them.
 
+### 0.7.5: achievement art in the toast
+
+- The toast used to draw a gray placeholder whenever the emulator schema had no `icon`. The panel now writes `steam_settings\load_dlls\icons.json` with the Steam CDN URLs (https and Steam hosts only), and the overlay downloads the missing images through WinINet into `load_dlls\icons\<apiname>.<ext>` at startup — binary-safe, with a signature check, a 1 MB cap and 8 s timeouts.
+- `state::icon_for` tries the schema first and then the cache, so a clean game launch draws the real achievement art; the Test toast falls back to the first cached icon.
+- `overlay_status` reports `icons` (manifest present, cached file count, folder) and the panel shows the count.
+- Without an API key or offline the toast keeps the gray placeholder; `overlay.log` records `icons: manifest=N cached=N downloaded=N failed=N`.
+
 ## Next
 
 ### Store media

@@ -191,14 +191,59 @@ pub fn icon_path(icon: &str) -> Option<PathBuf> {
     }
 }
 
-/// The first achievement icon the loaded schema can resolve, for the test toast.
+/// The icon for one achievement: the emulator schema first, then the cache the
+/// plugin/overlay filled from the Steam CDN.
+pub fn icon_for(name: &str) -> Option<PathBuf> {
+    if let Some(entry) = schema_entry(name) {
+        let icon = if entry.icon.is_empty() {
+            entry.icon_gray.as_str()
+        } else {
+            entry.icon.as_str()
+        };
+        if let Some(path) = icon_path(icon) {
+            return Some(path);
+        }
+    }
+    crate::icons::cached_icon(name)
+}
+
+/// The first achievement icon the loaded schema can resolve, for the test
+/// toast; falls back to the downloaded cache.
 pub fn sample_icon() -> Option<PathBuf> {
-    let lock = SCHEMA.get()?;
-    let guard = lock.read().ok()?;
-    guard.values().find_map(|entry| {
-        let icon = if entry.icon.is_empty() { entry.icon_gray.as_str() } else { entry.icon.as_str() };
-        icon_path(icon)
-    })
+    if let Some(lock) = SCHEMA.get() {
+        if let Ok(guard) = lock.read() {
+            if let Some(path) = guard.values().find_map(|entry| {
+                let icon = if entry.icon.is_empty() {
+                    entry.icon_gray.as_str()
+                } else {
+                    entry.icon.as_str()
+                };
+                icon_path(icon)
+            }) {
+                return Some(path);
+            }
+        }
+    }
+    crate::icons::first_cached_icon()
+}
+
+/// Schema entries that already carry absolute icon URLs (Goldberg-style), so
+/// the overlay can download them even without the plugin's manifest.
+pub fn schema_icon_urls() -> Vec<(String, String)> {
+    let mut result = Vec::new();
+    let Some(lock) = SCHEMA.get() else { return result };
+    let Ok(guard) = lock.read() else { return result };
+    for (name, entry) in guard.iter() {
+        let url = if entry.icon.starts_with("http") {
+            entry.icon.as_str()
+        } else {
+            entry.icon_gray.as_str()
+        };
+        if url.starts_with("https://") || url.starts_with("http://") {
+            result.push((name.clone(), url.to_string()));
+        }
+    }
+    result
 }
 
 #[cfg(test)]
