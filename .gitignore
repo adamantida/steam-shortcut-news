@@ -4,6 +4,7 @@ node_modules/
 .DS_Store
 .codegraph/
 .agents/
+.dsh/
 .dsh-super-code/
 build/
 *.zip
