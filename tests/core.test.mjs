@@ -1984,3 +1984,84 @@ test("readStableConfig and readStableMapping keep identity while values are equa
     saveConfig(configC);
     assert.equal(readStableConfig(), configC, "a no-op save must not invalidate the config snapshot");
 });
+
+/* ------------------------------------------------------------------ */
+/* ui-css: one shared stylesheet per document                          */
+/* ------------------------------------------------------------------ */
+
+const uiCss = await load("../frontend/core/ui-css.ts");
+const theme = await load("../frontend/core/theme.ts");
+
+function fakeStyleDocument() {
+    const byId = new Map();
+    const head = {
+        children: [],
+        appendChild(node) {
+            this.children.push(node);
+            if (node.id) {
+                byId.set(node.id, node);
+            }
+        },
+    };
+    return {
+        head,
+        get styles() {
+            return head.children;
+        },
+        getElementById(id) {
+            return byId.get(id) ?? null;
+        },
+        createElement(tag) {
+            return {
+                tagName: tag,
+                id: "",
+                textContent: "",
+                remove() {
+                    const index = head.children.indexOf(this);
+                    if (index >= 0) {
+                        head.children.splice(index, 1);
+                    }
+                    if (this.id) {
+                        byId.delete(this.id);
+                    }
+                },
+            };
+        },
+    };
+}
+
+test("ensureUiStyles injects one stylesheet per document and is idempotent", () => {
+    assert.ok(!uiCss.loadError, String(uiCss.loadError));
+    const doc = fakeStyleDocument();
+    uiCss.ensureUiStyles(doc);
+    uiCss.ensureUiStyles(doc);
+    assert.equal(doc.styles.length, 1, "the second call must not add a second style element");
+    assert.equal(doc.styles[0].id, uiCss.UI_STYLE_ID);
+    assert.match(doc.styles[0].textContent, /\.scn-card/);
+
+    const other = fakeStyleDocument();
+    uiCss.ensureUiStyles(other);
+    assert.equal(other.styles.length, 1, "each document gets its own stylesheet");
+
+    uiCss.removeUiStyles(doc);
+    assert.equal(doc.styles.length, 0);
+    assert.equal(other.styles.length, 1, "removing one document does not touch another");
+});
+
+test("UI_CSS is self-contained and respects reduced motion", () => {
+    assert.ok(!uiCss.loadError, String(uiCss.loadError));
+    assert.doesNotMatch(uiCss.UI_CSS, /@import|https?:\/\//, "no remote imports or assets");
+    assert.match(uiCss.UI_CSS, /prefers-reduced-motion/);
+    assert.match(uiCss.UI_CSS, /\.scn-toast/);
+    assert.match(uiCss.UI_CSS, /\.scn-icon-cell--locked/);
+});
+
+test("theme exposes the refreshed visual tokens", () => {
+    assert.ok(!theme.loadError, String(theme.loadError));
+    assert.equal(theme.GOLD, "#e4a74a");
+    assert.equal(theme.RADIUS_CARD, "10px");
+    assert.equal(theme.TYPE.title, 15);
+    assert.match(theme.PROGRESS_GRADIENT, /^linear-gradient/);
+    assert.equal(theme.progressPercent(3, 4), 75);
+    assert.equal(theme.progressPercent(3, 0), 0);
+});

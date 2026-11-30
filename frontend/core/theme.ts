@@ -20,6 +20,66 @@ export const RADIUS = "8px";
 export const RADIUS_SMALL = "4px";
 export const FONT_SIZE = 13;
 
+/* ------------------------------------------------------------------ */
+/* Visual system: surfaces, accents, scales and motion.                */
+/* Components should use these tokens instead of new hex values.       */
+/* ------------------------------------------------------------------ */
+
+/** The deep page/card background behind the library surfaces. */
+export const SURFACE_DEEP = "#0e141b";
+/** The raised surface of a card or the news block. */
+export const SURFACE = "#16202d";
+/** One step lighter, for inset rows and icon cells. */
+export const SURFACE_RAISED = "#1b2838";
+/** Translucent glass for the inline card over Steam's own page. */
+export const SURFACE_GLASS = "rgba(22,32,45,0.72)";
+/** The floating card and the toast: nearly opaque so text stays readable. */
+export const SURFACE_STRONG = "rgba(23,26,33,0.96)";
+
+export const BORDER = "1px solid rgba(255,255,255,0.10)";
+export const BORDER_SOFT = "1px solid rgba(255,255,255,0.06)";
+export const BORDER_ACCENT = "1px solid rgba(102,192,244,0.4)";
+export const BORDER_GOLD = "1px solid rgba(228,167,74,0.45)";
+
+/** Achievement gold: earned, rare and featured. */
+export const GOLD = "#e4a74a";
+export const GOLD_BACKGROUND = "rgba(228,167,74,0.15)";
+/** Progress end stop; the track runs ACCENT -> PURPLE. */
+export const PURPLE = "#9a7bd6";
+
+export const SHADOW = "0 10px 30px rgba(0,0,0,0.45)";
+export const SHADOW_SOFT = "0 4px 14px rgba(0,0,0,0.35)";
+export const HIGHLIGHT = "inset 0 1px 0 rgba(255,255,255,0.06)";
+
+export const RADIUS_CHIP = "4px";
+export const RADIUS_ICON = "6px";
+export const RADIUS_CARD = "10px";
+export const RADIUS_TOAST = "14px";
+
+/** Spacing scale. */
+export const SPACE = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24 } as const;
+
+/** Type scale. */
+export const TYPE = {
+    caption: 10,
+    meta: 11,
+    body: 12,
+    bodyLarge: 13,
+    title: 15,
+    section: 18,
+    page: 24,
+} as const;
+
+/** Steam's own UI font stack, with a safe fallback. */
+export const FONT_FAMILY = '"Motiva Sans", Arial, Helvetica, sans-serif';
+
+/** The achievement progress gradient: Steam blue into purple. */
+export const PROGRESS_GRADIENT = "linear-gradient(90deg, " + ACCENT + " 0%, " + PURPLE + " 100%)";
+
+/** A soft tinted surface for the achievement summary. */
+export const SUMMARY_GRADIENT =
+    "linear-gradient(135deg, rgba(102,192,244,0.12) 0%, rgba(154,123,214,0.08) 100%)";
+
 /** The main bordered surface used by the page, cards and notices. */
 export const cardStyle: CSSProperties = {
     background: CARD_BACKGROUND,
@@ -176,7 +236,7 @@ export const progressTrackStyle: CSSProperties = {
 export const progressFillStyle: CSSProperties = {
     height: "100%",
     borderRadius: 2,
-    background: ACCENT,
+    background: PROGRESS_GRADIENT,
 };
 
 export const iconStyle: CSSProperties = {

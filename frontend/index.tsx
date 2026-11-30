@@ -23,6 +23,8 @@ import {
     findRightColumnAnchor,
     getSteamAchievementStyles,
 } from "./core/steam-layout";
+import { HEADING, SPACE, TEXT } from "./core/theme";
+import { ensureUiStyles, removeUiStyles } from "./core/ui-css";
 import { useUiStrings } from "./core/use-language";
 
 /** #20: the boundary's fallback is rendered in the client language. */
@@ -563,11 +565,13 @@ function switchLibraryDocument(doc: Document): void {
         unmountFloating();
         unmountSidePanel();
         restorePlaceholders(previous);
+        removeUiStyles(previous);
         libraryDocument = doc;
         placementMadeFor = null;
         placeholderMisses = 0;
         debugLog("library document captured");
     }
+    ensureUiStyles(doc);
     mountToastHost(doc);
     startPlacementWatcher();
 }
@@ -583,6 +587,7 @@ function startLibraryFallback(): void {
         }
         libraryDocument = document;
         debugLog("window hook did not fire, using the main document");
+        ensureUiStyles(document);
         mountToastHost(document);
         startPlacementWatcher();
     }, LIBRARY_FALLBACK_DELAY_MS);
@@ -638,6 +643,7 @@ function teardown(): void {
     unmountFloating();
     unmountSidePanel();
     unmountToastHost();
+    removeUiStyles(libraryDocument ?? document);
     restorePlaceholders(libraryDocument ?? document);
     placementMadeFor = null;
     placeholderMisses = 0;
@@ -659,8 +665,8 @@ const SettingsPanel = () => {
     }, []);
 
     return (
-        <div style={{ padding: "16px", color: "#b8b6b4" }}>
-            <h2 style={{ marginTop: 0, color: "#ffffff" }}>{ui.pluginTitle}</h2>
+        <div style={{ padding: SPACE.lg, color: TEXT }}>
+            <h2 style={{ marginTop: 0, color: HEADING }}>{ui.pluginTitle}</h2>
             <p style={{ marginTop: 0 }}>{ui.settingsIntro}</p>
             <SettingsContent />
         </div>
@@ -670,6 +676,7 @@ const SettingsPanel = () => {
 export default definePlugin(() => {
     disposed = false;
     installReloadGuard();
+    ensureUiStyles(document);
 
     void log("plugin registered");
     debugLog("plugin registered");
@@ -721,6 +728,7 @@ export default definePlugin(() => {
                 // route was never registered
             }
             teardown();
+            removeUiStyles(document);
             libraryDocument = null;
             void log("plugin dismounted");
         },
