@@ -5,15 +5,16 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::core::{w, Interface, PCSTR, PCWSTR};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1CreateDevice, D2D1CreateFactory,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1Bitmap1,
     ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
@@ -32,8 +33,8 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11VertexShader,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, DWRITE_FACTORY_TYPE_SHARED, IDWriteFactory,
     IDWriteTextFormat,
@@ -48,20 +49,139 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 use crate::state::{self, Toast};
 
-const TOAST_W: f32 = 340.0;
-const TOAST_H: f32 = 108.0;
-const MARGIN: f32 = 16.0;
-const GAP: f32 = 8.0;
-const ICON: f32 = 48.0;
-const ANIMATION_SECONDS: f32 = 0.18;
+/// Base toast geometry at a 1080p backbuffer; every size below is scaled by
+/// `toast_scale`, so the card keeps the same visual weight at any resolution.
+const TOAST_W: f32 = 380.0;
+const TOAST_H: f32 = 112.0;
+const MARGIN: f32 = 20.0;
+const GAP: f32 = 10.0;
+const ICON: f32 = 64.0;
+const RADIUS: f32 = 10.0;
+const ANIMATION_SECONDS: f32 = 0.22;
+/// The exit is quicker than the entrance, so the card is gone before it is.
+const EXIT_SECONDS: f32 = 0.14;
+/// Distance the card travels while it slides in from the right edge.
+const SLIDE: f32 = 48.0;
+/// Rear cards of the stack step inwards and dim; their text is never squashed.
+const STACK_OFFSET: f32 = 6.0;
+const STACK_ALPHA: f32 = 0.55;
+const STACK_LIMIT: usize = 3;
+/// The scale is relative to a 1080p backbuffer, clamped so 720p stays legible
+/// and 4K does not turn the card into a billboard.
+const BASE_HEIGHT: f32 = 1080.0;
+const MIN_SCALE: f32 = 0.85;
+const MAX_SCALE: f32 = 1.5;
+
+/// Base type sizes; the active scale multiplies them.
+const CAPTION_SIZE: f32 = 10.5;
+const TITLE_SIZE: f32 = 16.0;
+const DESCRIPTION_SIZE: f32 = 11.5;
+const GAME_SIZE: f32 = 10.5;
+
+// Palette shared with `frontend/core/theme.ts`, so the client toast and the
+// in-game toast read as one design.
+const CARD_TOP: (f32, f32, f32) = (0.106, 0.157, 0.220); // #1b2838
+const CARD_BOTTOM: (f32, f32, f32) = (0.055, 0.078, 0.106); // #0e141b
+const CARD_SOLID: (f32, f32, f32) = (0.075, 0.110, 0.157);
+const GOLD_RGB: (f32, f32, f32) = (0.894, 0.655, 0.290); // #e4a74a
+const TEXT_RGB: (f32, f32, f32) = (0.722, 0.714, 0.706); // #b8b6b4
+const MUTED_RGB: (f32, f32, f32) = (0.561, 0.596, 0.627); // #8f98a0
+const TILE_TOP: (f32, f32, f32) = (0.165, 0.278, 0.369); // #2a475e
+
+/// One resolved set of toast sizes for the current backbuffer height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ToastMetrics {
+    pub w: f32,
+    pub h: f32,
+    pub margin: f32,
+    pub gap: f32,
+    pub icon: f32,
+    pub radius: f32,
+    pub scale: f32,
+}
+
+impl ToastMetrics {
+    /// Card width for a `width` pixel target: never wider than the design width
+    /// and never closer than one margin to either screen edge.
+    pub(crate) fn card_width(&self, width: f32) -> f32 {
+        (width - 2.0 * self.margin).max(1.0).min(self.w)
+    }
+}
+
+/// Toast scale for a backbuffer height: 1080p is 1.0, 720p clamps to 0.85 and
+/// 4K clamps to 1.5.
+pub(crate) fn toast_scale(height: f32) -> f32 {
+    (height / BASE_HEIGHT).clamp(MIN_SCALE, MAX_SCALE)
+}
+
+pub(crate) fn toast_metrics(height: f32) -> ToastMetrics {
+    let scale = toast_scale(height);
+    ToastMetrics {
+        w: TOAST_W * scale,
+        h: TOAST_H * scale,
+        margin: MARGIN * scale,
+        gap: GAP * scale,
+        icon: ICON * scale,
+        radius: RADIUS * scale,
+        scale,
+    }
+}
+
+/// Ease-out cubic: quick start, soft landing. Only the deceleration matters and
+/// the curve never overshoots, so the card does not jitter as it lands.
+fn ease_out(progress: f32) -> f32 {
+    let progress = progress.clamp(0.0, 1.0);
+    let inverse = 1.0 - progress;
+    1.0 - inverse * inverse * inverse
+}
+
+/// The DirectWrite formats the card draws with, rebuilt whenever the backbuffer
+/// height changes the scale. Text that ignored the scale would be tiny on 4K
+/// and oversized on 720p.
+pub(crate) struct ToastFonts {
+    pub caption: IDWriteTextFormat,
+    pub title: IDWriteTextFormat,
+    pub description: IDWriteTextFormat,
+    pub game: IDWriteTextFormat,
+    scale: f32,
+}
+
+impl ToastFonts {
+    pub(crate) unsafe fn new(dwrite: &IDWriteFactory) -> windows::core::Result<Self> {
+        Self::for_scale(dwrite, 1.0)
+    }
+
+    unsafe fn for_scale(dwrite: &IDWriteFactory, scale: f32) -> windows::core::Result<Self> {
+        Ok(Self {
+            caption: make_format(dwrite, CAPTION_SIZE * scale, DWRITE_FONT_WEIGHT_BOLD)?,
+            title: make_format(dwrite, TITLE_SIZE * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            description: make_format(dwrite, DESCRIPTION_SIZE * scale, DWRITE_FONT_WEIGHT_NORMAL)?,
+            game: make_format(dwrite, GAME_SIZE * scale, DWRITE_FONT_WEIGHT_NORMAL)?,
+            scale,
+        })
+    }
+
+    /// Rebuild the formats when the height changed the scale. A failure keeps
+    /// the previous formats, so a bad rebuild never blanks the toast.
+    pub(crate) unsafe fn ensure(
+        &mut self,
+        dwrite: &IDWriteFactory,
+        height: f32,
+    ) -> windows::core::Result<()> {
+        let scale = toast_scale(height);
+        if (self.scale - scale).abs() < 0.001 {
+            return Ok(());
+        }
+        *self = Self::for_scale(dwrite, scale)?;
+        Ok(())
+    }
+}
 
 pub(crate) struct Renderer {
     d2d: ID2D1DeviceContext,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
-    caption: IDWriteTextFormat,
-    title: IDWriteTextFormat,
-    small: IDWriteTextFormat,
+    fonts: ToastFonts,
     icons: HashMap<PathBuf, ID2D1Bitmap>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -233,9 +353,7 @@ impl Renderer {
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
 
-        let caption = make_format(&dwrite, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let title = make_format(&dwrite, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let small = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let fonts = ToastFonts::new(&dwrite)?;
         std::mem::forget(factory);
 
         let vertex_shader = compile_vertex_shader(&device)?;
@@ -248,9 +366,7 @@ impl Renderer {
             d2d,
             dwrite,
             wic,
-            caption,
-            title,
-            small,
+            fonts,
             icons: HashMap::new(),
             device: device.clone(),
             context: context.clone(),
@@ -343,12 +459,15 @@ impl Renderer {
                 b: 0.0,
                 a: 0.0,
             }));
+            // The card and the type scale together; a resolution change rebuilds
+            // the four formats before anything is drawn.
+            if let Err(error) = self.fonts.ensure(&self.dwrite, height as f32) {
+                log_draw_failure(&format!("toast text scale failed: {error}"));
+            }
             draw_toasts(
                 &self.dwrite,
                 &self.d2d,
-                &self.caption,
-                &self.title,
-                &self.small,
+                &self.fonts,
                 &mut self.icons,
                 &self.wic,
                 &toasts,
@@ -505,57 +624,134 @@ pub(crate) unsafe fn make_format(
 pub(crate) unsafe fn draw_toasts(
     dwrite: &IDWriteFactory,
     context: &ID2D1RenderTarget,
-    caption_format: &IDWriteTextFormat,
-    title_format: &IDWriteTextFormat,
-    small_format: &IDWriteTextFormat,
+    fonts: &ToastFonts,
     icons: &mut HashMap<PathBuf, ID2D1Bitmap>,
     wic: &IWICImagingFactory,
     toasts: &[Toast],
     width: f32,
     height: f32,
 ) {
+    let metrics = toast_metrics(height);
+    let card_width = metrics.card_width(width);
     let now = Instant::now();
-    for (index, toast) in toasts.iter().rev().enumerate() {
+
+    for (index, toast) in toasts.iter().rev().take(STACK_LIMIT).enumerate() {
         let age = now.duration_since(toast.created).as_secs_f32();
         let total = toast.duration.as_secs_f32();
-        let appear = (age / ANIMATION_SECONDS).min(1.0);
-        let exit = ((total - age) / ANIMATION_SECONDS).min(1.0).max(0.0);
-        let alpha = appear * exit;
+        let appear = ease_out(age / ANIMATION_SECONDS);
+        let exit = ease_out((total - age) / EXIT_SECONDS);
+        // Rear cards dim instead of shrinking, so their text stays readable.
+        let dim = if index == 0 { 1.0 } else { STACK_ALPHA };
+        let alpha = appear * exit * dim;
         if alpha <= 0.0 {
             continue;
         }
-        let offset = (1.0 - appear) * 36.0;
-        let bottom = MARGIN + index as f32 * (TOAST_H + GAP);
-        let left = width - MARGIN - TOAST_W + offset;
-        let top = height - bottom - TOAST_H;
+
+        // The newest card sits on the bottom edge; older ones stack upwards and
+        // step inwards, which reads as depth instead of as a list.
+        let stack = index as f32;
+        let slide = (1.0 - appear) * SLIDE * metrics.scale;
+        let stagger = stack * STACK_OFFSET * metrics.scale;
+        let left = width - metrics.margin - card_width + slide - stagger;
+        let bottom = metrics.margin + stack * (metrics.h + metrics.gap);
+        let top = height - bottom - metrics.h;
         let rect = D2D_RECT_F {
             left,
             top,
-            right: left + TOAST_W,
-            bottom: top + TOAST_H,
+            right: left + card_width,
+            bottom: top + metrics.h,
         };
 
-        let shadow = rounded(D2D_RECT_F {
-            top: top + 6.0,
-            bottom: rect.bottom + 6.0,
-            ..rect
-        }, 8.0);
-        fill(context, &shadow, color(0.0, 0.0, 0.0, 0.32 * alpha));
+        // 0.97 -> 1.0 while the card slides in. The anchor is the screen edge, so
+        // the card grows out of the corner instead of out of its own centre.
+        let grow = 0.97 + 0.03 * appear;
+        if grow < 0.9999 {
+            context.SetTransform(&Matrix3x2::scale_around(
+                grow,
+                grow,
+                Vector2 {
+                    X: rect.right,
+                    Y: rect.top + metrics.h * 0.5,
+                },
+            ));
+        }
 
-        let card = rounded(rect, 6.0);
-        fill(context, &card, color(0.075, 0.086, 0.11, 0.97 * alpha));
-        stroke(context, &card, color(1.0, 1.0, 1.0, 0.07 * alpha), 1.0);
+        // Soft shadow: three stacked translucent rounded rects instead of a blur,
+        // which no D2D render target offers directly.
+        for (spread, darkness) in [(2.0_f32, 0.22_f32), (5.0, 0.13), (9.0, 0.07)] {
+            let spread = spread * metrics.scale;
+            let shadow = rounded(
+                D2D_RECT_F {
+                    left: rect.left - spread * 0.4,
+                    right: rect.right + spread * 0.4,
+                    top: rect.top + spread * 0.5,
+                    bottom: rect.bottom + spread * 1.3,
+                },
+                metrics.radius + spread * 0.4,
+            );
+            fill(context, &shadow, color(0.0, 0.0, 0.0, darkness * alpha));
+        }
+
+        let card = rounded(rect, metrics.radius);
+        let card_alpha = 0.97 * alpha;
+        let card_top = color(CARD_TOP.0, CARD_TOP.1, CARD_TOP.2, card_alpha);
+        let card_bottom = color(CARD_BOTTOM.0, CARD_BOTTOM.1, CARD_BOTTOM.2, card_alpha);
+        if !fill_gradient(context, &card, card_top, card_bottom) {
+            // A target that cannot build a gradient still gets a readable card.
+            fill(
+                context,
+                &card,
+                color(CARD_SOLID.0, CARD_SOLID.1, CARD_SOLID.2, card_alpha),
+            );
+        }
+
+        // 1px inner highlight: the card edge catches the light from above.
+        stroke(
+            context,
+            &rounded(
+                D2D_RECT_F {
+                    left: rect.left + 0.5,
+                    top: rect.top + 0.5,
+                    right: rect.right - 0.5,
+                    bottom: rect.bottom - 0.5,
+                },
+                (metrics.radius - 0.5).max(0.0),
+            ),
+            color(1.0, 1.0, 1.0, 0.08 * alpha),
+            1.0,
+        );
+
+        // Gold bar: the "just unlocked" accent along the left edge.
+        let bar_width = 3.0 * metrics.scale;
+        let bar = rounded(
+            D2D_RECT_F {
+                left: rect.left + 0.5,
+                top: rect.top + 10.0 * metrics.scale,
+                right: rect.left + 0.5 + bar_width,
+                bottom: rect.bottom - 10.0 * metrics.scale,
+            },
+            bar_width * 0.5,
+        );
+        let gold = color(GOLD_RGB.0, GOLD_RGB.1, GOLD_RGB.2, alpha);
+        let gold_deep = color(GOLD_RGB.0 * 0.7, GOLD_RGB.1 * 0.7, GOLD_RGB.2 * 0.7, alpha);
+        if !fill_gradient(context, &bar, gold, gold_deep) {
+            fill(context, &bar, gold);
+        }
 
         // Long names and descriptions must never escape the card: the text
         // layouts trim with an ellipsis and the clip is the last safety net.
         context.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+        let pad = 16.0 * metrics.scale;
+        let icon_left = rect.left + pad;
+        let icon_top = rect.top + (metrics.h - metrics.icon) * 0.5;
         let icon_rect = D2D_RECT_F {
-            left: left + 12.0,
-            top: top + 30.0,
-            right: left + 12.0 + ICON,
-            bottom: top + 30.0 + ICON,
+            left: icon_left,
+            top: icon_top,
+            right: icon_left + metrics.icon,
+            bottom: icon_top + metrics.icon,
         };
+        let icon_frame = rounded(icon_rect, metrics.radius);
         let mut drew_icon = false;
         if let Some(path) = &toast.icon {
             if let Ok(bitmap) = icon_bitmap(context, wic, icons, path) {
@@ -570,25 +766,33 @@ pub(crate) unsafe fn draw_toasts(
             }
         }
         if !drew_icon {
-            fill(context, &rounded(icon_rect, 4.0), color(0.23, 0.25, 0.30, alpha));
+            // No cached icon (offline, no API key): a gradient tile, not a gray box.
+            let tile_top = color(TILE_TOP.0, TILE_TOP.1, TILE_TOP.2, alpha);
+            let tile_bottom = color(CARD_BOTTOM.0, CARD_BOTTOM.1, CARD_BOTTOM.2, alpha);
+            if !fill_gradient(context, &icon_frame, tile_top, tile_bottom) {
+                fill(context, &icon_frame, tile_top);
+            }
         }
+        stroke(context, &icon_frame, color(1.0, 1.0, 1.0, 0.12 * alpha), 1.0);
 
-        let text_left = left + 12.0 + ICON + 12.0;
-        let text_width = TOAST_W - (ICON + 36.0);
+        let scale = metrics.scale;
+        let text_left = icon_left + metrics.icon + 14.0 * scale;
+        let text_width = (rect.right - pad - text_left).max(1.0);
+        let text_right = text_left + text_width;
 
         if !toast.game.is_empty() {
             text(
                 dwrite,
                 context,
                 &caption_text(),
-                caption_format,
+                &fonts.caption,
                 D2D_RECT_F {
                     left: text_left,
-                    top: top + 12.0,
-                    right: text_left + text_width,
-                    bottom: top + 26.0,
+                    top: rect.top + 12.0 * scale,
+                    right: text_right,
+                    bottom: rect.top + 27.0 * scale,
                 },
-                color(0.56, 0.60, 0.63, alpha),
+                color(GOLD_RGB.0, GOLD_RGB.1, GOLD_RGB.2, alpha),
             );
         }
 
@@ -596,12 +800,12 @@ pub(crate) unsafe fn draw_toasts(
             dwrite,
             context,
             &toast.title,
-            title_format,
+            &fonts.title,
             D2D_RECT_F {
                 left: text_left,
-                top: top + 28.0,
-                right: text_left + text_width,
-                bottom: top + 47.0,
+                top: rect.top + 27.0 * scale,
+                right: text_right,
+                bottom: rect.top + 51.0 * scale,
             },
             color(1.0, 1.0, 1.0, alpha),
         );
@@ -611,14 +815,14 @@ pub(crate) unsafe fn draw_toasts(
                 dwrite,
                 context,
                 &toast.description,
-                small_format,
+                &fonts.description,
                 D2D_RECT_F {
                     left: text_left,
-                    top: top + 49.0,
-                    right: text_left + text_width,
-                    bottom: top + 79.0,
+                    top: rect.top + 52.0 * scale,
+                    right: text_right,
+                    bottom: rect.top + 87.0 * scale,
                 },
-                color(0.72, 0.75, 0.78, alpha),
+                color(TEXT_RGB.0, TEXT_RGB.1, TEXT_RGB.2, 0.72 * alpha),
             );
         }
 
@@ -627,18 +831,21 @@ pub(crate) unsafe fn draw_toasts(
                 dwrite,
                 context,
                 &toast.game,
-                small_format,
+                &fonts.game,
                 D2D_RECT_F {
                     left: text_left,
-                    top: top + 82.0,
-                    right: text_left + text_width,
-                    bottom: top + 98.0,
+                    top: rect.top + 88.0 * scale,
+                    right: text_right,
+                    bottom: rect.top + 103.0 * scale,
                 },
-                color(0.55, 0.58, 0.62, alpha),
+                color(MUTED_RGB.0, MUTED_RGB.1, MUTED_RGB.2, 0.55 * alpha),
             );
         }
 
         context.PopAxisAlignedClip();
+        if grow < 0.9999 {
+            context.SetTransform(&Matrix3x2::identity());
+        }
     }
 }
 
@@ -699,6 +906,46 @@ unsafe fn stroke(context: &ID2D1RenderTarget, rect: &D2D1_ROUNDED_RECT, color: D
     }
 }
 
+/// Fill a rounded rect with a vertical two-stop gradient. Returns false when
+/// the target refused the brush, so the caller can fall back to a solid fill.
+unsafe fn fill_gradient(
+    context: &ID2D1RenderTarget,
+    rect: &D2D1_ROUNDED_RECT,
+    top: D2D1_COLOR_F,
+    bottom: D2D1_COLOR_F,
+) -> bool {
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: top,
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: bottom,
+        },
+    ];
+    let Ok(collection) =
+        context.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+    else {
+        return false;
+    };
+    let properties = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: Vector2 {
+            X: rect.rect.left,
+            Y: rect.rect.top,
+        },
+        endPoint: Vector2 {
+            X: rect.rect.left,
+            Y: rect.rect.bottom,
+        },
+    };
+    let Ok(brush) = context.CreateLinearGradientBrush(&properties, None, &collection) else {
+        return false;
+    };
+    context.FillRoundedRectangle(rect, &brush);
+    true
+}
+
 unsafe fn solid(context: &ID2D1RenderTarget, color: D2D1_COLOR_F) -> windows::core::Result<ID2D1SolidColorBrush> {
     context.CreateSolidColorBrush(&color, None)
 }
@@ -749,4 +996,88 @@ unsafe fn icon_bitmap(
     let bitmap = context.CreateBitmapFromWicBitmap(&converter, None)?;
     cache.insert(path.to_path_buf(), bitmap.clone());
     Ok(bitmap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ease_out, toast_metrics, toast_scale, MAX_SCALE, MIN_SCALE, TOAST_H, TOAST_W,
+    };
+
+    #[test]
+    fn the_scale_is_clamped_at_both_ends() {
+        assert!((toast_scale(1080.0) - 1.0).abs() < 1e-6);
+        assert!((toast_scale(2160.0) - MAX_SCALE).abs() < 1e-6);
+        // 720p would be 0.667 and 480p 0.444: both clamp to the floor instead
+        // of turning the card into an unreadable stamp.
+        assert!((toast_scale(720.0) - MIN_SCALE).abs() < 1e-6);
+        assert!((toast_scale(480.0) - MIN_SCALE).abs() < 1e-6);
+        assert!((toast_scale(0.0) - MIN_SCALE).abs() < 1e-6);
+        // 1440p stays inside the clamp band and is not pinned to either end.
+        let scale = toast_scale(1440.0);
+        assert!(scale > MIN_SCALE && scale < MAX_SCALE);
+        assert!((scale - 4.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_card_and_the_stack_fit_the_screen() {
+        for height in [720.0_f32, 1080.0, 1440.0, 2160.0] {
+            let metrics = toast_metrics(height);
+            for width in [320.0_f32, 640.0, 1280.0, 1920.0, 3840.0] {
+                let card = metrics.card_width(width);
+                assert!(card > 0.0, "card {card} at {width}x{height}");
+                assert!(card <= metrics.w + 1e-3, "card wider than the design");
+                assert!(
+                    card + 2.0 * metrics.margin <= width + 1e-3,
+                    "card {card} plus margins does not fit {width}",
+                );
+            }
+            // A full stack of three cards has to stay inside the screen too.
+            let stack = 2.0 * metrics.margin + 3.0 * metrics.h + 2.0 * metrics.gap;
+            assert!(stack <= height, "stack {stack} does not fit {height}");
+        }
+    }
+
+    #[test]
+    fn a_narrow_target_still_gets_a_usable_card() {
+        let metrics = toast_metrics(1080.0);
+        // Wide enough for the design width: the card keeps it.
+        assert!((metrics.card_width(3840.0) - TOAST_W).abs() < 1e-3);
+        assert!((metrics.h - TOAST_H).abs() < 1e-3);
+        // Narrower than design + margins: the card gives way, never inverts.
+        let card = metrics.card_width(200.0);
+        assert!(card > 0.0);
+        assert!((card - (200.0 - 2.0 * metrics.margin)).abs() < 1e-3);
+        assert!(metrics.card_width(0.0) > 0.0);
+    }
+
+    #[test]
+    fn icon_and_radius_stay_positive_at_every_height() {
+        for height in [0.0_f32, 480.0, 720.0, 1080.0, 1440.0, 2160.0, 4320.0] {
+            let metrics = toast_metrics(height);
+            assert!(metrics.icon > 0.0, "icon at {height}");
+            assert!(metrics.radius > 0.0, "radius at {height}");
+            assert!(metrics.w > 0.0, "width at {height}");
+            assert!(metrics.h > 0.0, "height at {height}");
+            assert!(metrics.margin > 0.0, "margin at {height}");
+            assert!(metrics.gap >= 0.0, "gap at {height}");
+            assert!(metrics.scale >= MIN_SCALE && metrics.scale <= MAX_SCALE);
+        }
+    }
+
+    #[test]
+    fn the_easing_starts_at_zero_and_lands_on_one() {
+        assert!(ease_out(0.0) <= 1e-6);
+        assert!((ease_out(1.0) - 1.0).abs() < 1e-6);
+        // Progress outside the animation window must not overshoot.
+        assert!(ease_out(-1.0).abs() < 1e-6);
+        assert!((ease_out(2.0) - 1.0).abs() < 1e-6);
+        // Ease-out runs ahead of linear but never past the end point.
+        for step in 0..=10 {
+            let progress = step as f32 / 10.0;
+            let eased = ease_out(progress);
+            assert!(eased + 1e-6 >= progress);
+            assert!(eased <= 1.0 + 1e-6);
+        }
+    }
 }

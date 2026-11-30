@@ -5,6 +5,8 @@
 //! bitmap on the CPU and the result is uploaded as a texture. The D2D drawing
 //! code is the one the D3D11 backend uses, so all three renderers look alike.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -12,12 +14,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, ID2D1Factory1,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, ID2D1Bitmap, ID2D1Factory1,
     ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -25,6 +26,7 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+use crate::render::ToastFonts;
 use crate::state;
 
 /// One finished frame of the toast layer.
@@ -45,9 +47,9 @@ struct Painter {
     factory: ID2D1Factory1,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
-    caption: IDWriteTextFormat,
-    title: IDWriteTextFormat,
-    small: IDWriteTextFormat,
+    fonts: ToastFonts,
+    /// Icons keyed by path, so a repeated unlock does not decode the file again.
+    icons: HashMap<PathBuf, ID2D1Bitmap>,
     surface: Option<Surface>,
 }
 
@@ -91,16 +93,13 @@ impl Painter {
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let caption = crate::render::make_format(&dwrite, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let title = crate::render::make_format(&dwrite, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let small = crate::render::make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let fonts = ToastFonts::new(&dwrite)?;
         Ok(Self {
             factory,
             dwrite,
             wic,
-            caption,
-            title,
-            small,
+            fonts,
+            icons: HashMap::new(),
             surface: None,
         })
     }
@@ -113,6 +112,8 @@ impl Painter {
     ) -> Option<ToastImage> {
         if self.surface.as_ref().map(|surface| surface.size) != Some((width, height)) {
             self.surface = None;
+            // The cached icons were decoded for the old target; drop them.
+            self.icons.clear();
             match self.create_surface(width, height) {
                 Ok(surface) => self.surface = Some(surface),
                 Err(error) => {
@@ -120,6 +121,11 @@ impl Painter {
                     return None;
                 }
             }
+        }
+        // The card and its type scale together; a resolution change rebuilds
+        // the formats before the frame is painted.
+        if let Err(error) = self.fonts.ensure(&self.dwrite, height as f32) {
+            crate::log::write(&format!("toast image text scale failed: {error}"));
         }
         let surface = self.surface.as_ref()?;
 
@@ -130,14 +136,11 @@ impl Painter {
             b: 0.0,
             a: 0.0,
         }));
-        let mut icons = std::collections::HashMap::new();
         crate::render::draw_toasts(
             &self.dwrite,
             &surface.target,
-            &self.caption,
-            &self.title,
-            &self.small,
-            &mut icons,
+            &self.fonts,
+            &mut self.icons,
             &self.wic,
             toasts,
             width as f32,
