@@ -3,15 +3,37 @@
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
 release changed and why, followed by what is next.
 
-## Current: 0.8.0
+## Current: 0.8.1
 
-The in-game toast now works in D3D12 games. `Present` is hooked as a function
-detour instead of a swap-chain vtable rewrite, the overlay learns the game's own
-direct command queue from `ExecuteCommandLists`, and `dx12.rs` submits one small
-command list per frame to that queue. No second device, no second queue, no fence
-wait on the present thread. Dragon's Dogma 2 and `dx12_demo.exe` both draw.
+The plugin UI moved onto a neutral black palette: the surfaces carry no hue, the
+general accent is neutral white, and gold is reserved for achievements. The news
+page fills the window, text-only news posts fall back to the game's store header
+art, and the narrow plugin settings panel stacks its wide rows so nothing
+overflows. The emulator schema write now follows the emulator's DLL (KCD2's RUNE
+build keeps it in `Bin\Win64Shared`), which is where it used to fail. The
+in-game toast springs in over 420 ms, lives 6 s, and draws rotating gold rays and
+a pulsing ring for rare unlocks.
 
 ## Release history
+
+### 0.8.1 — black UI, news thumbnails and a finished toast
+
+- The plugin UI moved off Steam's blue onto a neutral black palette: surfaces
+  carry no hue, the accent is neutral white, and gold is reserved for
+  achievements. `ui-css.ts` is built from the theme tokens instead of
+  duplicating hex values.
+- The `/shortcut-news` page fills the window (no 980 px cap) and the narrow
+  plugin settings panel stacks its wide rows so nothing overflows.
+- Text-only news posts fall back to the game's store header art, so the news
+  list always has a thumbnail.
+- The emulator schema write follows the emulator's `steam_api64.dll` — next to
+  the exe, in `_storage_`, or in a sibling folder. KCD2's RUNE build keeps it in
+  `Bin\Win64Shared`, where the write used to fail with "no emulator".
+- The overlay status card in the right column can be folded away with a
+  remembered Hide/Show toggle.
+- The toast springs in over 420 ms, lives 6 s and fades out over 240 ms; rare
+  achievements (≤ 10 %) draw rotating gold rays and a counter-rotating pulsing
+  ring behind the icon, fed by the `percent` field in `icons.json`.
 
 ### 0.8.0 — in-game toasts in D3D12 games
 
@@ -211,16 +233,6 @@ wait on the present thread. Dragon's Dogma 2 and `dx12_demo.exe` both draw.
   entries, progress bar.
 
 ## Next
-
-### Visual refresh (unreleased)
-
-The plugin UI moved off Steam's blue onto a neutral black palette: the surfaces
-carry no hue, the general accent is neutral white, and gold is the only colour
-left and marks achievements. The `/shortcut-news` page fills the window instead
-of stopping at 980 px, and the narrow plugin settings panel stacks its wide rows
-so the key field and buttons no longer overflow. The overlay toast keeps its
-0.8.0 geometry — neutral card, soft shadow, and the D3D12 path no longer
-re-decodes the achievement icon every frame.
 
 ### Vulkan games (0.9.0)
 
