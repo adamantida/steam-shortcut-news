@@ -127,6 +127,12 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     let Some(backend) = guard.as_mut() else {
         return true;
     };
+    // Never block the game's present thread: if the GPU has not finished the
+    // previous toast frame, skip this one. Blocking here is what turns a busy
+    // GPU into a TDR (and a removed device).
+    if backend.fence.GetCompletedValue() < backend.fence_value {
+        return true;
+    }
 
     match backend.draw(&backbuffer, &image, size) {
         Ok(()) => {
@@ -265,7 +271,6 @@ impl Backend {
 
         self.fence_value += FRAMES_IN_FLIGHT;
         self.queue.Signal(&self.fence, self.fence_value)?;
-        wait_for_fence(&self.fence, self.fence_value);
         Ok(())
     }
 
@@ -390,13 +395,12 @@ impl Backend {
             .CopyTextureRegion(&destination, 0, 0, 0, &source, None);
         let barrier = transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         self.list.ResourceBarrier(&[barrier]);
-        self.list.Close()?;
         self.texture_ready = true;
+        self.list.Close()?;
         self.queue.ExecuteCommandLists(&[Some(self.list.cast::<ID3D12CommandList>()?)]);
 
         self.fence_value += FRAMES_IN_FLIGHT;
         self.queue.Signal(&self.fence, self.fence_value)?;
-        wait_for_fence(&self.fence, self.fence_value);
         Ok(())
     }
 }
@@ -404,14 +408,6 @@ impl Backend {
 impl Drop for Backend {
     fn drop(&mut self) {
         // Nothing to release by hand: every COM object drops with the struct.
-    }
-}
-
-/// Spin until the queue finished the submission. The wait only happens while a
-/// toast is on screen, and it keeps the allocator safe to reset next frame.
-unsafe fn wait_for_fence(fence: &ID3D12Fence, value: u64) {
-    while fence.GetCompletedValue() < value {
-        std::thread::yield_now();
     }
 }
 
