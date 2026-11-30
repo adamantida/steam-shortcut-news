@@ -87,6 +87,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     let mut last = 0u32;
     let _ = get_last(swapchain, &mut last);
     let index = last % count;
+    trace(&format!(
+        "desc count={} last={} index={} format={}",
+        count, last, index, desc.BufferDesc.Format.0
+    ));
 
     let get_buffer: GetBufferFn = std::mem::transmute(*vtable.add(9));
     let mut resource_ptr: *mut c_void = std::ptr::null_mut();
