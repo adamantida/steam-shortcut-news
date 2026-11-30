@@ -212,6 +212,16 @@ wait on the present thread. Dragon's Dogma 2 and `dx12_demo.exe` both draw.
 
 ## Next
 
+### Visual refresh (unreleased)
+
+The plugin UI moved off Steam's blue onto a neutral black palette: the surfaces
+carry no hue, the general accent is neutral white, and gold is the only colour
+left and marks achievements. The `/shortcut-news` page fills the window instead
+of stopping at 980 px, and the narrow plugin settings panel stacks its wide rows
+so the key field and buttons no longer overflow. The overlay toast keeps its
+0.8.0 geometry — neutral card, soft shadow, and the D3D12 path no longer
+re-decodes the achievement icon every frame.
+
 ### Vulkan games (0.9.0)
 
 An implicit Vulkan layer registered under

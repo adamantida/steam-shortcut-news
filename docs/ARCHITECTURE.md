@@ -55,6 +55,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/context.ts`, `library.ts`, `router.ts` | SteamID/context, shortcuts, current AppID |
 | `core/strings.ts` | EN + RU tables and formatters |
 | `core/theme.ts`, `format.ts`, `navigation.ts`, `selection.ts`, `debug.ts`, `use-language.ts` | Colours, formatting, links, selection, debug flag, language |
+| `core/ui-css.ts` | Injected `scn-*` stylesheet built from the theme tokens: hover, focus, keyframes, reduced motion |
 
 ### Placement
 
@@ -86,6 +87,36 @@ before the first section, and reuses `AppDetailsSection`, `SectionHeader` and th
 achievement classes for native spacing and typography. When the module or the
 column is missing the panel is not mounted and the compact strip inside the news
 block remains as a fallback.
+
+### Visual layer
+
+`core/theme.ts` holds every colour, radius, spacing and type value; components
+do not invent hex values. The palette is neutral black: `SURFACE_DEEP`,
+`SURFACE` and `SURFACE_RAISED` have equal RGB channels, `ACCENT` is a neutral
+white used for the selected row, chips, tab underline and the focus ring, and
+`GOLD` is the only hue in the system. Gold marks achievements only — progress
+fill, unlock date, rare/featured entries, the local-store badge and "all
+unlocked". Steam's `#66c0f4` is deliberately absent: the client UI is black, not
+navy. A test in `tests/core.test.mjs` fails if a surface or the accent picks up a
+hue, if the achievement gold changes, or if the stylesheet reintroduces the old
+blue.
+
+`core/ui-css.ts` builds one `scn-`prefixed stylesheet from those tokens (values
+are interpolated, never duplicated — the duplicated hexes are how the sheet kept
+the blue after the theme changed) and `ensureUiStyles` injects it once per
+document, for both the library window and the main document; `removeUiStyles`
+runs on teardown and when the library document is replaced. The sheet exists
+because inline styles cannot express hover, focus, keyframes or
+`prefers-reduced-motion`, and Steam's hashed CSS-module class names change
+between client releases.
+
+Two layout rules come with it. The `/shortcut-news` page fills the window: its
+content column has no `max-width` cap, so the news list reaches the right edge
+instead of stopping at two thirds. The plugin settings panel is rendered by
+Millennium into a narrow column (~340 px), so wide rows use Steam's `Field`
+`childrenLayout="below"`; in its default inline layout the control column is
+capped at 50 % of the row and cannot shrink, which is what pushed the key field
+past the panel edge.
 
 ## 2. Backend
 

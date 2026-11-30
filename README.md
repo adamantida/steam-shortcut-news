@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.8.0-66c0f4?style=flat-square" alt="Release 0.8.0"></a>
-  <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9b45b?style=flat-square" alt="License MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-1b2838?style=flat-square" alt="Platform Windows">
-  <img src="https://img.shields.io/badge/Millennium-3.x-9a7bd6?style=flat-square" alt="Millennium 3.x">
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.8.0-e4a74a?style=flat-square" alt="Release 0.8.0"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
+  <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
 </p>
 
 **Shortcut News** gives non-Steam shortcuts the game page Steam never built for them: news, update notes, achievements and native achievement toasts — in the Steam client and inside the game.
@@ -25,13 +25,13 @@ A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where 
 ## See it in Steam
 
 <p align="center">
-  <img src="./assets/readme/game-page.webp" width="100%" alt="County of Fortune, a non-Steam shortcut: the dashed placeholder is filled with news and the right column shows achievements read from GSE">
+  <img src="./assets/readme/game-page.jpg" width="100%" alt="County of Fortune, a non-Steam shortcut: the dashed placeholder is filled with news and the right column shows achievements read from GSE">
 </p>
 
 <p align="center"><em>County of Fortune, a non-Steam shortcut. Steam's dashed placeholder now holds the news, and the right column reads the game's achievements from GSE — labelled local, not Steam.</em></p>
 
 <p align="center">
-  <img src="./assets/readme/in-game-toast.webp" width="100%" alt="The same game in D3D11: the Rust overlay draws an achievement toast over the game's main menu with real achievement art">
+  <img src="./assets/readme/in-game-toast.jpg" width="100%" alt="The same game in D3D11: the Rust overlay draws an achievement toast over the game's main menu with real achievement art">
 </p>
 
 <p align="center"><em>The same game in D3D11. The overlay draws the unlock toast over the game itself, with the achievement art downloaded from the Steam CDN.</em></p>

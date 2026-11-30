@@ -375,6 +375,29 @@ while iterating. For a module with runtime imports, add the loader the same way:
 node --import ./tests/helpers/register.mjs --input-type=module -e "import('./frontend/core/resolve.ts').then(m => console.log(typeof m.resolveShortcut))"
 ```
 
+## Visual checks
+
+The UI is verified by eye; there is no DOM harness for Steam's own components.
+The screenshots in `build/` are ignored artifacts, not committed tests.
+
+1. Build and install with `install.ps1 -Force`; Steam has to restart to pick up
+   the new bundle.
+2. Millennium → Plugins → Shortcut News: Millennium renders the panel into a
+   narrow right-hand column. Every control must be fully visible — the API key
+   field, the language dropdown and the buttons ("Save and test", "Use client
+   language"). Nothing may be clipped at the panel edge, and the panel must not
+   repeat Millennium's own title.
+3. Open the news page from the panel: the content column runs to the right edge
+   of the window and the only scrollbar sits at that edge. Accents are neutral
+   white; achievement progress and unlock dates are gold.
+4. Overlay: `overlay_demo.exe build/demo` (D3D11) and
+   `dx12_demo.exe build/demo` (D3D12) each show a test toast after ~12 s and
+   both use the same `draw_toasts()`. Compare the card with
+   `assets/readme/in-game-toast.jpg`; the shadow must be soft, not a hard
+   plate, and must not touch the screen edge.
+5. Steam captures: `build/capture-window.ps1 -Title "Steam" -Out <file>` plus
+   `build/ui-click.ps1 -X <x> -Y <y>` to move around the client.
+
 ## CI
 
 `.github/workflows/build.yml` has two jobs:
