@@ -16,7 +16,10 @@ pub fn write(message: &str) {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    // One formatted line and one write: two threads logging at the same time
+    // must not interleave halves of their lines.
+    let line = format!("[{secs}] {message}\n");
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "[{secs}] {message}");
+        let _ = file.write_all(line.as_bytes());
     }
 }

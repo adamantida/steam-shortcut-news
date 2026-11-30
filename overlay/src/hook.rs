@@ -1,36 +1,86 @@
+//! Present interception.
+//!
+//! DXGI gives a D3D11 `DISCARD` swap chain and a flip-model/D3D12 swap chain
+//! *different* COM classes, so patching one vtable covers only half of them and
+//! some engines (RE Engine) treat a rewritten swap chain vtable as tampering.
+//! Instead this module detours the `Present` / `Present1` functions themselves:
+//! the vtable stays untouched and every swap chain of that class is covered.
+//!
+//! The function addresses come from a dummy D3D11 swap chain (legacy D3D11) and
+//! from the game's own swap chain, which is reported by a `CreateSwapChainForHwnd`
+//! detour that also captures the D3D12 command queue the overlay has to reuse.
+
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{E_FAIL, HMODULE, S_OK};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
+use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDeviceAndSwapChain, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12CreateDevice, ID3D12CommandQueue, ID3D12CommandQueue_Vtbl, ID3D12Device,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_DESC, DXGI_SAMPLE_DESC,
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_DESC, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIAdapter, IDXGISwapChain, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory2, IDXGISwapChain, IDXGISwapChain1,
+    DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_DISCARD,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READWRITE};
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WINDOW_STYLE};
 
-type PresentFn = unsafe extern "system" fn(*mut c_void, u32, DXGI_PRESENT) -> windows::core::HRESULT;
+type HResult = windows::core::HRESULT;
+type PresentFn = unsafe extern "system" fn(*mut c_void, u32, u32) -> HResult;
+type Present1Fn = unsafe extern "system" fn(*mut c_void, u32, u32, *const c_void) -> HResult;
+type ExecuteCommandListsFn =
+    unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void);
 
-static ORIGINAL_PRESENT: AtomicUsize = AtomicUsize::new(0);
-static SLOT: AtomicUsize = AtomicUsize::new(0);
+/// One detoured function: the address we replaced and the trampoline that runs
+/// the original. Two slots are enough: the bitblt class and the flip-model class.
+struct HookSlot {
+    target: AtomicUsize,
+    original: AtomicUsize,
+}
+
+impl HookSlot {
+    const fn new() -> Self {
+        Self {
+            target: AtomicUsize::new(0),
+            original: AtomicUsize::new(0),
+        }
+    }
+
+    fn is_free(&self) -> bool {
+        self.original.load(Ordering::SeqCst) == 0
+    }
+}
+
+static PRESENT_A: HookSlot = HookSlot::new();
+static PRESENT_B: HookSlot = HookSlot::new();
+static PRESENT1_A: HookSlot = HookSlot::new();
+static PRESENT1_B: HookSlot = HookSlot::new();
+
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEACTIVATED: AtomicBool = AtomicBool::new(false);
+static FIRST_HIT: AtomicBool = AtomicBool::new(false);
+static EXECUTE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+/// The command queue a D3D12 game submits on. `GetDevice` refuses the
+/// `ID3D12CommandQueue` IID, so the queue is learned from `ExecuteCommandLists`
+/// and only wrapped here, outside the queue call itself.
+static QUEUE_RAW: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static IN_PRESENT: Cell<bool> = Cell::new(false);
 }
 
-/// True when the host process already loaded a D3D12 runtime. The overlay only
-/// draws through D3D11, so a D3D12 game must never receive our device or hook.
+/// True when the host process already loaded a D3D12 runtime. Used only to
+/// decide whether a second D3D11 device is acceptable.
 pub fn dx12_loaded() -> bool {
     module_loaded(w!("d3d12.dll")) || module_loaded(w!("D3D12Core.dll"))
 }
@@ -44,21 +94,28 @@ fn module_loaded(name: PCWSTR) -> bool {
     }
 }
 
+/// True once at least one Present class is hooked.
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
+
+/// The D3D12 command queue the game submits on, when one has been seen. The
+/// wrapper adds its own reference and the caller releases it normally.
+pub fn dx12_queue() -> Option<ID3D12CommandQueue> {
+    let raw = QUEUE_RAW.load(Ordering::SeqCst) as *mut c_void;
+    if raw.is_null() {
+        return None;
+    }
+    let borrowed = unsafe { ID3D12CommandQueue::from_raw(raw) };
+    let queue = borrowed.clone();
+    std::mem::forget(borrowed);
+    Some(queue)
+}
+
+/// Detour the `Present` of the legacy D3D11 swap chain class. Modern flip-model
+/// titles are hooked through their own swap chain instead.
 pub unsafe fn install() -> windows::core::Result<()> {
-    let hwnd = CreateWindowExW(
-        WINDOW_EX_STYLE(0),
-        w!("STATIC"),
-        w!("shortcut-news-overlay"),
-        WINDOW_STYLE(0),
-        0,
-        0,
-        8,
-        8,
-        None,
-        None,
-        None,
-        None,
-    )?;
+    let hwnd = hidden_window()?;
 
     let desc = DXGI_SWAP_CHAIN_DESC {
         BufferDesc: DXGI_MODE_DESC {
@@ -97,111 +154,278 @@ pub unsafe fn install() -> windows::core::Result<()> {
     )?;
 
     let swap = swap.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-    let raw = swap.as_raw();
-    let vtable = *(raw as *const *const usize);
-    let present_slot = vtable.add(8) as *mut usize;
-
-    let mut old = PAGE_PROTECTION_FLAGS(0);
-    VirtualProtect(
-        present_slot as *const c_void,
-        std::mem::size_of::<usize>(),
-        PAGE_READWRITE,
-        &mut old,
-    )?;
-    ORIGINAL_PRESENT.store(*present_slot, Ordering::SeqCst);
-    SLOT.store(present_slot as usize, Ordering::SeqCst);
-    ACTIVE.store(true, Ordering::SeqCst);
-    *present_slot = present_hook as *const () as usize;
-    let mut restored = PAGE_PROTECTION_FLAGS(0);
-    VirtualProtect(
-        present_slot as *const c_void,
-        std::mem::size_of::<usize>(),
-        old,
-        &mut restored,
-    )?;
+    let vtable = *(swap.as_raw() as *const *const usize);
+    hook_pair(*vtable.add(PRESENT_SLOT), *vtable.add(PRESENT1_SLOT))?;
 
     // Keep the dummy swapchain and device alive for the lifetime of the process.
     std::mem::forget(swap);
     std::mem::forget(device);
     std::mem::forget(context);
-    crate::log::write("dummy swapchain ready, Present patched");
+    crate::log::write("dummy swapchain ready, Present detoured");
     Ok(())
 }
 
-/// Stop drawing and put the original Present back when this is still our slot.
-/// A second hook (for example REFramework) may have replaced the slot already;
-/// in that case only the pass-through flag changes.
+/// Detour the `Present` of the flip-model class, which is what every D3D12 game
+/// and every modern D3D11 game presents through. A throwaway D3D12 device with a
+/// flip swap chain gives that class without touching the game's own swap chain
+/// creation, and its command queue carries the `ExecuteCommandLists` detour that
+/// reveals the queue the overlay must draw on.
+pub unsafe fn install_flip() -> windows::core::Result<()> {
+    let mut device: Option<ID3D12Device> = None;
+    D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device)?;
+    let device = device.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+    let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+        Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+        ..Default::default()
+    })?;
+
+    let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
+    let hwnd = hidden_window()?;
+    let desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: 8,
+        Height: 8,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        ..Default::default()
+    };
+    let swap: IDXGISwapChain1 = factory.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None)?;
+    let vtable = *(swap.as_raw() as *const *const usize);
+    hook_pair(*vtable.add(PRESENT_SLOT), *vtable.add(PRESENT1_SLOT))?;
+
+    // The queue vtable is shared, so detouring it on our dummy queue reports the
+    // game's queue the first time it submits work.
+    {
+        let queue_vtable = *(queue.as_raw() as *const *const usize);
+        let execute = *queue_vtable.add(EXECUTE_COMMAND_LISTS_SLOT);
+        let raw = retour::RawDetour::new(
+            execute as *const (),
+            execute_command_lists_detour as *const (),
+        )
+        .map_err(detour_error)?;
+        raw.enable().map_err(detour_error)?;
+        EXECUTE_ORIGINAL.store(raw.trampoline() as *const () as usize, Ordering::SeqCst);
+        std::mem::forget(raw);
+    }
+
+    std::mem::forget(swap);
+    std::mem::forget(queue);
+    std::mem::forget(device);
+    crate::log::write("flip swapchain ready, Present and queue detoured");
+    Ok(())
+}
+
+unsafe fn hidden_window() -> windows::core::Result<HWND> {
+    CreateWindowExW(
+        WINDOW_EX_STYLE(0),
+        w!("STATIC"),
+        w!("shortcut-news-overlay"),
+        WINDOW_STYLE(0),
+        0,
+        0,
+        8,
+        8,
+        None,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Stop drawing. The detours stay in place (removing them would race a game
+/// that is presenting right now) but every hook becomes a pass-through.
 pub fn deactivate() {
     if !ACTIVE.swap(false, Ordering::SeqCst) {
         return;
     }
-
-    let slot = SLOT.load(Ordering::SeqCst);
-    if slot != 0 {
-        unsafe {
-            let slot_ptr = slot as *mut usize;
-            if *slot_ptr == present_hook as *const () as usize {
-                let original = ORIGINAL_PRESENT.load(Ordering::SeqCst);
-                if original != 0 {
-                    let mut old = PAGE_PROTECTION_FLAGS(0);
-                    let _ = VirtualProtect(
-                        slot_ptr as *const c_void,
-                        std::mem::size_of::<usize>(),
-                        PAGE_READWRITE,
-                        &mut old,
-                    );
-                    *slot_ptr = original;
-                    let mut restored = PAGE_PROTECTION_FLAGS(0);
-                    let _ = VirtualProtect(
-                        slot_ptr as *const c_void,
-                        std::mem::size_of::<usize>(),
-                        old,
-                        &mut restored,
-                    );
-                }
-            }
-        }
-    }
-
     if !DEACTIVATED.swap(true, Ordering::SeqCst) {
         crate::log::write("present hook deactivated");
     }
 }
 
-unsafe extern "system" fn present_hook(
-    this: *mut c_void,
-    sync_interval: u32,
-    flags: DXGI_PRESENT,
-) -> windows::core::HRESULT {
-    static HIT: AtomicBool = AtomicBool::new(false);
-    if !HIT.swap(true, Ordering::SeqCst) {
+/// Hook the Present pair of one swap chain class, unless it is already hooked.
+unsafe fn hook_pair(present: usize, present1: usize) -> windows::core::Result<()> {
+    hook_one(
+        &PRESENT_A,
+        &PRESENT_B,
+        present,
+        present_a as *const (),
+        present_b as *const (),
+    )?;
+    hook_one(
+        &PRESENT1_A,
+        &PRESENT1_B,
+        present1,
+        present1_a as *const (),
+        present1_b as *const (),
+    )?;
+    ACTIVE.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+unsafe fn hook_one(
+    first: &HookSlot,
+    second: &HookSlot,
+    target: usize,
+    detour_first: *const (),
+    detour_second: *const (),
+) -> windows::core::Result<()> {
+    if target == 0 {
+        return Ok(());
+    }
+    if first.target.load(Ordering::SeqCst) == target || second.target.load(Ordering::SeqCst) == target
+    {
+        return Ok(());
+    }
+    let (slot, detour) = if first.is_free() {
+        (first, detour_first)
+    } else if second.is_free() {
+        (second, detour_second)
+    } else {
+        crate::log::write("present: both hook slots are taken");
+        return Ok(());
+    };
+    let raw = retour::RawDetour::new(target as *const (), detour).map_err(detour_error)?;
+    raw.enable().map_err(detour_error)?;
+    slot.target.store(target, Ordering::SeqCst);
+    slot.original
+        .store(raw.trampoline() as *const () as usize, Ordering::SeqCst);
+    std::mem::forget(raw);
+    Ok(())
+}
+
+/// The detour crate has its own error type; log it and answer with a plain
+/// failure so the caller can keep using `windows::core::Result`.
+fn detour_error(error: retour::Error) -> windows::core::Error {
+    crate::log::write(&format!("detour error: {error}"));
+    windows::core::Error::from(E_FAIL)
+}
+
+/// Draw one frame and then hand the call to the original function.
+fn draw(this: *mut c_void) {
+    if !ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    if IN_PRESENT.with(|flag| flag.replace(true)) {
+        return;
+    }
+    if !FIRST_HIT.swap(true, Ordering::SeqCst) {
         crate::log::write("present hook first hit");
     }
-
-    // A second entry on the same thread means another Present hook called back
-    // through the vtable. Return instead of recursing into a stack overflow.
-    if IN_PRESENT.with(|flag| flag.replace(true)) {
-        return S_OK;
-    }
-
-    if ACTIVE.load(Ordering::SeqCst) {
-        if dx12_loaded() {
-            deactivate();
-        } else {
-            let _ = std::panic::catch_unwind(|| {
-                crate::render::on_present(this);
-            });
-        }
-    }
-
-    let original = ORIGINAL_PRESENT.load(Ordering::SeqCst);
-    let result = if original == 0 {
-        E_FAIL
-    } else {
-        let original: PresentFn = std::mem::transmute(original);
-        original(this, sync_interval, flags)
-    };
-
+    let _ = std::panic::catch_unwind(|| unsafe {
+        crate::render::on_present(this);
+    });
     IN_PRESENT.with(|flag| flag.set(false));
-    result
+}
+
+fn call_present(slot: &HookSlot, this: *mut c_void, sync_interval: u32, flags: u32) -> HResult {
+    let original = slot.original.load(Ordering::SeqCst);
+    if original == 0 {
+        return E_FAIL;
+    }
+    let original: PresentFn = unsafe { std::mem::transmute(original) };
+    unsafe { original(this, sync_interval, flags) }
+}
+
+fn call_present1(
+    slot: &HookSlot,
+    this: *mut c_void,
+    sync_interval: u32,
+    flags: u32,
+    parameters: *const c_void,
+) -> HResult {
+    let original = slot.original.load(Ordering::SeqCst);
+    if original == 0 {
+        return E_FAIL;
+    }
+    let original: Present1Fn = unsafe { std::mem::transmute(original) };
+    unsafe { original(this, sync_interval, flags, parameters) }
+}
+
+unsafe extern "system" fn present_a(this: *mut c_void, sync_interval: u32, flags: u32) -> HResult {
+    draw(this);
+    call_present(&PRESENT_A, this, sync_interval, flags)
+}
+
+unsafe extern "system" fn present_b(this: *mut c_void, sync_interval: u32, flags: u32) -> HResult {
+    draw(this);
+    call_present(&PRESENT_B, this, sync_interval, flags)
+}
+
+unsafe extern "system" fn present1_a(
+    this: *mut c_void,
+    sync_interval: u32,
+    flags: u32,
+    parameters: *const c_void,
+) -> HResult {
+    draw(this);
+    call_present1(&PRESENT1_A, this, sync_interval, flags, parameters)
+}
+
+unsafe extern "system" fn present1_b(
+    this: *mut c_void,
+    sync_interval: u32,
+    flags: u32,
+    parameters: *const c_void,
+) -> HResult {
+    draw(this);
+    call_present1(&PRESENT1_B, this, sync_interval, flags, parameters)
+}
+
+unsafe extern "system" fn execute_command_lists_detour(
+    this: *mut c_void,
+    count: u32,
+    lists: *const *mut c_void,
+) {
+    // Nothing but one atomic store: touching the queue object from inside its
+    // own call (a QueryInterface, for instance) is what crashed DD2.
+    if !this.is_null() {
+        let _ = QUEUE_RAW.compare_exchange(
+            0,
+            this as usize,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+    let original = EXECUTE_ORIGINAL.load(Ordering::SeqCst);
+    if original == 0 {
+        return;
+    }
+    let original: ExecuteCommandListsFn = std::mem::transmute(original);
+    original(this, count, lists);
+}
+
+/// Absolute vtable indices; `the_vtable_slots_match_the_hook` pins them.
+const PRESENT_SLOT: usize = 8;
+const PRESENT1_SLOT: usize = 22;
+const EXECUTE_COMMAND_LISTS_SLOT: usize =
+    std::mem::offset_of!(ID3D12CommandQueue_Vtbl, ExecuteCommandLists) / std::mem::size_of::<usize>();
+
+#[cfg(test)]
+mod tests {
+    use super::{dx12_loaded, PRESENT1_SLOT, PRESENT_SLOT};
+    use windows::Win32::Graphics::Dxgi::{IDXGISwapChain1_Vtbl, IDXGISwapChain_Vtbl};
+
+    #[test]
+    fn the_vtable_slots_match_the_hook() {
+        assert_eq!(
+            std::mem::offset_of!(IDXGISwapChain_Vtbl, Present),
+            PRESENT_SLOT * std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            std::mem::offset_of!(IDXGISwapChain1_Vtbl, Present1),
+            PRESENT1_SLOT * std::mem::size_of::<usize>()
+        );
+    }
+
+    #[test]
+    fn a_plain_process_has_no_d3d12_runtime() {
+        assert!(!dx12_loaded());
+    }
 }

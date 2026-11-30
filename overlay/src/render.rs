@@ -10,11 +10,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateDevice, D2D1CreateFactory, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1CreateDevice, D2D1CreateFactory,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1Device,
-    ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1Bitmap1,
+    ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
@@ -37,14 +38,13 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, DWRITE_FACTORY_TYPE_SHARED, IDWriteFactory,
     IDWriteTextFormat,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
 
 use crate::state::{self, Toast};
 
@@ -55,14 +55,14 @@ const GAP: f32 = 8.0;
 const ICON: f32 = 48.0;
 const ANIMATION_SECONDS: f32 = 0.18;
 
-struct Renderer {
+pub(crate) struct Renderer {
     d2d: ID2D1DeviceContext,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
     caption: IDWriteTextFormat,
     title: IDWriteTextFormat,
     small: IDWriteTextFormat,
-    icons: HashMap<PathBuf, ID2D1Bitmap1>,
+    icons: HashMap<PathBuf, ID2D1Bitmap>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     overlay_texture: Option<ID3D11Texture2D>,
@@ -107,28 +107,55 @@ unsafe fn vtable_entry(ptr: *mut c_void, index: usize) -> usize {
     *vtable.add(index)
 }
 
+static TRACE_STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The first present with a toast writes a short breadcrumb trail, so a crash
+/// inside a driver call leaves a readable last step in overlay.log.
+fn trace(step: &str) {
+    use std::sync::atomic::Ordering;
+    if TRACE_STEPS.load(Ordering::SeqCst) < 40 {
+        crate::log::write(&format!("present trace: {step}"));
+        TRACE_STEPS.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 pub unsafe fn on_present(swapchain: *mut c_void) {
     if swapchain.is_null() {
         return;
     }
 
-    let get_device: GetDeviceFn = std::mem::transmute(vtable_entry(swapchain, 7));
-    let mut dxgi_ptr: *mut c_void = std::ptr::null_mut();
-    let hr = get_device(swapchain, &IDXGIDevice::IID, &mut dxgi_ptr);
-    if hr.is_err() || dxgi_ptr.is_null() {
-        crate::hook::deactivate();
+    // The renderer costs a device and a shader compile. A game that never
+    // unlocks anything must not pay for it.
+    if state::active_toasts().is_empty() {
         return;
     }
-    let dxgi = IDXGIDevice::from_raw(dxgi_ptr);
+    trace("toast active");
 
-    let query: QueryFn = std::mem::transmute(vtable_entry(dxgi_ptr, 0));
-    let mut device_ptr: *mut c_void = std::ptr::null_mut();
-    let hr = query(dxgi_ptr, &ID3D11Device::IID, &mut device_ptr);
-    if hr.is_err() || device_ptr.is_null() {
-        crate::hook::deactivate();
+    // A DXGI device is not proof of D3D11: a D3D12 swap chain answers the
+    // IDXGIDevice query as well, but the object is not an ID3D11Device. Only
+    // the cast decides, and a real D3D11 swap chain never falls through.
+    if let Some(dxgi) = swapchain_dxgi_device(swapchain) {
+        trace("dxgi device");
+        if let Ok(device) = dxgi.cast::<ID3D11Device>() {
+            trace("d3d11 device");
+            draw_d3d11(swapchain, &dxgi, &device);
+            return;
+        }
+    }
+
+    trace("dx12 path");
+    if state::config().dx12 && crate::dx12::on_present(swapchain) {
         return;
     }
-    let device = ID3D11Device::from_raw(device_ptr);
+
+    static UNKNOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !UNKNOWN.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::log::write("present: unknown swapchain device, overlay disabled");
+    }
+    crate::hook::deactivate();
+}
+
+unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11Device) {
     let Ok(d3d_context) = device.GetImmediateContext() else { return };
 
     let get_buffer: GetBufferFn = std::mem::transmute(vtable_entry(swapchain, 9));
@@ -148,10 +175,10 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
 
     let mut guard = match RENDERER.lock() {
         Ok(guard) => guard,
-        Err(_) => return,
+        Err(poisoned) => poisoned.into_inner(),
     };
     if guard.is_none() {
-        match Renderer::new(&dxgi, &device, &d3d_context) {
+        match Renderer::new(dxgi, device, &d3d_context) {
             Ok(renderer) => *guard = Some(renderer),
             Err(error) => {
                 crate::log::write(&format!("D2D init failed: {error}"));
@@ -169,17 +196,47 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
     let backbuffer = ID3D11Texture2D::from_raw(texture_ptr);
 
+    let mut rtv: Option<ID3D11RenderTargetView> = None;
+    if let Err(error) = renderer
+        .device
+        .CreateRenderTargetView(&backbuffer, None, Some(&mut rtv))
+    {
+        log_draw_failure(&format!("rtv failed: {error}"));
+        return;
+    }
+    let Some(rtv) = rtv else { return };
+
     let _ = &surface;
-    if let Err(error) = renderer.draw(&backbuffer, desc.Width, desc.Height) {
-        static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !LOGGED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            crate::log::write(&format!("draw failed: {error}"));
-        }
+    match renderer.draw(&rtv, desc.Width, desc.Height) {
+        Ok(true) => state::note_renderer("dx11"),
+        Ok(false) => {}
+        Err(error) => log_draw_failure(&format!("draw failed: {error}")),
+    }
+}
+
+/// The DXGI device behind a swapchain, or None when the swapchain is not D3D11.
+unsafe fn swapchain_dxgi_device(swapchain: *mut c_void) -> Option<IDXGIDevice> {
+    let get_device: GetDeviceFn = std::mem::transmute(vtable_entry(swapchain, 7));
+    let mut dxgi_ptr: *mut c_void = std::ptr::null_mut();
+    let hr = get_device(swapchain, &IDXGIDevice::IID, &mut dxgi_ptr);
+    if hr.is_err() || dxgi_ptr.is_null() {
+        return None;
+    }
+    Some(IDXGIDevice::from_raw(dxgi_ptr))
+}
+
+/// One log line per failure kind; a broken swapchain would otherwise flood the
+/// file every frame.
+fn log_draw_failure(message: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::SeqCst) {
+        crate::log::write(message);
     }
 }
 
 impl Renderer {
-    unsafe fn new(
+    pub(crate) unsafe fn new(
         dxgi: &IDXGIDevice,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
@@ -279,15 +336,17 @@ impl Renderer {
         Ok(())
     }
 
-    unsafe fn draw(
+    /// Draws the active toasts into `target`. Returns false when there was
+    /// nothing to draw, so the caller only records the renderer on a real frame.
+    pub(crate) unsafe fn draw(
         &mut self,
-        backbuffer: &ID3D11Texture2D,
+        target: &ID3D11RenderTargetView,
         width: u32,
         height: u32,
-    ) -> windows::core::Result<()> {
+    ) -> windows::core::Result<bool> {
         let toasts = state::active_toasts();
         if toasts.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         self.ensure_overlay(width, height)?;
 
@@ -316,12 +375,8 @@ impl Renderer {
             self.d2d.SetTarget(None);
         }
 
-        let mut rtv: Option<ID3D11RenderTargetView> = None;
-        self.device
-            .CreateRenderTargetView(backbuffer, None, Some(&mut rtv))?;
-        let Some(rtv) = rtv else { return Ok(()) };
-
-        self.context.OMSetRenderTargets(Some(&[Some(rtv)]), None);
+        self.context
+            .OMSetRenderTargets(Some(&[Some(target.clone())]), None);
         self.context.RSSetViewports(Some(&[D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -343,7 +398,7 @@ impl Renderer {
         self.context.RSSetState(&self.raster);
         self.context.Draw(3, 0);
         self.context.PSSetShaderResources(0, Some(&[None]));
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -459,11 +514,11 @@ unsafe fn make_format(
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_toasts(
     dwrite: &IDWriteFactory,
-    context: &ID2D1DeviceContext,
+    context: &ID2D1RenderTarget,
     caption_format: &IDWriteTextFormat,
     title_format: &IDWriteTextFormat,
     small_format: &IDWriteTextFormat,
-    icons: &mut HashMap<PathBuf, ID2D1Bitmap1>,
+    icons: &mut HashMap<PathBuf, ID2D1Bitmap>,
     wic: &IWICImagingFactory,
     toasts: &[Toast],
     width: f32,
@@ -518,8 +573,7 @@ unsafe fn draw_toasts(
                     &bitmap,
                     Some(&icon_rect),
                     alpha,
-                    D2D1_INTERPOLATION_MODE_LINEAR,
-                    None,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
                 drew_icon = true;
@@ -609,7 +663,7 @@ fn caption_text() -> String {
 
 unsafe fn text(
     dwrite: &IDWriteFactory,
-    context: &ID2D1DeviceContext,
+    context: &ID2D1RenderTarget,
     value: &str,
     format: &IDWriteTextFormat,
     rect: D2D_RECT_F,
@@ -643,19 +697,19 @@ unsafe fn text(
     );
 }
 
-unsafe fn fill(context: &ID2D1DeviceContext, rect: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F) {
+unsafe fn fill(context: &ID2D1RenderTarget, rect: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F) {
     if let Ok(brush) = solid(context, color) {
         context.FillRoundedRectangle(rect, &brush);
     }
 }
 
-unsafe fn stroke(context: &ID2D1DeviceContext, rect: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F, width: f32) {
+unsafe fn stroke(context: &ID2D1RenderTarget, rect: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F, width: f32) {
     if let Ok(brush) = solid(context, color) {
         context.DrawRoundedRectangle(rect, &brush, width, None);
     }
 }
 
-unsafe fn solid(context: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> windows::core::Result<ID2D1SolidColorBrush> {
+unsafe fn solid(context: &ID2D1RenderTarget, color: D2D1_COLOR_F) -> windows::core::Result<ID2D1SolidColorBrush> {
     context.CreateSolidColorBrush(&color, None)
 }
 
@@ -672,11 +726,11 @@ fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
 }
 
 unsafe fn icon_bitmap(
-    context: &ID2D1DeviceContext,
+    context: &ID2D1RenderTarget,
     wic: &IWICImagingFactory,
-    cache: &mut HashMap<PathBuf, ID2D1Bitmap1>,
+    cache: &mut HashMap<PathBuf, ID2D1Bitmap>,
     path: &Path,
-) -> windows::core::Result<ID2D1Bitmap1> {
+) -> windows::core::Result<ID2D1Bitmap> {
     if let Some(bitmap) = cache.get(path) {
         return Ok(bitmap.clone());
     }

@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -23,6 +23,10 @@ pub struct Config {
     pub position: String,
     /// Bumped by the panel's Test action; the watcher shows a toast when it rises.
     pub test_seq: u64,
+    /// Draw in D3D12 games through D3D11On12. A diagnostic switch, on by default.
+    pub dx12: bool,
+    /// Draw in Vulkan games through the implicit layer. On by default.
+    pub vulkan: bool,
 }
 
 impl Default for Config {
@@ -39,6 +43,8 @@ impl Default for Config {
             volume: 0.8,
             position: "bottom-right".into(),
             test_seq: 0,
+            dx12: true,
+            vulkan: true,
         }
     }
 }
@@ -133,6 +139,30 @@ pub fn module_dir() -> Option<PathBuf> {
     MODULE_DIR.get().and_then(|value| value.clone())
 }
 
+/// Record which renderer actually drew a frame. The panel reads the file so it
+/// can show the truth instead of guessing from the files next to the exe.
+pub fn note_renderer(renderer: &str) {
+    static WRITTEN: Mutex<Option<String>> = Mutex::new(None);
+    let mut written = match WRITTEN.lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    if written.as_deref() == Some(renderer) {
+        return;
+    }
+    let Some(dir) = module_dir() else { return };
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    let body = format!("{{\"renderer\":\"{renderer}\",\"at\":{at}}}");
+    let path = dir.join("overlay-state.json");
+    let tmp = dir.join("overlay-state.json.tmp");
+    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        *written = Some(renderer.to_string());
+    }
+}
+
 fn load_schema(module_dir: &Path) {
     let path = module_dir
         .parent()
@@ -159,21 +189,27 @@ pub fn schema_entry(name: &str) -> Option<SchemaEntry> {
 }
 
 pub fn push_toast(toast: Toast) {
-    if let Ok(mut toasts) = TOASTS.lock() {
-        toasts.push(toast);
-        while toasts.len() > 3 {
-            toasts.remove(0);
-        }
+    // A panic elsewhere must not silently disable toasts: take the data back
+    // out of a poisoned lock instead of dropping the toast.
+    let mut toasts = match TOASTS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    toasts.push(toast);
+    while toasts.len() > 3 {
+        toasts.remove(0);
     }
 }
 
 pub fn active_toasts() -> Vec<Toast> {
     let now = Instant::now();
     let mut result = Vec::new();
-    if let Ok(mut toasts) = TOASTS.lock() {
-        toasts.retain(|toast| now.duration_since(toast.created) < toast.duration + Duration::from_millis(250));
-        result.extend(toasts.iter().cloned());
-    }
+    let mut toasts = match TOASTS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    toasts.retain(|toast| now.duration_since(toast.created) < toast.duration + Duration::from_millis(250));
+    result.extend(toasts.iter().cloned());
     result
 }
 

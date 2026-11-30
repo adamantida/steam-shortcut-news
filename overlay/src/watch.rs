@@ -20,7 +20,21 @@ pub fn start(module_dir: Option<PathBuf>) {
         .spawn(move || run(module_dir));
 }
 
+/// The watcher must outlive any single bad store or config file: a panic in the
+/// loop restarts it instead of leaving the overlay silently dead.
 fn run(module_dir: Option<PathBuf>) {
+    loop {
+        let dir = module_dir.clone();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| watch_loop(dir)));
+        match outcome {
+            Ok(()) => crate::log::write("watch: loop returned, restarting"),
+            Err(_) => crate::log::write("watch: loop panicked, restarting"),
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn watch_loop(module_dir: Option<PathBuf>) {
     crate::log::write("watch: started");
     let initial = state::config();
     crate::log::write(&format!(
@@ -65,6 +79,10 @@ fn run(module_dir: Option<PathBuf>) {
                     if modified != last_config_mtime {
                         last_config_mtime = modified;
                         state::reload_config();
+                        crate::log::write(&format!(
+                            "watch: config reloaded seq={}",
+                            state::config().test_seq
+                        ));
                     }
                 }
             }
