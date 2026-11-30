@@ -101,7 +101,7 @@ export function AchievementsStrip(props: {
                             width: progressPercent(unlocked, total) + "%",
                             borderRadius: RADIUS_CHIP,
                             background: PROGRESS_GRADIENT,
-                            boxShadow: "0 0 12px rgba(102,192,244,0.35)",
+                            boxShadow: "0 0 12px rgba(228,167,74,0.35)",
                         }}
                     />
                 </div>

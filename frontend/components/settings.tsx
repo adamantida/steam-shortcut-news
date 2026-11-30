@@ -65,11 +65,27 @@ function SettingsGroup(props: { children: React.ReactNode }): JSX.Element {
     );
 }
 
-function SettingRow(props: { label: string; description: string; children: React.ReactNode }): JSX.Element {
+/**
+ * One row of the plugin settings.
+ *
+ * Millennium renders this content into a narrow column (~340 px). Steam's
+ * `Field` defaults to an inline layout whose control column is capped at 50 %
+ * of the row and cannot shrink, so the key row (~400 px of min-content) used to
+ * spill past the panel edge. "below" stacks the label, the control and the
+ * description across the full panel width — the same layout Steam uses in its
+ * own narrow settings windows. Toggle rows keep the inline layout.
+ */
+function SettingRow(props: {
+    label: string;
+    description: string;
+    layout?: "inline" | "below";
+    children: React.ReactNode;
+}): JSX.Element {
     return (
         <Field
             label={props.label}
             description={props.description}
+            childrenLayout={props.layout ?? "inline"}
             bottomSeparator="none"
             padding="compact"
             focusable
@@ -196,9 +212,9 @@ export function SettingsContent(): JSX.Element {
     return (
         <div style={stackStyle}>
             <SettingsGroup>
-                <SettingRow label={ui.apiKeyLabel} description={ui.apiKeyDescription}>
+                <SettingRow label={ui.apiKeyLabel} description={ui.apiKeyDescription} layout="below">
                     <div style={actionsStyle}>
-                        <div style={{ flex: 1, minWidth: 220 }}>
+                        <div style={{ flex: "1 1 180px", minWidth: 0 }}>
                             <TextField
                                 value={keyDraft}
                                 bIsPassword={false}
@@ -214,9 +230,9 @@ export function SettingsContent(): JSX.Element {
             </SettingsGroup>
 
             <SettingsGroup>
-                <SettingRow label={ui.languageLabel} description={ui.languageDescription}>
+                <SettingRow label={ui.languageLabel} description={ui.languageDescription} layout="below">
                     <div style={actionsStyle}>
-                        <div style={{ minWidth: 220 }}>
+                        <div style={{ flex: "1 1 180px", minWidth: 0 }}>
                             <Dropdown
                                 rgOptions={LANGUAGE_OPTIONS}
                                 selectedOption={config.language}
@@ -253,7 +269,7 @@ export function SettingsContent(): JSX.Element {
                 <SettingRow label={ui.toastsLabel} description={ui.toastsDescription}>
                     <Toggle value={config.showUnlockToasts} onChange={(value: boolean) => update({ showUnlockToasts: value })} />
                 </SettingRow>
-                <SettingRow label={ui.toastPreviewLabel} description={ui.toastPreviewDescription}>
+                <SettingRow label={ui.toastPreviewLabel} description={ui.toastPreviewDescription} layout="below">
                     <DialogButton className="scn-button" onClick={showTestToast}>
                         {ui.showTestToast}
                     </DialogButton>

@@ -5,8 +5,8 @@ import type { AchievementView } from "../core/resolve";
 import type { Achievement, EmulatorProgress } from "../core/steam";
 import type { UiStrings } from "../core/strings";
 import {
-    ACCENT,
     BORDER_SOFT,
+    GOLD,
     HEADING,
     MUTED,
     RADIUS_CARD,
@@ -116,7 +116,7 @@ function ProgressTrack(props: { unlocked: number; total: number }): JSX.Element 
                     width: progressPercent(props.unlocked, props.total) + "%",
                     borderRadius: RADIUS_CHIP,
                     background: PROGRESS_GRADIENT,
-                    boxShadow: "0 0 12px rgba(102,192,244,0.35)",
+                    boxShadow: "0 0 12px rgba(228,167,74,0.35)",
                 }}
             />
         </div>
@@ -190,7 +190,7 @@ function AchievementCard(props: {
                             </span>
                         ) : null}
                         {unlockDate ? (
-                            <span style={{ marginLeft: "auto", color: ACCENT }}>{ui.unlockedOn(unlockDate)}</span>
+                            <span style={{ marginLeft: "auto", color: GOLD }}>{ui.unlockedOn(unlockDate)}</span>
                         ) : null}
                     </div>
                 ) : null}

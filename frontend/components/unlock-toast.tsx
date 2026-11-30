@@ -8,6 +8,7 @@ import {
     FONT_FAMILY,
     GOLD,
     HEADING,
+    ICON_PLACEHOLDER,
     MUTED,
     RADIUS_CHIP,
     RADIUS_ICON,
@@ -129,7 +130,7 @@ export function AchievementToastCard(props: {
                         style={{
                             width: "100%",
                             height: "100%",
-                            background: "linear-gradient(to right, #3b414a 0%, #2c3138 95%)",
+                            background: ICON_PLACEHOLDER,
                         }}
                     />
                 )}

@@ -43,6 +43,7 @@ import {
     GOLD,
     HEADING,
     HIGHLIGHT,
+    ICON_PLACEHOLDER,
     MUTED,
     PROGRESS_GRADIENT,
     RADIUS_CARD,
@@ -172,7 +173,7 @@ function AchievementIcon(props: {
                     style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
                 />
             ) : (
-                <div style={{ width: "100%", height: "100%", background: "linear-gradient(to right, #3b414a 0%, #2c3138 95%)" }} />
+                <div style={{ width: "100%", height: "100%", background: ICON_PLACEHOLDER }} />
             )}
             {rare && iconStyles.RareAchievementIconGlowContainerRoot ? (
                 <div className={iconStyles.RareAchievementIconGlowContainerRoot}>
@@ -890,7 +891,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                     height: "100%",
                                     borderRadius: RADIUS_CHIP,
                                     background: PROGRESS_GRADIENT,
-                                    boxShadow: "0 0 12px rgba(102,192,244,0.35)",
+                                    boxShadow: "0 0 12px rgba(228,167,74,0.35)",
                                 }}
                             />
                         </div>
@@ -900,7 +901,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             </div>
                         ) : null}
                         {unlocked.length === total ? (
-                            <div style={{ color: SUCCESS, fontSize: TYPE.caption, marginTop: SPACE.xs }}>
+                            <div style={{ color: GOLD, fontSize: TYPE.caption, marginTop: SPACE.xs }}>
                                 {strings.allUnlocked(total)}
                             </div>
                         ) : null}

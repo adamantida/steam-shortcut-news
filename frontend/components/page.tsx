@@ -63,7 +63,6 @@ const sidebarLayout: React.CSSProperties = {
 const contentLayout: React.CSSProperties = {
     flex: 1,
     minWidth: 0,
-    maxWidth: 980,
     display: "flex",
     flexDirection: "column",
     gap: SPACE.md,

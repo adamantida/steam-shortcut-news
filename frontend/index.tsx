@@ -23,7 +23,7 @@ import {
     findRightColumnAnchor,
     getSteamAchievementStyles,
 } from "./core/steam-layout";
-import { HEADING, SPACE, TEXT } from "./core/theme";
+import { SPACE, TEXT } from "./core/theme";
 import { ensureUiStyles, removeUiStyles } from "./core/ui-css";
 import { useUiStrings } from "./core/use-language";
 
@@ -664,9 +664,10 @@ const SettingsPanel = () => {
         void log("settings panel mounted");
     }, []);
 
+    // Millennium already prints the plugin name above this content; a second
+    // title only stole vertical space from the narrow panel.
     return (
-        <div style={{ padding: SPACE.lg, color: TEXT }}>
-            <h2 style={{ marginTop: 0, color: HEADING }}>{ui.pluginTitle}</h2>
+        <div style={{ padding: SPACE.md, color: TEXT }}>
             <p style={{ marginTop: 0 }}>{ui.settingsIntro}</p>
             <SettingsContent />
         </div>
