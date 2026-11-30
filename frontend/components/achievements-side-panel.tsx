@@ -33,6 +33,29 @@ import {
     type OverlayStatus,
 } from "../core/overlay";
 import { useConfig, useMapping } from "../core/use-store";
+import {
+    ACCENT,
+    BORDER_ACCENT,
+    BORDER_SOFT,
+    CARD_BACKGROUND,
+    DANGER,
+    FAINT,
+    GOLD,
+    HEADING,
+    HIGHLIGHT,
+    MUTED,
+    PROGRESS_GRADIENT,
+    RADIUS_CARD,
+    RADIUS_CHIP,
+    RADIUS_ICON,
+    SPACE,
+    SUCCESS,
+    SUMMARY_GRADIENT,
+    SURFACE_GLASS,
+    TEXT,
+    TRACK_BACKGROUND,
+    TYPE,
+} from "../core/theme";
 
 /** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
 const ICON_SIZE = 48;
@@ -50,6 +73,45 @@ function isConcealed(achievement: Achievement, showHidden: boolean): boolean {
 }
 
 /**
+ * One small panel action. Focusable keeps the keyboard contract; .scn-button
+ * carries the hover motion, and the accent border marks it as actionable.
+ */
+function PanelAction(props: {
+    label: string;
+    onActivate: () => void;
+    /** "link" keeps the external-download semantics; everything else is a button. */
+    role?: "button" | "link";
+    tone?: "accent" | "muted";
+}): JSX.Element {
+    const { label, onActivate, role = "button", tone = "accent" } = props;
+    // .scn-row supplies the shared hover fill and focus ring; .scn-button the motion.
+    return (
+        <Focusable
+            role={role}
+            aria-label={label}
+            className="scn-button scn-row"
+            onActivate={onActivate}
+            onClick={onActivate}
+            style={{
+                display: "inline-flex",
+                alignItems: "center",
+                padding: "3px 10px",
+                borderRadius: RADIUS_CHIP,
+                border: tone === "accent" ? BORDER_ACCENT : BORDER_SOFT,
+                color: tone === "accent" ? ACCENT : MUTED,
+                fontSize: TYPE.meta,
+                fontWeight: 600,
+                lineHeight: "16px",
+                whiteSpace: "nowrap",
+                cursor: "pointer",
+            }}
+        >
+            <span>{label}</span>
+        </Focusable>
+    );
+}
+
+/**
  * One Steam achievement icon: the same wrapper, grayscale and rare glow Steam
  * uses, with the icon module's classes when the client exposes them.
  */
@@ -62,7 +124,6 @@ function AchievementIcon(props: {
     labels: AchievementPanelStrings;
 }): JSX.Element {
     const { achievement, size, state, showHidden, labels } = props;
-    const styles = getSteamAchievementStyles().achievement;
     const iconStyles = getSteamAchievementStyles().icon;
     const neutral = state === "neutral";
     const source = neutral
@@ -76,12 +137,19 @@ function AchievementIcon(props: {
         && achievement.globalPercent !== undefined
         && achievement.globalPercent <= RARE_PERCENT;
 
+    // #22: a neutral (list-only) cell keeps its normal icon and only fades;
+    // a real locked state gets the shared locked treatment.
+    const cellClass = neutral
+        ? "scn-icon-cell"
+        : achievement.unlocked
+            ? "scn-icon-cell scn-icon-cell--unlocked"
+            : "scn-icon-cell scn-icon-cell--locked";
+
+    // The shared .scn-icon-cell modifiers own the locked look, so the Steam
+    // NotAchieved class is not stacked on top of them.
     return (
         <div
-            className={cn(
-                iconStyles.AchievementIconWrapper,
-                state === "locked" && !achievement.unlocked && styles.NotAchieved,
-            )}
+            className={cn(iconStyles.AchievementIconWrapper, cellClass)}
             title={title}
             style={{
                 width: size,
@@ -90,7 +158,10 @@ function AchievementIcon(props: {
                 position: "relative",
                 flexShrink: 0,
                 overflow: "hidden",
-                opacity: neutral ? 0.72 : 1,
+                boxSizing: "border-box",
+                borderRadius: RADIUS_ICON,
+                border: neutral ? undefined : BORDER_SOFT,
+                opacity: neutral ? 0.72 : undefined,
             }}
         >
             {source ? (
@@ -178,12 +249,27 @@ function IconGrid(props: {
                     aria-label={ui.remainingAchievements(remaining)}
                     onActivate={onOpen}
                     onClick={onOpen}
+                    className="scn-icon-cell scn-button"
                     style={{ width: ICON_SIZE, height: ICON_SIZE }}
                 >
-                    <div className={styles.Remainder} style={{ width: ICON_SIZE, height: ICON_SIZE }}>
-                        <div className={styles.RemainderText} style={{ lineHeight: ICON_SIZE + "px" }}>
-                            +{remaining}
-                        </div>
+                    <div
+                        className={styles.Remainder}
+                        style={{
+                            width: "100%",
+                            height: "100%",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            boxSizing: "border-box",
+                            borderRadius: RADIUS_ICON,
+                            border: BORDER_SOFT,
+                            background: SURFACE_GLASS,
+                            color: MUTED,
+                            fontSize: TYPE.meta,
+                            fontWeight: 600,
+                        }}
+                    >
+                        <div className={styles.RemainderText}>+{remaining}</div>
                     </div>
                 </Focusable>
             ) : null}
@@ -211,11 +297,11 @@ function Section(props: {
             style={
                 fallbackSection
                     ? {
-                          marginBottom: 16,
-                          background: "rgba(0,0,0,0.2)",
-                          border: "1px solid rgba(255,255,255,0.1)",
-                          borderRadius: 4,
-                          color: "#b8b6b4",
+                          marginBottom: SPACE.lg,
+                          background: CARD_BACKGROUND,
+                          border: BORDER_SOFT,
+                          borderRadius: RADIUS_CARD,
+                          color: TEXT,
                       }
                     : undefined
             }
@@ -225,13 +311,13 @@ function Section(props: {
                 style={
                     fallbackHeader
                         ? {
-                              color: "#94a1a6",
-                              fontSize: 14,
-                              fontWeight: 400,
-                              letterSpacing: "1px",
+                              color: MUTED,
+                              fontSize: TYPE.caption,
+                              fontWeight: 600,
+                              letterSpacing: "1.2px",
                               textTransform: "uppercase",
                               margin: 0,
-                              paddingLeft: 10,
+                              paddingLeft: SPACE.sm,
                           }
                         : undefined
                 }
@@ -646,23 +732,27 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const retry = (): void => setRefresh((value) => value + 1);
     const openAll = (): void => openAchievementsPage(appid);
 
-    const message = (text: string, action?: JSX.Element): JSX.Element => (
-        <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
+    const message = (text: string, action?: JSX.Element, tone: "muted" | "danger" = "muted"): JSX.Element => (
+        <div
+            style={{
+                display: "flex",
+                alignItems: "center",
+                gap: SPACE.sm,
+                color: tone === "danger" ? DANGER : MUTED,
+                fontSize: TYPE.body,
+            }}
+        >
             <span style={{ flex: 1 }}>{text}</span>
             {action ?? null}
         </div>
     );
 
-    const retryLink = (
-        <Focusable className={achievementStyles.Clickable} onActivate={retry} onClick={retry}>
-            <span style={{ color: "#66c0f4" }}>{strings.retry}</span>
-        </Focusable>
-    );
+    const retryLink = <PanelAction label={strings.retry} onActivate={retry} />;
 
     if (loading && !view) {
         return (
             <Section strings={strings}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, color: MUTED, fontSize: TYPE.body }}>
                     <Spinner style={{ width: 16, height: 16 }} /> {strings.loading}
                 </div>
             </Section>
@@ -670,7 +760,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     }
 
     if (fatal || (!view && !loading)) {
-        return <Section strings={strings}>{message(strings.error, retryLink)}</Section>;
+        return <Section strings={strings}>{message(strings.error, retryLink, "danger")}</Section>;
     }
 
     if (!view) {
@@ -684,7 +774,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const total = view.achievements.length;
     if (total === 0) {
         if (view.listError) {
-            return <Section strings={strings}>{message(strings.error, retryLink)}</Section>;
+            return <Section strings={strings}>{message(strings.error, retryLink, "danger")}</Section>;
         }
         return null;
     }
@@ -707,49 +797,46 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 {fixProbe && !fixDismissed ? (
                     <div
                         style={{
-                            border: "1px solid rgba(228,167,74,0.35)",
-                            background: "rgba(228,167,74,0.08)",
-                            borderRadius: 2,
-                            padding: 10,
-                            marginBottom: 10,
+                            border: BORDER_SOFT,
+                            borderLeft: "3px solid " + GOLD,
+                            background: SURFACE_GLASS,
+                            borderRadius: RADIUS_CARD,
+                            padding: SPACE.md,
+                            marginBottom: SPACE.sm,
                         }}
                     >
                         {fixStage === "idle" ? (
                             <>
-                                <div style={{ color: "#e4a74a", fontSize: 12, fontWeight: 500 }}>
+                                <div style={{ color: GOLD, fontSize: TYPE.body, fontWeight: 600 }}>
                                     {strings.fixTitle}
                                 </div>
-                                <div style={{ color: "#8f98a0", fontSize: 11, lineHeight: "15px", margin: "4px 0 8px" }}>
+                                <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: "15px", margin: "4px 0 8px" }}>
                                     {strings.fixBody}
                                 </div>
-                                <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
-                                    <Focusable
+                                <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
+                                    <PanelAction
+                                        label={strings.fixAction}
                                         onActivate={() => setFixStage("confirm")}
-                                        onClick={() => setFixStage("confirm")}
-                                    >
-                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{strings.fixAction}</span>
-                                    </Focusable>
-                                    <Focusable onActivate={declineFix} onClick={declineFix}>
-                                        <span style={{ color: "#8f98a0", fontSize: 12 }}>{strings.fixDecline}</span>
-                                    </Focusable>
+                                    />
+                                    <PanelAction label={strings.fixDecline} tone="muted" onActivate={declineFix} />
                                 </div>
                             </>
                         ) : fixStage === "confirm" ? (
                             <>
-                                <div style={{ color: "#ccc", fontSize: 11, lineHeight: "16px", marginBottom: 8 }}>
+                                <div style={{ color: TEXT, fontSize: TYPE.meta, lineHeight: "16px", marginBottom: SPACE.sm }}>
                                     {strings.fixConfirmBody(fixProbe.schemaPath || "", achievementCount)}
                                 </div>
-                                <div style={{ display: "flex", gap: 8 }}>
+                                <div style={{ display: "flex", gap: SPACE.sm }}>
                                     <DialogButton onClick={() => void confirmFix()}>{strings.fixConfirm}</DialogButton>
                                     <DialogButton onClick={() => setFixStage("idle")}>{strings.fixCancel}</DialogButton>
                                 </div>
                             </>
                         ) : fixStage === "working" ? (
-                            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#8f98a0", fontSize: 12 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, color: MUTED, fontSize: TYPE.body }}>
                                 <Spinner style={{ width: 16, height: 16 }} /> {strings.loading}
                             </div>
                         ) : (
-                            <div style={{ color: fixStage === "done" ? "#a4d007" : "#d94126", fontSize: 12 }}>
+                            <div style={{ color: fixStage === "done" ? SUCCESS : DANGER, fontSize: TYPE.body }}>
                                 {fixMessage}
                             </div>
                         )}
@@ -757,68 +844,86 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 ) : null}
 
                 {listOnly ? (
-                    <div style={{ color: "#8f98a0", fontSize: 12, marginBottom: 8 }}>{strings.listOnly}</div>
+                    <div style={{ color: MUTED, fontSize: TYPE.body, marginBottom: SPACE.sm }}>{strings.listOnly}</div>
                 ) : (
                     <div
-                        className={cn(section.Highlight, achievementStyles.HighlightDiv)}
-                        style={
-                            !section.Highlight
-                                ? {
-                                      background: "linear-gradient(to right, #3b414a 0%, #2c3138 95%)",
-                                      padding: 10,
-                                      marginBottom: 8,
-                                      borderRadius: 2,
-                                      fontSize: 13,
-                                      color: "#ccc",
-                                  }
-                                : undefined
-                        }
+                        className={cn(
+                            section.Highlight,
+                            achievementStyles.HighlightDiv,
+                            "scn-card",
+                            "scn-card--highlight",
+                        )}
+                        style={{
+                            background: SUMMARY_GRADIENT,
+                            border: BORDER_SOFT,
+                            borderRadius: RADIUS_CARD,
+                            boxShadow: HIGHLIGHT,
+                            padding: SPACE.md,
+                            marginBottom: SPACE.sm,
+                            color: TEXT,
+                        }}
                     >
-                        <div
-                            className={achievementStyles.UnlockedLabel}
-                            style={!achievementStyles.UnlockedLabel ? { color: "#ccc" } : undefined}
-                        >
-                            <span>
-                                {unlocked.length === total
-                                    ? strings.allUnlocked(total)
-                                    : strings.unlocked(unlocked.length, total, percent)}
+                        <div style={{ display: "flex", alignItems: "baseline", gap: SPACE.sm, flexWrap: "wrap" }}>
+                            <span
+                                title={strings.unlocked(unlocked.length, total, percent)}
+                                style={{ color: HEADING, fontSize: TYPE.section, fontWeight: 700, lineHeight: 1.2 }}
+                            >
+                                {unlocked.length} / {total}
                             </span>
+                            <span style={{ color: MUTED, fontSize: TYPE.meta, marginLeft: "auto" }}>{percent}%</span>
+                            {rare > 0 ? <span className="scn-chip scn-chip--gold">{strings.rare(rare)}</span> : null}
                         </div>
                         <div
                             className={achievementStyles.ProgressRow}
-                            style={!achievementStyles.ProgressRow ? { display: "flex", gap: 8, alignItems: "center", margin: "6px 0" } : undefined}
+                            style={{
+                                height: 6,
+                                marginTop: SPACE.sm,
+                                borderRadius: RADIUS_CHIP,
+                                background: TRACK_BACKGROUND,
+                                overflow: "hidden",
+                            }}
                         >
                             <div
-                                className={achievementStyles.ProgressBar}
-                                style={{ flex: 1, height: 4, background: "#000", overflow: "hidden" }}
-                            >
-                                <div
-                                    className={achievementStyles.AchievementProgress}
-                                    style={{ width: percent + "%", height: "100%", background: "#808eaa" }}
-                                />
-                            </div>
-                            {rare > 0 ? (
-                                <span
-                                    className={achievementStyles.RareLabel}
-                                    style={!achievementStyles.RareLabel ? { color: "#e4a74a" } : undefined}
-                                >
-                                    {strings.rare(rare)}
-                                </span>
-                            ) : null}
+                                className={achievementStyles.AchievementProgress}
+                                style={{
+                                    width: percent + "%",
+                                    height: "100%",
+                                    borderRadius: RADIUS_CHIP,
+                                    background: PROGRESS_GRADIENT,
+                                    boxShadow: "0 0 12px rgba(102,192,244,0.35)",
+                                }}
+                            />
                         </div>
                         {source === "emulator" && view.localStore ? (
-                            <div style={{ color: "#e4a74a", fontSize: 11, marginTop: 4 }}>
+                            <div style={{ color: GOLD, fontSize: TYPE.caption, marginTop: SPACE.xs }}>
                                 {strings.local(ui.sourceLabel(view.localStore.source))}
+                            </div>
+                        ) : null}
+                        {unlocked.length === total ? (
+                            <div style={{ color: SUCCESS, fontSize: TYPE.caption, marginTop: SPACE.xs }}>
+                                {strings.allUnlocked(total)}
                             </div>
                         ) : null}
                     </div>
                 )}
 
                 {overlayExe ? (
-                    <div style={{ marginBottom: 8, color: "#8f98a0", fontSize: 11, lineHeight: "16px" }}>
+                    <div
+                        style={{
+                            marginBottom: SPACE.sm,
+                            border: BORDER_SOFT,
+                            borderLeft: "3px solid " + ACCENT,
+                            background: SURFACE_GLASS,
+                            borderRadius: RADIUS_CARD,
+                            padding: SPACE.md,
+                            color: MUTED,
+                            fontSize: TYPE.meta,
+                            lineHeight: "16px",
+                        }}
+                    >
                         {loaderBlocked ? (
                             <>
-                                <div style={{ color: "#e4a74a" }}>
+                                <div style={{ color: GOLD, fontWeight: 600 }}>
                                     {loaderReason === "dxgi-conflict"
                                         ? ui.overlayLoaderConflict
                                         : loaderReason === "not-64-bit"
@@ -830,101 +935,120 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                               : ui.overlayRegularGse}
                                 </div>
                                 {loaderReason === "" ? (
-                                    <div style={{ color: "#e4a74a", marginTop: 4 }}>{ui.overlayGseHint}</div>
+                                    <div style={{ color: GOLD, marginTop: SPACE.xs }}>{ui.overlayGseHint}</div>
                                 ) : null}
-                                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
-                                    <Focusable
+                                <div
+                                    style={{
+                                        display: "flex",
+                                        gap: SPACE.sm,
+                                        flexWrap: "wrap",
+                                        alignItems: "center",
+                                        marginTop: SPACE.sm,
+                                    }}
+                                >
+                                    <PanelAction
                                         role="link"
+                                        label={ui.overlayDownloadGse}
                                         onActivate={() => openExternal(GOLDBERG_URL)}
-                                        onClick={() => openExternal(GOLDBERG_URL)}
-                                    >
-                                        <span style={{ color: "#66c0f4", fontSize: 12, textDecoration: "underline" }}>
-                                            {ui.overlayDownloadGse}
-                                        </span>
-                                    </Focusable>
-                                    <Focusable onActivate={checkOverlayAgain} onClick={checkOverlayAgain}>
-                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayCheckAgain}</span>
-                                    </Focusable>
+                                    />
+                                    <PanelAction label={ui.overlayCheckAgain} onActivate={checkOverlayAgain} />
                                     {overlayState?.installed ? (
-                                        <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
-                                            <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
-                                        </Focusable>
+                                        <PanelAction
+                                            tone="muted"
+                                            label={ui.overlayRemove}
+                                            onActivate={() => void removeInGame()}
+                                        />
                                     ) : null}
                                 </div>
                                 {overlayMessage ? (
-                                    <div style={{ color: "#d94126", marginTop: 4 }}>{overlayMessage}</div>
+                                    <div style={{ color: DANGER, marginTop: SPACE.xs }}>{overlayMessage}</div>
                                 ) : null}
                             </>
                         ) : (
                             <>
-                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                                    <span style={{ flex: 1 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                    <span style={{ flex: 1, minWidth: 140 }}>
                                         {overlayState?.installed ? ui.overlayInstalled : ui.overlayBody}
                                     </span>
                                     {overlayBusy ? (
                                         <Spinner style={{ width: 14, height: 14 }} />
                                     ) : overlayState?.installed ? (
                                         <>
-                                            <Focusable onActivate={() => void testInGame()} onClick={() => void testInGame()}>
-                                                <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayTest}</span>
-                                            </Focusable>
-                                            <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
-                                                <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
-                                            </Focusable>
+                                            <PanelAction label={ui.overlayTest} onActivate={() => void testInGame()} />
+                                            <PanelAction
+                                                tone="muted"
+                                                label={ui.overlayRemove}
+                                                onActivate={() => void removeInGame()}
+                                            />
                                         </>
                                     ) : (
-                                        <Focusable onActivate={() => void installInGame()} onClick={() => void installInGame()}>
-                                            <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayInstall}</span>
-                                        </Focusable>
+                                        <PanelAction label={ui.overlayInstall} onActivate={() => void installInGame()} />
                                     )}
                                 </div>
                                 {overlayMessage ? (
                                     <div
                                         style={{
-                                            color: overlayMessageError ? "#d94126" : "#a4d007",
-                                            marginTop: 4,
+                                            color: overlayMessageError ? DANGER : SUCCESS,
+                                            marginTop: SPACE.xs,
                                         }}
                                     >
                                         {overlayMessage}
                                     </div>
                                 ) : null}
                                 {overlayState?.icons && overlayState.icons.count > 0 ? (
-                                    <div style={{ color: "#6f7880", marginTop: 4 }}>
+                                    <div style={{ color: FAINT, marginTop: SPACE.xs }}>
                                         {ui.overlayIconsCount(overlayState.icons.count)}
                                     </div>
                                 ) : null}
                                 {loaderKind === "dxgi" ? (
-                                    <div style={{ color: "#6f7880", marginTop: 6 }}>{ui.overlayLoaderHint}</div>
+                                    <div style={{ color: FAINT, marginTop: SPACE.sm }}>{ui.overlayLoaderHint}</div>
                                 ) : null}
                                 {showSaveOffer && sourceStore ? (
                                     <div
                                         style={{
-                                            border: "1px solid rgba(228,167,74,0.35)",
-                                            background: "rgba(228,167,74,0.08)",
-                                            borderRadius: 2,
-                                            padding: 8,
-                                            marginTop: 8,
+                                            border: BORDER_SOFT,
+                                            borderLeft: "3px solid " + GOLD,
+                                            background: SURFACE_GLASS,
+                                            borderRadius: RADIUS_CARD,
+                                            padding: SPACE.sm,
+                                            marginTop: SPACE.sm,
                                         }}
                                     >
-                                        <div style={{ color: "#e4a74a", fontSize: 11, lineHeight: "15px" }}>
+                                        <div style={{ color: GOLD, fontSize: TYPE.meta, lineHeight: "15px" }}>
                                             {ui.overlaySavesFound(ui.sourceLabel(sourceStore.key), sourceStore.files)}
                                         </div>
-                                        <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 6 }}>
+                                        <div
+                                            style={{
+                                                display: "flex",
+                                                gap: SPACE.sm,
+                                                alignItems: "center",
+                                                marginTop: SPACE.xs,
+                                                flexWrap: "wrap",
+                                            }}
+                                        >
                                             {savesBusy ? (
                                                 <Spinner style={{ width: 14, height: 14 }} />
                                             ) : (
                                                 <>
-                                                    <Focusable onActivate={() => void copySaves()} onClick={() => void copySaves()}>
-                                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlaySavesCopy}</span>
-                                                    </Focusable>
-                                                    <Focusable onActivate={() => setSavesDismissed(true)} onClick={() => setSavesDismissed(true)}>
-                                                        <span style={{ color: "#8f98a0", fontSize: 12 }}>{ui.overlaySavesDismiss}</span>
-                                                    </Focusable>
+                                                    <PanelAction
+                                                        label={ui.overlaySavesCopy}
+                                                        onActivate={() => void copySaves()}
+                                                    />
+                                                    <PanelAction
+                                                        tone="muted"
+                                                        label={ui.overlaySavesDismiss}
+                                                        onActivate={() => setSavesDismissed(true)}
+                                                    />
                                                 </>
                                             )}
                                         </div>
                                         {savesMessage ? (
-                                            <div style={{ color: savesMessageError ? "#d94126" : "#a4d007", marginTop: 4 }}>
+                                            <div
+                                                style={{
+                                                    color: savesMessageError ? DANGER : SUCCESS,
+                                                    marginTop: SPACE.xs,
+                                                }}
+                                            >
                                                 {savesMessage}
                                             </div>
                                         ) : null}
@@ -933,48 +1057,50 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                 {showAchievementOffer && achievementStore ? (
                                     <div
                                         style={{
-                                            border: "1px solid rgba(228,167,74,0.35)",
-                                            background: "rgba(228,167,74,0.08)",
-                                            borderRadius: 2,
-                                            padding: 8,
-                                            marginTop: 8,
+                                            border: BORDER_SOFT,
+                                            borderLeft: "3px solid " + GOLD,
+                                            background: SURFACE_GLASS,
+                                            borderRadius: RADIUS_CARD,
+                                            padding: SPACE.sm,
+                                            marginTop: SPACE.sm,
                                         }}
                                     >
-                                        <div style={{ color: "#e4a74a", fontSize: 11, lineHeight: "15px" }}>
+                                        <div style={{ color: GOLD, fontSize: TYPE.meta, lineHeight: "15px" }}>
                                             {ui.overlayAchievementsFound(
                                                 ui.sourceLabel(achievementStore.source),
                                                 achievementStore.entries,
                                             )}
                                         </div>
-                                        <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 6 }}>
+                                        <div
+                                            style={{
+                                                display: "flex",
+                                                gap: SPACE.sm,
+                                                alignItems: "center",
+                                                marginTop: SPACE.xs,
+                                                flexWrap: "wrap",
+                                            }}
+                                        >
                                             {achievementsBusy ? (
                                                 <Spinner style={{ width: 14, height: 14 }} />
                                             ) : (
                                                 <>
-                                                    <Focusable
+                                                    <PanelAction
+                                                        label={ui.overlayAchievementsCopy}
                                                         onActivate={() => void migrateAchievements()}
-                                                        onClick={() => void migrateAchievements()}
-                                                    >
-                                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>
-                                                            {ui.overlayAchievementsCopy}
-                                                        </span>
-                                                    </Focusable>
-                                                    <Focusable
+                                                    />
+                                                    <PanelAction
+                                                        tone="muted"
+                                                        label={ui.overlaySavesDismiss}
                                                         onActivate={() => setAchievementsDismissed(true)}
-                                                        onClick={() => setAchievementsDismissed(true)}
-                                                    >
-                                                        <span style={{ color: "#8f98a0", fontSize: 12 }}>
-                                                            {ui.overlaySavesDismiss}
-                                                        </span>
-                                                    </Focusable>
+                                                    />
                                                 </>
                                             )}
                                         </div>
                                         {achievementsMessage ? (
                                             <div
                                                 style={{
-                                                    color: achievementsMessageError ? "#d94126" : "#a4d007",
-                                                    marginTop: 4,
+                                                    color: achievementsMessageError ? DANGER : SUCCESS,
+                                                    marginTop: SPACE.xs,
                                                 }}
                                             >
                                                 {achievementsMessage}
@@ -984,7 +1110,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                 ) : null}
                             </>
                         )}
-                        {!dx12 ? <div style={{ color: "#6f7880", marginTop: 6 }}>{ui.overlayRendererLimit}</div> : null}
+                        {!dx12 ? (
+                            <div style={{ color: FAINT, marginTop: SPACE.sm }}>{ui.overlayRendererLimit}</div>
+                        ) : null}
                     </div>
                 ) : null}
 
@@ -999,7 +1127,20 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             achievementStyles.Featured,
                             achievementStyles.RightAchievementSection,
                             achievementStyles.Clickable,
+                            "scn-card",
                         )}
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: SPACE.md,
+                            padding: SPACE.md,
+                            marginBottom: SPACE.sm,
+                            borderRadius: RADIUS_CARD,
+                            border: BORDER_SOFT,
+                            background: SURFACE_GLASS,
+                            color: TEXT,
+                            cursor: "pointer",
+                        }}
                     >
                         <AchievementIcon
                             achievement={achievement}
@@ -1008,19 +1149,43 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             showHidden={config.showHiddenAchievements}
                             labels={strings}
                         />
-                        <div className={achievementStyles.TextSection}>
-                            <div className={achievementStyles.Name}>
+                        <div className={achievementStyles.TextSection} style={{ minWidth: 0, flex: 1 }}>
+                            <div
+                                style={{
+                                    color: HEADING,
+                                    fontSize: TYPE.body,
+                                    fontWeight: 600,
+                                    lineHeight: 1.35,
+                                    whiteSpace: "nowrap",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                }}
+                            >
                                 {isConcealed(achievement, config.showHiddenAchievements)
                                     ? strings.hidden
                                     : achievement.displayName}
                             </div>
-                            <div className={achievementStyles.Desc}>
+                            <div
+                                style={{
+                                    color: MUTED,
+                                    fontSize: TYPE.meta,
+                                    lineHeight: 1.4,
+                                    marginTop: 2,
+                                    display: "-webkit-box",
+                                    WebkitLineClamp: 2,
+                                    WebkitBoxOrient: "vertical",
+                                    overflow: "hidden",
+                                }}
+                            >
                                 {isConcealed(achievement, config.showHiddenAchievements)
                                     ? ""
                                     : achievement.description}
                             </div>
                             {achievement.unlockTime ? (
-                                <div className={achievementStyles.Stats}>
+                                <div
+                                    className={achievementStyles.Stats}
+                                    style={{ color: MUTED, fontSize: TYPE.caption, marginTop: SPACE.xs }}
+                                >
                                     {strings.unlockedOn(ui.date(achievement.unlockTime))}
                                 </div>
                             ) : null}
@@ -1046,9 +1211,19 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             featured.length > 0 && achievementStyles.ShowDivider,
                         )}
                     >
+                        {featured.length > 0 && !achievementStyles.ShowDivider ? (
+                            <div className="scn-divider" style={{ marginBottom: SPACE.sm }} />
+                        ) : null}
                         <div
                             className={achievementStyles.Label}
-                            style={!achievementStyles.Label ? { color: "#8c8d8d", fontSize: 12, marginBottom: 6 } : undefined}
+                            style={{
+                                color: MUTED,
+                                fontSize: TYPE.caption,
+                                fontWeight: 600,
+                                letterSpacing: "1.2px",
+                                textTransform: "uppercase",
+                                marginBottom: SPACE.xs,
+                            }}
                         >
                             {strings.locked}
                         </div>
@@ -1078,9 +1253,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                     className={section.ButtonContainer}
                     style={!section.ButtonContainer ? { display: "flex", justifyContent: "flex-start" } : undefined}
                 >
-                    <Focusable onActivate={openAll} onClick={openAll} style={{ cursor: "pointer" }}>
-                        <span style={{ color: "#66c0f4", fontSize: 13 }}>{strings.viewAll}</span>
-                    </Focusable>
+                    <PanelAction label={strings.viewAll} onActivate={openAll} />
                 </div>
             </>
         </Section>

@@ -6,34 +6,37 @@ import type { Achievement, EmulatorProgress } from "../core/steam";
 import type { UiStrings } from "../core/strings";
 import {
     ACCENT,
-    CARD_BACKGROUND,
-    CARD_BORDER,
+    BORDER_SOFT,
     HEADING,
     MUTED,
+    RADIUS_CARD,
+    RADIUS_CHIP,
+    RADIUS_ICON,
+    SPACE,
+    SURFACE_GLASS,
     TEXT,
-    badgeStyle,
+    TRACK_BACKGROUND,
+    TYPE,
     errorStyle,
-    localBadgeStyle,
     noteStyle,
     panelStyle,
-    progressFillStyle,
+    PROGRESS_GRADIENT,
     progressPercent,
-    progressTrackStyle,
 } from "../core/theme";
 import { useUiStrings } from "../core/use-language";
 
 const toolbarStyle: CSSProperties = {
     display: "flex",
     alignItems: "flex-start",
-    gap: 8,
+    gap: SPACE.sm,
     flexWrap: "wrap",
 };
 
 const gridStyle: CSSProperties = {
     display: "grid",
     gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
-    gap: 8,
-    marginTop: 8,
+    gap: SPACE.sm,
+    marginTop: SPACE.sm,
 };
 
 const achievementCardStyle: CSSProperties = {
@@ -41,16 +44,18 @@ const achievementCardStyle: CSSProperties = {
     alignItems: "flex-start",
     gap: 10,
     padding: 10,
-    background: CARD_BACKGROUND,
-    border: CARD_BORDER,
-    borderRadius: 8,
+    background: SURFACE_GLASS,
+    border: BORDER_SOFT,
+    borderRadius: RADIUS_CARD,
 };
 
 const iconStyle: CSSProperties = {
     flex: "0 0 auto",
     width: 48,
     height: 48,
-    borderRadius: 4,
+    boxSizing: "border-box",
+    borderRadius: RADIUS_ICON,
+    border: BORDER_SOFT,
     background: "rgba(0,0,0,0.25)",
     objectFit: "contain",
 };
@@ -67,7 +72,7 @@ const neutralIconStyle: CSSProperties = {
 
 const nameStyle: CSSProperties = {
     color: HEADING,
-    fontSize: 13,
+    fontSize: TYPE.bodyLarge,
     fontWeight: 600,
     overflow: "hidden",
     textOverflow: "ellipsis",
@@ -76,7 +81,7 @@ const nameStyle: CSSProperties = {
 
 const descriptionStyle: CSSProperties = {
     marginTop: 2,
-    fontSize: 12,
+    fontSize: TYPE.body,
     lineHeight: 1.4,
 };
 
@@ -88,10 +93,35 @@ const concealedStyle: CSSProperties = {
 const metaStyle: CSSProperties = {
     display: "flex",
     alignItems: "baseline",
-    gap: 8,
+    gap: SPACE.sm,
     marginTop: 6,
-    fontSize: 11,
+    fontSize: TYPE.meta,
 };
+
+/** The shared 6px progress track: chip radius, accent glow, blue-to-purple fill. */
+function ProgressTrack(props: { unlocked: number; total: number }): JSX.Element {
+    return (
+        <div
+            style={{
+                height: 6,
+                marginTop: SPACE.xs,
+                borderRadius: RADIUS_CHIP,
+                background: TRACK_BACKGROUND,
+                overflow: "hidden",
+            }}
+        >
+            <div
+                style={{
+                    height: "100%",
+                    width: progressPercent(props.unlocked, props.total) + "%",
+                    borderRadius: RADIUS_CHIP,
+                    background: PROGRESS_GRADIENT,
+                    boxShadow: "0 0 12px rgba(102,192,244,0.35)",
+                }}
+            />
+        </div>
+    );
+}
 
 /**
  * The backend's `sources` list includes the store that won (newest mtime).
@@ -133,13 +163,18 @@ function AchievementCard(props: {
     const unlockDate =
         achievement.unlocked && achievement.unlockTime !== undefined ? ui.date(achievement.unlockTime) : "";
     const percent = achievement.globalPercent;
+    const cellClass = progressKnown
+        ? achievement.unlocked
+            ? "scn-icon-cell scn-icon-cell--unlocked"
+            : "scn-icon-cell scn-icon-cell--locked"
+        : "scn-icon-cell";
 
     return (
-        <div style={achievementCardStyle}>
+        <div className="scn-card" style={achievementCardStyle}>
             {icon ? (
-                <img src={icon} alt="" style={progressKnown ? iconStyle : neutralIconStyle} />
+                <img src={icon} alt="" className={cellClass} style={progressKnown ? iconStyle : neutralIconStyle} />
             ) : (
-                <div style={progressKnown ? iconStyle : neutralIconStyle} />
+                <div className={cellClass} style={progressKnown ? iconStyle : neutralIconStyle} />
             )}
             <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={nameStyle}>{concealed ? ui.hiddenAchievement : achievement.displayName}</div>
@@ -150,7 +185,7 @@ function AchievementCard(props: {
                     <div style={metaStyle}>
                         {percent !== undefined ? <span>{ui.ofPlayers(percent)}</span> : null}
                         {!progressKnown ? (
-                            <span style={badgeStyle} title={ui.progressUnavailable}>
+                            <span className="scn-chip scn-chip--accent" title={ui.progressUnavailable}>
                                 {ui.listOnlyBadge}
                             </span>
                         ) : null}
@@ -181,11 +216,11 @@ export function AchievementsView(props: {
         return (
             <div style={panelStyle}>
                 {loading ? (
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm }}>
                         <Spinner style={{ width: 16, height: 16 }} /> {ui.loadingAchievements}
                     </div>
                 ) : (
-                    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
                         <span style={{ flex: 1, minWidth: "180px" }}>{ui.achievementsUnavailableForShortcut}</span>
                         <DialogButton onClick={onRefresh}>{ui.refresh}</DialogButton>
                     </div>
@@ -197,7 +232,7 @@ export function AchievementsView(props: {
     if (!view.hasApiKey) {
         return (
             <div style={panelStyle}>
-                <div style={{ color: HEADING, marginBottom: 4 }}>{ui.noKeyTitle}</div>
+                <div style={{ color: HEADING, marginBottom: SPACE.xs }}>{ui.noKeyTitle}</div>
                 <div>{ui.noKeyLong}</div>
                 <div style={{ marginTop: 10 }}>
                     <DialogButton onClick={() => openExternal(API_KEY_URL)}>{ui.openKeyPage}</DialogButton>
@@ -223,22 +258,18 @@ export function AchievementsView(props: {
                 : ui.noAchievements;
 
     return (
-        <div style={{ color: TEXT, fontSize: 13, lineHeight: 1.5 }}>
+        <div style={{ color: TEXT, fontSize: TYPE.bodyLarge, lineHeight: 1.5 }}>
             <div style={toolbarStyle}>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 13 }}>{summary}</div>
-                    {total > 0 && source !== null ? (
-                        <div style={progressTrackStyle}>
-                            <div style={{ ...progressFillStyle, width: progressPercent(unlocked, total) + "%" }} />
-                        </div>
-                    ) : null}
+                    <div style={{ fontSize: TYPE.bodyLarge }}>{summary}</div>
+                    {total > 0 && source !== null ? <ProgressTrack unlocked={unlocked} total={total} /> : null}
                 </div>
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
                     {source === "emulator" && localStore ? (
-                        <span style={localBadgeStyle}>{ui.emulatorBadgeText(localStore.source)}</span>
+                        <span className="scn-chip scn-chip--gold">{ui.emulatorBadgeText(localStore.source)}</span>
                     ) : null}
                     {source === null && total > 0 ? (
-                        <span style={badgeStyle} title={ui.listOnly}>
+                        <span className="scn-chip scn-chip--accent" title={ui.listOnly}>
                             {ui.listOnlyBadge}
                         </span>
                     ) : null}
@@ -264,7 +295,7 @@ export function AchievementsView(props: {
             ) : null}
 
             {view.listError ? (
-                <div style={{ ...errorStyle, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <div style={{ ...errorStyle, display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
                     <div style={{ flex: 1, minWidth: "180px" }}>{ui.failureText(view.listError)}</div>
                     <DialogButton onClick={onRefresh}>{ui.retry}</DialogButton>
                 </div>
@@ -291,7 +322,7 @@ export function AchievementsView(props: {
             ) : null}
 
             {total === 0 && loading ? (
-                <div style={{ ...panelStyle, display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ ...panelStyle, display: "flex", alignItems: "center", gap: SPACE.sm }}>
                     <Spinner style={{ width: 16, height: 16 }} /> {ui.loadingAchievements}
                 </div>
             ) : null}
