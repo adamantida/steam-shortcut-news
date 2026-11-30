@@ -1,19 +1,38 @@
-# AGENTS.md — rules for AI coding agents
+# AGENTS.md — working rules for AI coding agents
 
 This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
+**Version:** 0.8.0 · **License:** MIT · **Platform:** Windows only
+
+## 0. Quick start
+
+1. Read this file, then §2 (map) and §6 (definition of done).
+2. Confirm the code index: `codegraph_status`; then use `codegraph_explore`
+   before `grep`/`read` (see §5).
+3. Run the suites once to prove the tree is healthy:
+   `pnpm install && pnpm test && pnpm run typecheck` and
+   `lua tests/lua/run.lua`.
+4. Claim the files you will touch (`claim_scope`), edit, then `release_scope`.
+5. Finish with §6; update docs and `build/release-notes-<version>.md` in the
+   same change when behaviour changes.
+
 ## 1. What this project is
 
 `steam-shortcut-news` is a [Millennium](https://steambrew.app) plugin for the
-Steam client:
+Steam desktop client. A non-Steam shortcut has no store page, so Steam draws an
+empty "some information is missing" box instead of news and achievements. The
+plugin fills that box, adds a right-column achievements panel, and can draw
+achievement toasts inside the game.
 
-- **Frontend** — React/TypeScript (`frontend/`), bundled to `.millennium/Dist/index.js`
-  by `pnpm run build`.
+Four parts, one release:
+
+- **Frontend** — React/TypeScript (`frontend/`), bundled to
+  `.millennium/Dist/index.js` by `pnpm run build`.
 - **Backend** — Lua callables (`backend/`), loaded by Millennium inside Steam.
-  It reads emulator stores (GSE, Goldberg, RUNE, CODEX), proxies a small Steam
-  Web API whitelist and installs the overlay files.
+  It reads emulator stores (GSE, Goldberg, RUNE, CODEX, OnlineFix), proxies a
+  small Steam Web API whitelist and installs the overlay files.
 - **Overlay** — a Rust `cdylib` (`overlay/src/`) that hooks
   `IDXGISwapChain::Present` in a D3D11 or D3D12 game and draws achievement
   toasts.
@@ -26,77 +45,121 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 
 | Path | What lives there |
 | --- | --- |
-| `backend/main.lua` | Every frontend callable (`overlay_*`, `emulator_*`, `get_context`, …) and the file helpers |
-| `backend/emulators.lua` | Emulator save/achievement stores, migration, `save_dirs` |
-| `backend/emulator_formats.lua` | GSE/Goldberg JSON and RUNE/CODEX INI parsing |
-| `backend/steam.lua` | HTTP whitelist, TTL cache, `api_get` transport |
-| `frontend/core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
+| `backend/main.lua` | Plugin lifecycle, every frontend callable (18 entries in the returned table), file helpers, SteamID lookup |
+| `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
+| `backend/emulators.lua` | Five fixed store paths, newest-file choice, 10 s cache, `stamp` (file times only) |
+| `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
+| `frontend/index.tsx` | Plugin entry: route, panel, window hooks, the single placement watcher |
+| `frontend/components/page.tsx` | `/shortcut-news` full page: shortcut list, selection, News/Updates/Achievements tabs |
+| `frontend/components/app-card.tsx` | The block inside the game page: inline in the placeholder or floating fallback |
+| `frontend/components/achievements-side-panel.tsx` | Right-column panel (summary, progress, featured unlock, icon rows, overlay/saves actions) |
+| `frontend/components/unlock-toast.tsx` | Steam-style client-window toast: queue, slide-in host, settings preview |
+| `frontend/components/settings.tsx` | Settings panel: key, language, toggles, cache and reset actions |
+| `frontend/core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs |
 | `frontend/core/backend.ts` | Typed `callable(...)` bindings — every new backend function needs a line here |
+| `frontend/core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
+| `frontend/core/overlay.ts` | Overlay status/install/remove/test, icon sync, save and achievement migration |
+| `frontend/core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated `steam_settings\achievements.json` write |
+| `frontend/core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
+| `frontend/core/dom.ts`, `steam-layout.ts` | Placeholder detection/marking/restore; hashed Steam CSS-module lookup for the right column |
 | `frontend/core/strings.ts` | EN + RU UI tables; every key must exist in both |
-| `frontend/components/achievements-side-panel.tsx` | The right-column panel (overlay, saves, achievements) |
-| `overlay/src/lib.rs` | `DllMain`, host-exe gate, hook install, watcher start |
-| `overlay/src/hook.rs` | Present/Present1 and `ExecuteCommandLists` detours, queue capture, `deactivate()` |
+| `frontend/core/store.ts`, `use-store.ts`, `context.ts`, `library.ts`, `router.ts` | localStorage config/mappings, React bindings, Steam context, shortcuts, route |
+| `overlay/src/lib.rs` | `DllMain`, host-exe gate, hook install, watcher start, `deactivate()` |
+| `overlay/src/hook.rs` | Present/Present1 and `ExecuteCommandLists` detours, queue capture |
 | `overlay/src/render.rs` | Present dispatch, D3D11 + D2D toast renderer, HLSL toast shader |
 | `overlay/src/dx12.rs` | Native D3D12 renderer: toast texture, own pipeline, one command list on the game's queue |
 | `overlay/src/toast_image.rs` | Paints the toast into a WIC bitmap for the D3D12 (and future Vulkan) renderer |
 | `overlay/src/state.rs` | `overlay.json` config, schema, toast queue, icon lookup |
 | `overlay/src/watch.rs` | Emulator save polling, toast creation, test notifications |
 | `overlay/src/icons.rs` | `icons.json` manifest, WinINet download, icon cache |
-| `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, export forwarding, overlay load |
-| `tests/core.test.mjs` | Frontend core tests (Node test runner) |
-| `tests/loader.test.mjs` | Proves the TypeScript test loader (`tests/helpers/register.mjs`) resolves every module |
-| `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules |
-| `tests/lua/emulator_formats_test.lua` | GSE/Goldberg JSON and RUNE/CODEX INI parsing tests |
-| `tests/strings.test.mjs` | EN/RU completeness and formatter samples |
-| `docs/` | Architecture, development and roadmap docs |
+| `overlay/src/log.rs` | `crate::log::write` — the only logging path from the DLL |
+| `overlay/src/bin/dx12_demo.rs`, `overlay_demo.rs` | Standalone renderers used to verify the D3D12/D3D11 path without a game |
+| `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards, overlay load |
+| `tests/core.test.mjs` | Frontend core behaviour (Node test runner) |
+| `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
+| `tests/loader.test.mjs` | Proves the TS test loader resolves every module with runtime imports |
+| `tests/helpers/` | `register.mjs`, `ts-resolver.mjs`, `setup.mjs`, `steambrew-stub.mjs`, `react-stub.mjs` |
+| `tests/lua/run.lua` | Byte-compiles every backend module, whitelist checks, wires the two Lua suites |
+| `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules (cache, eviction, probe, context, io fallback) |
+| `tests/lua/emulator_formats_test.lua` | GSE/Goldberg JSON and INI parser tests + fixtures |
+| `docs/` | Architecture, development and roadmap; `CONTRACTS-0.2.0.md` is historical |
+| `assets/readme/` | README hero and architecture SVGs plus two real proof screenshots |
 | `install.ps1` / `install.cmd` | Dev installer: build, stage, swap the plugin folder in Steam |
-| `.github/workflows/build.yml` | CI: overlay build, tests, package, release asset |
+| `.github/workflows/build.yml` | CI: overlay build, tests, version guard, package, release asset |
+| `build/release-notes-<version>.md` | Local release notes (gitignored, never committed) |
 
-## 3. Documentation: read before you write
+## 3. The callable surface
+
+`backend/main.lua` returns one table. A function that is defined but missing
+from that table is unreachable from the frontend — this bug shipped once
+(migration callables in 0.7.3). The table currently exports:
+
+```text
+log_frontend  api_get  cache_clear  get_context
+read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
+overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
+overlay_migrate_saves  overlay_migrate_achievements
+on_frontend_loaded  on_load  on_unload   (Millennium lifecycle, not frontend callables)
+```
+
+`frontend/core/backend.ts` mirrors the first fifteen; `overlay.ts`,
+`emulator-fix.ts`, `context.ts`, `api.ts` and `resolve.ts` are their only
+callers. Adding a callable means: Lua function → table entry → `backend.ts`
+binding → caller → test.
+
+## 4. Documentation: read before you write
 
 Read in this order, and re-read the relevant section before changing behaviour:
 
-1. `README.md` — user-facing behaviour and limitations.
-2. `docs/ARCHITECTURE.md` — how the pieces fit (panel, backend, overlay, loader).
-3. `docs/DEVELOPMENT.md` — build, test, local install, emulator layout, overlay internals.
+1. `README.md` — user-facing behaviour, install, configuration, limitations.
+2. `docs/ARCHITECTURE.md` — modules, data flow, caches, Steam hooks, storage.
+3. `docs/DEVELOPMENT.md` — toolchain, tests, overlay internals, emulator layout.
 4. `docs/ROADMAP.md` — what changed in each release and why.
-5. `build/release-notes-<version>.md` — the current release notes (local file, not in git).
+5. `build/release-notes-<version>.md` — the current release notes (local file).
 
 Documentation is part of the deliverable: if behaviour changes, update the
-relevant doc **and** the release notes in the same change. `docs/CONTRACTS-0.2.0.md`
-is historical — do not treat it as current.
+relevant doc **and** the release notes in the same change.
 
-## 4. CodeGraph
+## 5. CodeGraph
 
 The project is indexed (`.codegraph/` at the repo root). Use CodeGraph before
 `grep`/`glob`/`read` when you need to find or understand code:
 
 - `codegraph_status` — confirm the index exists and is current.
-- `codegraph_explore` — natural-language query ("overlay install flow", "emulator
-  save stores"); returns verbatim source and call paths in one call.
+- `codegraph_explore` — natural-language query ("overlay install flow",
+  "emulator save stores"); returns verbatim source and call paths in one call.
 - `codegraph_sync` — after editing source files, so later queries see the change.
 - `codegraph_init` — only once, if `codegraph_status` says `initialized: false`.
 
 Do not re-verify CodeGraph results with `grep`: they come from a full AST parse.
 Fall back to `read`/`grep` only for files CodeGraph omits (large data files,
-generated bundles, `node_modules`).
+generated bundles, `node_modules`, Markdown).
 
-## 5. Commands and the definition of done
+Useful queries: `"overlay install and status flow"`, `"toast watcher and queue"`,
+`"emulator store parsing"`, `"achievements model merge"`, `"placement watcher"`.
+
+## 6. Commands and the definition of done
 
 Run from the repository root unless noted.
 
 | What | Command |
 | --- | --- |
-| Install JS deps (once) | `pnpm install` |
+| Install JS deps (once) | `pnpm install --frozen-lockfile` |
 | Frontend tests | `pnpm test` |
 | TypeScript | `pnpm run typecheck` |
 | Bundle the plugin | `pnpm run build` |
-| Lua tests | `lua tests/lua/run.lua` (CI uses `pnpm test:lua` with luajit) |
+| Lua tests (no LuaJIT needed) | `lua tests/lua/run.lua` |
+| Lua tests (CI parity) | `pnpm test:lua` (needs `luajit`) |
 | Lua syntax | `for f in backend/*.lua; do luac -p "$f"; done` |
 | Rust tests | `cargo test --workspace --manifest-path overlay/Cargo.toml --release` |
 | Rust build | `cargo build --workspace --manifest-path overlay/Cargo.toml --release` |
+| Stage the overlay for the installer | `cp overlay/target/release/{shortcut_news_overlay,dxgi}.dll overlay/` |
 | Installer syntax | `powershell -NoProfile -Command "[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'install.ps1'),[ref]$null,[ref]$null)"` |
-| Version consistency | `package.json`, `plugin.json` and `backend/steam.lua` UA must all say the tag version |
+| Version consistency | `package.json`, `plugin.json` and the `backend/steam.lua` UA must all say the tag version |
+
+Environment notes: Node 24+ (CI uses 24; Node 26 prints a harmless
+`DEP0205` warning), pnpm 12, Lua 5.1/LuaJIT, stable Rust with the MSVC target.
+The overlay only builds and runs on Windows.
 
 A change is done only when **all** of these hold:
 
@@ -105,19 +168,43 @@ A change is done only when **all** of these hold:
 2. `pnpm run typecheck` and `pnpm run build` are clean.
 3. New behaviour has a test: Lua checks in `tests/lua/backend_test.lua`, Node
    tests in `tests/core.test.mjs`, Rust unit tests next to the code.
-4. Every new user-visible string exists in **both** EN and RU (`strings.ts`), and
-   every new formatter has an entry in `SAMPLES` in `tests/strings.test.mjs`.
+4. Every new user-visible string exists in **both** EN and RU
+   (`frontend/core/strings.ts`), and every new formatter has an entry in
+   `SAMPLES` in `tests/strings.test.mjs`.
 5. Docs and release notes describe the new behaviour.
 6. The final `git diff` was read end to end (no stray files, no debug code, no
-   secrets, no absolute local paths).
+   secrets, no absolute local paths, no build artifacts).
 
-## 6. Code review checklist
+## 7. Recipes
+
+**Add a backend callable.** Write the function in `backend/main.lua`, add it to
+the returned table, add a typed binding in `frontend/core/backend.ts`, call it
+from the owning `frontend/core` module, and add a check to
+`tests/lua/backend_test.lua`.
+
+**Add a UI string.** Add the key to both `en` and `ru` in
+`frontend/core/strings.ts`; `pnpm test` fails if one is missing. Formatters need
+a `SAMPLES` entry in `tests/strings.test.mjs`.
+
+**Add a setting.** Extend the config type and sanitiser in
+`frontend/core/store.ts`, the default in the same file, the control in
+`frontend/components/settings.tsx`, both string tables, the README table and
+`docs/ARCHITECTURE.md` storage section.
+
+**Add a test.** Create `tests/<area>.test.mjs` (glob-picked automatically) or
+extend an existing suite. Use `node:test` and `node:assert/strict`; stub every
+backend call with `setCallable`/`resetCallables`; no new dependencies.
+
+**Touch the overlay.** Build both DLLs, copy them into `overlay/`, run the demo
+binaries first (`dx12_demo.exe <folder>`, `overlay_demo.exe`), then a real game
+(§9). Never debug D3D12 by blocking the game's present thread.
+
+## 8. Code review checklist
 
 When reviewing (yours or a subagent's) diff:
 
-- **Backend callables are exported.** A function defined in `backend/main.lua`
-  but missing from the returned table is unreachable from the frontend. This
-  bug shipped once (migration callables in 0.7.3) — check the table.
+- **Backend callables are exported.** Check the returned table in
+  `backend/main.lua`, not only the function definition.
 - **Files are written byte-exactly.** DLLs, WAVs and images go through a
   size-checked/binary-safe helper; never `read_text`/`write_text` a binary.
 - **No writes outside the plugin's storage.** The allowed targets are
@@ -127,19 +214,104 @@ When reviewing (yours or a subagent's) diff:
 - **No secrets in logs.** The backend redacts `key`, `access_token` and `token`.
 - **Strings stay in sync** and the RU table is a translation, not a copy.
 - **Version bumps touch all three files** and match the release tag.
-- **Tests assert behaviour, not implementation details** (no snapshots of log text).
+- **Tests assert behaviour, not implementation details** (no snapshots of log
+  text, no assertions on Steam's hashed class names).
+- **The UI never invents data.** Unknown ownership, an empty store and a failed
+  request are three different states; `null` is not `false`.
 
-## 7. Working with agents
+## 9. Project invariants and known traps
+
+**Overlay / D3D12**
+
+- The overlay draws D3D11 and D3D12. Vulkan games still keep the Steam-client
+  toast until the 0.9.0 layer lands.
+- Never rewrite a swap chain vtable (DD2 treated that as tampering), never
+  create a second `ID3D12Device` or queue (DD2 removed the device), and never
+  block the game's present thread on a fence — the D3D12 path submits one
+  command list to the game's own queue and skips the frame while the previous
+  one is still executing.
+- A D3D12 draw also needs `IASetPrimitiveTopology` on the command list: the
+  pipeline state only names the topology *type*, and without it the quad
+  silently rasterises nothing while clears still work.
+- Present is detoured as a function (`retour`) from throwaway swap chains, one
+  per swap chain class, before the game creates its own. Rewriting a prologue
+  freezes other threads (`ThreadFreeze`).
+
+**Loader**
+
+- The loader is `dxgi.dll` in the game root. It must never overwrite a foreign
+  `dxgi.dll` (ReShade), only 64-bit games, and it must keep forwarding all
+  system `dxgi.dll` exports (20).
+- Some engines load it from `_storage_` — the overlay is then found next to the
+  exe (fallback in `overlay_path`).
+- RUNE keeps the genuine Valve `steam_api64.dll` and substitutes
+  `Steam\steamclient64.dll`; it has no `load_dlls`. That is why the proxy exists.
+
+**Emulator stores**
+
+- GSE/Goldberg key stores by the AppID the game process saw, which for a
+  shortcut is the shortcut AppID; the panel reads both the real and shortcut
+  AppID. Read-only, always.
+- The repair writes only `steam_settings\achievements.json`, never overwrites
+  an existing file, and records the decision per shortcut.
+- RUNE saves are tied to the emulator/account that wrote them; copying them into
+  the Goldberg store does not work (verified on DD2). The migration buttons are
+  only offered when Goldberg/GSE is the running emulator.
+
+**Toast icon pipeline**
+
+- panel → `overlay_icons` writes `load_dlls\icons.json` (https, Steam CDN hosts
+  only) → overlay downloads with WinINet into `load_dlls\icons\<apiname>.<ext>`
+  → `state::icon_for` falls back to the cache.
+- The watcher re-checks the manifest every ~5 s, so a sync during play is picked
+  up without a restart. Without an API key/offline the gray placeholder stays.
+- Toast text is laid out, not cut: every text block is a DirectWrite layout with
+  wrapping, character trimming and an ellipsis inside an axis-aligned clip
+  (`TOAST_W` 340 × `TOAST_H` 108). Never draw toast text with `NO_WRAP`.
+
+**Millennium / Steam**
+
+- Millennium's Lua HTTP body is transported through a JSON RPC. Do not download
+  binary files through `http.get`; use the overlay (WinINet) or a process that
+  writes bytes directly.
+- One plugin folder in `millennium\plugins`. A leftover
+  `steam-shortcut-news.old-*` copy makes Steam fail to start (0.7.3 incident).
+- `install.ps1` must copy every shipped overlay file, including
+  `overlay\dxgi.dll`; it refuses to run while Steam is open unless `-Force`.
+- The API key lives in the Steam client's localStorage; cache keys and log lines
+  are redacted. Never log the key.
+
+**Environment**
+
+- Transient `ReplaceFileW EIO` (Win32 1175) happens on this filesystem — retry
+  the edit instead of assuming a real failure.
+- MSYS quirks: no `unzip` (use `tar -tf`), `tasklist //FI` is invalid (use
+  PowerShell `Get-Process`), drive-less `/tmp` is not a Windows path.
+- `pnpm test:lua` needs LuaJIT; `lua tests/lua/run.lua` is the fallback and runs
+  the same checks under Lua 5.1.
+
+**Test beds**
+
+- County of Fortune (`D:\Games\County of Fortune v0.1.20s\...`, DX11, GSE) for
+  the D3D11 toast; DD2 (`D:\Games\Dragons Dogma 2`, DX12, RUNE) for the D3D12
+  toast — launch it through its Steam shortcut, never `DD2.exe` directly.
+- `overlay/target/release/dx12_demo.exe <folder>` renders a flip-model D3D12
+  frame; `overlay_demo.exe` is the D3D11 one.
+- Logs: `overlay.log`, `overlay-loader.log` in `steam_settings\load_dlls`.
+- Restore any game folder you touched (remove `dxgi.dll` and test files).
+
+**Never commit build artifacts**: `overlay/target/`, `overlay/*.dll`,
+`build/`, `.millennium/` and `node_modules/` are gitignored on
+purpose.
+
+## 10. Working with agents
 
 Agent Teams / subagents are useful for independent slices, but this repository
 is small enough that a wrong parallel split costs more than it saves.
 
-Rules:
-
 1. **One owner per file.** Split by disjoint scopes (e.g. `overlay/` vs
    `backend/` vs `frontend/`), never by task type over the same files.
-2. **Claim scopes** before editing when the harness supports it (`claim_scope`),
-   and release them when done.
+2. **Claim scopes** before editing (`claim_scope`) and release them when done.
 3. **Parallelise only independent work.** Rust loader, Lua backend and TS panel
    can be parallel; "fix the overlay install flow" touches all three and must be
    sequential.
@@ -152,79 +324,34 @@ Rules:
 7. **Stop and integrate** when a subagent's slice lands: run the full suite, fix
    the seams, then continue.
 
-## 8. Project invariants and known traps
-
-- **The overlay draws D3D11 and D3D12.** Vulkan games still keep the
-  Steam-client toast until the 0.9.0 layer lands. Never rewrite a swap chain
-  vtable (DD2 treated that as tampering), never create a second `ID3D12Device`
-  or queue (DD2 removed the device), and never block the game's present thread
-  on a fence — the D3D12 path submits one command list to the game's own queue
-  and skips the frame while the previous one is still executing. A D3D12 draw
-  also needs `IASetPrimitiveTopology` on the command list: the pipeline state
-  only names the topology *type*, and without it the quad silently rasterises
-  nothing while clears still work.
-- **The loader is `dxgi.dll` in the game root.** It must never overwrite a
-  foreign `dxgi.dll` (ReShade), only 64-bit games, and it must keep forwarding
-  all system `dxgi.dll` exports. Some engines load it from `_storage_` — the
-  overlay is then found next to the exe (fallback in `overlay_path`).
-- **RUNE keeps the genuine Valve `steam_api64.dll`** and substitutes
-  `Steam\steamclient64.dll`; it has no `load_dlls`. That is why the proxy exists.
-- **The toast icon pipeline**: panel → `overlay_icons` writes
-  `load_dlls\icons.json` (https, Steam CDN hosts only) → overlay downloads with
-  WinINet into `load_dlls\icons\<apiname>.<ext>` → `state::icon_for` falls back
-  to the cache. The watcher re-checks the manifest every ~5 s, so a sync during
-  play is picked up without a restart. Without an API key/offline the gray
-  placeholder stays.
-- **Toast text is laid out, not cut.** Every text block is a DirectWrite layout
-  with wrapping, character trimming and an ellipsis inside an axis-aligned clip
-  (`TOAST_W` 340 × `TOAST_H` 108). Never draw toast text with `NO_WRAP`.
-- **Millennium's Lua HTTP body is transported through a JSON RPC.** Do not
-  download binary files through `http.get`; use the overlay (WinINet) or a
-  process that writes bytes directly.
-- **One plugin folder** in `millennium\plugins`. A leftover
-  `steam-shortcut-news.old-*` copy makes Steam fail to start (0.7.3 incident).
-- **`install.ps1` must copy every shipped overlay file**, including
-  `overlay\dxgi.dll`; it also refuses to run while Steam is open unless `-Force`.
-- **Transient `ReplaceFileW EIO` (Win32 1175)** happens on this filesystem —
-  retry the edit instead of assuming a real failure.
-- **MSYS quirks**: no `unzip` (use `tar -tf`), `tasklist //FI` is invalid (use
-  PowerShell `Get-Process`), drive-less `/tmp` is not a Windows path.
-- **Test beds**: County of Fortune (`D:\Games\County of Fortune v0.1.20s\...`,
-  DX11, GSE) for the D3D11 toast; DD2 (`D:\Games\Dragons Dogma 2`, DX12, RUNE)
-  for the D3D12 toast — launch it through its Steam shortcut, never `DD2.exe`
-  directly. `overlay/target/release/dx12_demo.exe <folder>` renders a flip-model
-  D3D12 frame and is the fast check for the D3D12 path; `overlay_demo.exe` is the
-  D3D11 one. Logs: `overlay.log`, `overlay-loader.log` in
-  `steam_settings\load_dlls`.
-- **Never commit build artifacts**: `overlay/target/`, `overlay/*.dll`,
-  `build/`, `.millennium/` and `node_modules/` are gitignored on purpose.
-
-## 9. Release process
+## 11. Release process
 
 1. Bump the version in `package.json`, `plugin.json` and the `USER_AGENT` in
-   `backend/steam.lua` (all three must match).
+   `backend/steam.lua` (all three must match), and the release badge in
+   `README.md`.
 2. Write `build/release-notes-<version>.md` (honest: what changed, what does not
    work, how to remove it).
 3. Update `README.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`,
    `docs/ROADMAP.md`.
-4. Run every suite from §5 and the manual checks you can (D3D11 toast, D3D12
+4. Run every suite from §6 and the manual checks you can (D3D11 toast, D3D12
    toast in DD2, `install.ps1`).
 5. `git add -A && git commit`, `git tag vX.Y.Z`, `git push origin main`,
    `git push origin vX.Y.Z`.
 6. Wait for CI (`gh run watch <id> --exit-status`), then
    `gh release edit vX.Y.Z --notes-file build/release-notes-X.Y.Z.md`.
 7. Verify the release zip contains `overlay/shortcut_news_overlay.dll`,
-   `overlay/dxgi.dll`, `overlay/notification.wav`, `backend/main.lua` and
-   `.millennium/Dist/index.js`.
-8. Restore any game folder you tested in (remove `dxgi.dll`, `steam_settings`
-   test files, restore the original overlay DLL/config).
+   `overlay/dxgi.dll`, `overlay/notification.wav`, `backend/main.lua`,
+   `.millennium/Dist/index.js`, `README.md` and `LICENSE`.
+8. Restore any game folder you tested in.
 
-## 10. Style
+## 12. Style
 
 - Code comments and docs in English; user-facing strings in EN and RU.
 - Lua: 4 spaces, `local` helpers before use, `pcall` around anything that can
   throw, always answer JSON, never let a callable raise.
 - TypeScript: strict mode, small pure helpers in `frontend/core/`, no `any` in
-  new public types.
+  new public types, erasable syntax only (the Node test runner strips types).
 - Rust: no new dependencies in `overlay/loader`; keep the overlay dependency set
   small; log through `crate::log::write`, never `println!` from the DLL.
+- Commit messages follow the existing log: `feat(overlay): …`, `fix(backend): …`,
+  `docs: …`, `chore: …`, `ci(overlay): …`.

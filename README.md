@@ -1,94 +1,113 @@
-# Shortcut News
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="Shortcut News — a Millennium plugin that fills a non-Steam shortcut's game page with news and achievements and draws in-game toasts">
+</p>
 
-A [Millennium](https://github.com/SteamClientHomebrew/Millennium) plugin for the Steam desktop client. It gives non-Steam shortcuts the part of a game page they normally lack: news, update announcements and achievements.
+<p align="center">
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.8.0-66c0f4?style=flat-square" alt="Release 0.8.0"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9b45b?style=flat-square" alt="License MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Windows-1b2838?style=flat-square" alt="Platform Windows">
+  <img src="https://img.shields.io/badge/Millennium-3.x-9a7bd6?style=flat-square" alt="Millennium 3.x">
+</p>
 
-A shortcut added through "Add a Non-Steam Game" gets a tile and an empty dashed box where Steam would show news. The plugin looks the game up on Steam, fills that box, and keeps it there while Steam re-renders the page.
+**Shortcut News** gives non-Steam shortcuts the game page Steam never built for them: news, update notes, achievements and native achievement toasts — in the Steam client and inside the game.
 
-## Features
+A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where Steam would show news. The plugin looks the game up on Steam, fills that box, and keeps it filled while Steam re-renders the page.
 
-- **News** on the game page of a shortcut, with dates, feed labels and a thumbnail when the feed provides one, placed inside the dashed placeholder Steam leaves for a missing game page.
-- **Updates** that keeps only patch notes, hotfixes and changelogs. Ordinary announcements stay in the News tab.
-- **Achievements**: a right-column panel on the game page shaped like Steam's own (summary, progress, featured unlock, icon rows) plus the full list on the plugin page. The compact strip remains only as a fallback when the right column cannot be found.
-- **Honest states**: a missing API key, a private profile, a rate limit or an empty feed is shown as what it is. The plugin never invents a "0 of N" progress bar when Steam did not give it progress.
-- **Local emulator progress**: when the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It never writes to those files, and it only uses them when the store actually has entries for this game.
-- **Live unlock toasts**: while a shortcut page is open, the plugin checks the newest local emulator file once a minute and shows a Steam-style toast when a new achievement is earned. Read-only, like the progress itself. The toast appears in the Steam client window.
-- **Emulator repair, with consent**: when GSE or Goldberg has this game's saves but no achievement list, the panel explains why achievements are not recorded and offers to create `steam_settings\achievements.json` from the Steam schema. It asks first, writes only that file, and never changes the AppID, saves or game binaries.
-- **In-game notifications**: the plugin ships a small Rust overlay that hooks the game's Present call (D3D11 and D3D12) and draws Steam-style achievement popups over the game. It is installed per game from the achievements panel. When the emulator has Goldberg's `load_dlls` hook (the experimental build), the DLL is loaded from `steam_settings\load_dlls`; every other emulator (RUNE, CODEX, the regular Goldberg build) gets a small `dxgi.dll` proxy next to the game exe that loads the same DLL. The panel never replaces `steam_api64.dll` or the emulator's own files and never overwrites an existing `dxgi.dll`. Achievement art comes from the Steam CDN: with an API key the panel stores the icon URLs and the overlay downloads and caches the images in `steam_settings\load_dlls\icons`, so a clean game launch still draws the real icon; the overlay re-checks that list every few seconds, so icons synced while the game is running appear without a restart. Long names and descriptions are wrapped and trimmed with an ellipsis inside the toast. D3D11 and D3D12 games get the native toast; Vulkan games keep the client-window toast until the layer ships. Off until enabled.
-- **Emulator switch with your progress**: after moving a game from RUNE, CODEX or GSE to Goldberg, the panel offers to copy the old `remote` saves and merge the old unlocked achievements into `Goldberg SteamEmu Saves\<appid>`. Every overwritten file is backed up first and the old store is never changed. RUNE saves can be tied to the emulator that wrote them: if the game still starts fresh, restore the original `steam_api64.dll` (the `.o` backup).
-- **Verified matching**: manual AppID first, then an exact match among owned games, then the store search with scoring. A store guess is checked against the store's own app details before it is trusted, and a wrong guess can be corrected per game.
-- **Settings** panel: Web API key with a save-and-test action, language, automatic matching, hidden achievements, emulator progress, cache reset and reset actions. The full page adds a shortcut rescan and per-game AppID overrides.
+## What you get
 
-## Good to know
+- **A game page that feels native.** News with dates, feed labels and thumbnails inside Steam's dashed placeholder, plus an **Updates** tab that keeps only patch notes, hotfixes and changelogs.
+- **Achievements, honestly.** A right-column panel shaped like Steam's own — summary, progress, featured unlock, icon rows — and the full list on the plugin page. A missing key, a private profile or a game that is not owned is shown as what it is; the plugin never invents a progress bar.
+- **Local emulator progress.** When the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It only uses a store that actually has entries for this game.
+- **Toasts that follow you into the game.** The bundled Rust overlay hooks `Present` in D3D11 and D3D12 games and draws a Steam-style popup with real achievement art from the Steam CDN. Vulkan games keep the client toast until the 0.9.0 layer.
+- **Repair and migration, with consent.** If the emulator has saves but no achievement list, the panel offers to create `steam_settings\achievements.json`. Moving from RUNE, CODEX or GSE to Goldberg offers to copy saves and merge unlocks. Every write is explained first; migrations back up every overwritten file. `steam_api64.dll` and saves are never touched.
+- **Verified matching.** Manual AppID first, then an exact match among owned games, then a store search that is checked against the store's own app details before it is trusted.
 
-News are public. Any game that exists on Steam has them, and a registered Steam account is enough. The game does not have to be owned or even in the library.
+## See it in Steam
 
-Ownership only matters for achievements. Steam stores your unlocks only for games in your library, so owned games show your progress and everything else shows the achievement list with its worldwide rarity and an explanation of why there is no progress bar.
+<p align="center">
+  <img src="./assets/readme/game-page.webp" width="100%" alt="County of Fortune, a non-Steam shortcut: the dashed placeholder is filled with news and the right column shows achievements read from GSE">
+</p>
 
-A local emulator store can supply that same progress for a game that is not in your library at all, because those files live next to the game rather than in your Steam account.
+<p align="center"><em>County of Fortune, a non-Steam shortcut. Steam's dashed placeholder now holds the news, and the right column reads the game's achievements from GSE — labelled local, not Steam.</em></p>
 
-## Requirements
+<p align="center">
+  <img src="./assets/readme/in-game-toast.webp" width="100%" alt="The same game in D3D11: the Rust overlay draws an achievement toast over the game's main menu with real achievement art">
+</p>
 
-- Windows
-- Millennium 3.x
-- Steam desktop client
-- A free Steam Web API key for achievements, from <https://steamcommunity.com/dev/apikey>
+<p align="center"><em>The same game in D3D11. The overlay draws the unlock toast over the game itself, with the achievement art downloaded from the Steam CDN.</em></p>
+
+## How it works
+
+<p align="center">
+  <img src="./assets/readme/architecture.svg" width="100%" alt="Three steps: match the shortcut to a Steam AppID, read Steam and local emulator data, then show it on the page and in toasts">
+</p>
+
+The Lua backend proxies a small Steam Web API whitelist with a TTL cache and reads emulator stores without writing to them. The React bundle mounts the news block into the dashed placeholder and the achievements panel into the right column. The Rust overlay is installed per game and loaded either through Goldberg's `load_dlls` hook or through the bundled `dxgi.dll` proxy. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Install
 
-    git clone https://github.com/adamantida/steam-shortcut-news
-    cd steam-shortcut-news
-    install.cmd
+**Requirements:** Windows, the Steam desktop client, [Millennium](https://steambrew.app) 3.x, and a free [Steam Web API key](https://steamcommunity.com/dev/apikey) for achievements.
 
-The installer runs `pnpm install`, `pnpm run build`, copies the plugin into `millennium/plugins/steam-shortcut-news` and asks for a Steam restart. To install by hand, copy `plugin.json`, `backend\` and `.millennium\` into `millennium/plugins/steam-shortcut-news` and restart Steam. Options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+```bash
+git clone https://github.com/adamantida/steam-shortcut-news
+cd steam-shortcut-news
+install.cmd
+```
 
-## Configuration
+The installer runs `pnpm install`, builds the bundle, copies the plugin into `millennium/plugins/steam-shortcut-news` and asks for a Steam restart. To install by hand, copy `plugin.json`, `backend\`, `.millennium\` and (for in-game toasts) `overlay\` into that folder and restart Steam. Options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## Configure
 
 | Setting | What it does | Default |
 |---|---|---|
-| Web API key | Authenticates the achievement requests. "Save and test" checks it against your own library. | empty |
+| Web API key | Authenticates achievement requests. **Save and test** checks it against your library. | empty |
 | Language | Language for news, achievement text and store search. | client language, else English |
 | Automatic matching | Resolve a shortcut name to an AppID without asking. | on |
 | Hidden achievements | Show achievements Steam hides behind a spoiler. | off |
-| Read local emulator stores | Read achievement progress from GSE, Goldberg, RUNE, CODEX and OnlineFix files. Read-only; never writes to them. | on |
-| Achievement toasts | Show a Steam-style toast when a watched emulator store earns an achievement while the shortcut page is open. | on |
-| Clear cache | Drops the backend HTTP cache and the resolver's in-memory caches. | - |
-| Reset emulator fixes | Forgets the per-game "create the achievement list" decisions so the panel can ask again. | - |
-| Reset game matches | Forgets every stored shortcut to AppID mapping. | - |
-| Reset settings | Restores the defaults above. | - |
+| Read local emulator stores | Read progress from GSE, Goldberg, RUNE, CODEX and OnlineFix. Read-only. | on |
+| Achievement toasts | Show a client toast when a watched store earns something while the shortcut page is open. | on |
+| Clear cache | Drop the backend HTTP cache and the resolver's in-memory caches. | — |
+| Reset emulator fixes / game matches / settings | Forget the per-game decisions, the stored AppID mappings or every setting. | — |
 
 Per-game overrides live on the full page: any shortcut can be pointed at a Steam AppID by hand, with a warning when the AppID is a DLC or a non-game app.
 
-The API key is kept in the Steam client's localStorage, the same place steam-easygrid keeps its SteamGridDB key. It is only ever sent to `api.steampowered.com`, through the plugin's own Lua backend, which strips the key from cache keys and log lines.
+The API key is kept in the Steam client's local storage — the same place steam-easygrid keeps its SteamGridDB key — and is only ever sent to `api.steampowered.com` through the plugin's own Lua backend, which strips it from cache keys and log lines.
 
-## Limitations
+## Limits
+
+<details>
+<summary>What does not work, and what the plugin will not touch</summary>
 
 - Achievements need the Web API key. Steam progress additionally needs the game in the Steam library; local emulator progress does not.
-- Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files, so they get no personal progress even if the game is in the Steam library.
+- Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files.
 - The shortcut's AppID has to match the store copy the emulator wrote for; the plugin does not guess from file names.
-- Automatic matching treats a lone `X`, `V` or `I` as part of the title, not as a sequel number: "Mega Man X" will not auto-match "Mega Man 10", and a title written with a single-letter sequel needs the AppID by hand.
-- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll` or an emulator's own DLLs. Files it can create, each after an explicit confirmation in the panel, are `steam_settings\achievements.json` (the achievement list), the overlay files under `steam_settings\load_dlls`, and — only for emulators without `load_dlls` — a `dxgi.dll` proxy next to the game exe. When the old GSE overlay is enabled, installing the new one flips its one key back to 0.
-- The in-game overlay loads through the emulator when it can: the experimental Goldberg build has a `load_dlls` hook, the regular build does not. For RUNE, CODEX and the regular Goldberg build the panel installs a `dxgi.dll` proxy instead; Windows loads it before the renderer starts, it forwards every system dxgi export and loads the overlay DLL. It is 64-bit only and refuses to overwrite a foreign `dxgi.dll` (ReShade and similar). The plugin never replaces `steam_api64.dll`.
-- The in-game renderer draws in D3D11 and D3D12 games. A D3D12 title (Dragon's Dogma 2 with REFramework, for example) is hooked through the same `Present` detour: the overlay learns the game's own direct command queue from `ExecuteCommandLists`, paints the toast into a bitmap and submits one small command list of its own right before the flip, so it never creates a second device and never fights another mod's hook. Vulkan games keep the Steam-client toast; the implicit layer that will draw there is planned for 0.9.0.
-- `gbe_fork` (Detanup01) is newer than the official experimental build and its experimental DLL does have `load_dlls`, but it stores saves in `%APPDATA%\GSE Saves`; the panel reads both stores. RUNE keeps the genuine Valve `steam_api64.dll` and substitutes `Steam\steamclient64.dll`, so it has no `load_dlls` at all — that is why the panel installs the `dxgi.dll` proxy for it.
-- Store screenshots and trailers are not shown yet.
-- If Steam changes the app page layout, the block falls back to a floating card in the corner.
-- Live unlock toasts need the shortcut page to be open and the local emulator file to change; they show in the Steam client window. The in-game toast is drawn by the bundled overlay; without it, the client toast is the fallback. Steam progress is never polled in real time.
+- Automatic matching treats a lone `X`, `V` or `I` as part of the title, not as a sequel number: "Mega Man X" will not auto-match "Mega Man 10".
+- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll` or an emulator's own DLLs. Files it can create, each after an explicit confirmation, are `steam_settings\achievements.json`, the overlay files under `steam_settings\load_dlls`, and — only for emulators without `load_dlls` — a `dxgi.dll` proxy next to the game exe.
+- The `dxgi.dll` proxy is 64-bit only, never overwrites a foreign `dxgi.dll` (ReShade and similar) and keeps forwarding every system dxgi export. It is why RUNE, CODEX and the regular Goldberg build can load the overlay at all.
+- The in-game renderer draws D3D11 and D3D12. Vulkan titles keep the Steam-client toast; the implicit layer is planned for 0.9.0.
+- A D3D12 title is hooked through the same `Present` detour: the overlay learns the game's own direct command queue and submits one small command list before the flip. It never creates a second device and never blocks the present thread.
+- HDR and 10-bit swap chains are drawn in the game's format, but the toast bitmap is plain BGRA, so on such a chain the card may look slightly different from the D3D11 path.
+- Store screenshots and trailers are not shown yet. If Steam changes the app-page layout, the block falls back to a floating card in the corner.
+- Live unlock toasts need the shortcut page to be open and the local emulator file to change. Steam progress is never polled in real time.
+</details>
 
 ## Development
 
-    pnpm install
-    pnpm test          # pure frontend core under Node 24
-    pnpm test:lua      # Lua backend: syntax, whitelist and emulator parsers
-    pnpm run typecheck
-    pnpm run build
+```bash
+pnpm install
+pnpm test          # frontend core under Node 24+
+pnpm test:lua      # Lua backend: syntax, whitelist and emulator parsers
+pnpm run typecheck
+pnpm run build
+```
 
-No Steam client is needed for the tests. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+No Steam client is needed for the tests. The overlay builds with `cargo build --workspace --manifest-path overlay/Cargo.toml --release` on Windows. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md): modules, data flow, caches, where the plugin hooks into Steam.
-- [Development](docs/DEVELOPMENT.md): toolchain, tests, build, install, debugging.
-- [Roadmap](docs/ROADMAP.md): what is done and what is planned.
+- [Architecture](docs/ARCHITECTURE.md): modules, data flow, caches, Steam hooks, storage.
+- [Development](docs/DEVELOPMENT.md): toolchain, tests, local install, emulator layout, overlay internals.
+- [Roadmap](docs/ROADMAP.md): what changed in each release and why.
 
 ## License
 
