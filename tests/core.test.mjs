@@ -777,6 +777,103 @@ test("overlayIsDx12 reads the renderer hint and ignores unknown/null", () => {
     assert.equal(isDx12({ ok: true }), false, "an older backend without renderer is not DX12");
 });
 
+test("overlayLoaderKind prefers the backend loader and falls back to gseExperimental", () => {
+    const kind = exported(overlay, "overlayLoaderKind");
+    assert.equal(kind(null), "blocked", "an unknown status blocks the loader");
+    assert.equal(kind({ ok: false }), "blocked", "a failed status blocks the loader");
+    assert.equal(kind({ ok: true, loader: "load_dlls" }), "load_dlls", "the emulator hook wins");
+    assert.equal(kind({ ok: true, loader: "dxgi" }), "dxgi", "the plugin proxy is reported");
+    assert.equal(kind({ ok: true, loader: "blocked" }), "blocked", "a conflict blocks the loader");
+    assert.equal(kind({ ok: true }), "blocked", "an older backend without a loader field stays blocked");
+});
+
+test("overlayLoaderBlockedReason reads the backend reason", () => {
+    const reason = exported(overlay, "overlayLoaderBlockedReason");
+    assert.equal(reason(null), "", "no status has no reason");
+    assert.equal(reason({ ok: false, loaderReason: "dxgi-conflict" }), "", "a failed status is not evidence");
+    assert.equal(reason({ ok: true, loaderReason: "dxgi-conflict" }), "dxgi-conflict");
+    assert.equal(reason({ ok: true, loaderReason: "not-64-bit" }), "not-64-bit");
+    assert.equal(reason({ ok: true }), "", "an older backend has no reason");
+});
+
+test("overlayCanMigrate only allows a Goldberg target", () => {
+    const canMigrate = exported(overlay, "overlayCanMigrate");
+    assert.equal(canMigrate(null), false, "no status cannot migrate");
+    assert.equal(canMigrate({ ok: false, emulator: "goldberg" }), false, "a failed status cannot migrate");
+    assert.equal(canMigrate({ ok: true, emulator: "rune" }), false, "RUNE saves are not a Goldberg target");
+    assert.equal(canMigrate({ ok: true, emulator: "codex" }), false, "CODEX is not a Goldberg target");
+    assert.equal(canMigrate({ ok: true, emulator: "gse" }), true, "GSE still targets Goldberg");
+    assert.equal(canMigrate({ ok: true, emulator: "goldberg" }), true, "Goldberg targets itself");
+    assert.equal(
+        canMigrate({ ok: true, emulator: "", saves: { active: "rune", target: null, sources: [] } }),
+        false,
+        "saves.active is the fallback for an older backend",
+    );
+});
+
+test("overlayStatus normalizes the RUNE emulator and the dxgi loader", async () => {
+    const overlayStatus = exported(overlay, "overlayStatus");
+    setCallable("overlay_status", async () =>
+        JSON.stringify({
+            ok: true,
+            installed: false,
+            dllPresent: false,
+            configPresent: false,
+            gseExperimental: false,
+            loadDir: "C:/game/steam_settings/load_dlls",
+            renderer: "unknown",
+            emulator: "rune",
+            emulatorAppId: "2054970",
+            emulatorUser: "RUNE",
+            exe64: true,
+            loader: "dxgi",
+            loaderReason: "",
+            loaderPath: "C:/game/dxgi.dll",
+            loaderInstalled: false,
+            loaderConflict: false,
+            saves: { active: "rune", target: null, sources: [] },
+        }),
+    );
+    const status = await overlayStatus("C:/game/TestGame.exe", 2054970);
+    assert.equal(status.emulator, "rune");
+    assert.equal(status.emulatorAppId, "2054970");
+    assert.equal(status.emulatorUser, "RUNE");
+    assert.equal(status.exe64, true);
+    assert.equal(status.loader, "dxgi");
+    assert.equal(status.loaderPath, "C:/game/dxgi.dll");
+    assert.equal(status.loaderInstalled, false);
+    assert.equal(status.loaderConflict, false);
+    assert.equal(status.saves.active, "rune");
+    resetCallables();
+});
+
+test("installOverlay reports the dxgi loader", async () => {
+    const install = exported(overlay, "installOverlay");
+    setCallable("overlay_install", async (args) => {
+        const payload = JSON.parse(args.payload);
+        assert.equal(payload.exePath, "C:/game/TestGame.exe");
+        assert.equal(payload.steamAppId, 2054970);
+        return JSON.stringify({
+            ok: true,
+            loader: "dxgi",
+            loaderPath: "C:/game/dxgi.dll",
+            gseExperimental: false,
+            renderer: "unknown",
+        });
+    });
+    const result = await install({
+        exePath: "C:/game/TestGame.exe",
+        appid: 2185555232,
+        steamAppId: 2054970,
+        gameName: "Test",
+        language: "russian",
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.loader, "dxgi");
+    assert.equal(result.loaderPath, "C:/game/dxgi.dll");
+    resetCallables();
+});
+
 test("overlayStatus normalizes the renderer and save stores", async () => {
     const overlayStatus = exported(overlay, "overlayStatus");
     setCallable("overlay_status", async () =>

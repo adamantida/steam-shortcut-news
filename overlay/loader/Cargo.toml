@@ -1,0 +1,11 @@
+[package]
+name = "dxgi_loader"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The file name is the point: the Windows loader looks for `dxgi.dll` next to
+# the game exe before it searches System32, so a local copy becomes the proxy.
+[lib]
+name = "dxgi"
+crate-type = ["cdylib"]

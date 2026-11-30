@@ -24,16 +24,17 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Test the overlay core
-        run: cargo test --manifest-path overlay/Cargo.toml --release
+        run: cargo test --workspace --manifest-path overlay/Cargo.toml --release
 
-      - name: Build the overlay DLL
-        run: cargo build --manifest-path overlay/Cargo.toml --release
+      - name: Build the overlay DLL and the dxgi loader
+        run: cargo build --workspace --manifest-path overlay/Cargo.toml --release
 
       - name: Stage the overlay
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force overlay-dist | Out-Null
           Copy-Item overlay/target/release/shortcut_news_overlay.dll overlay-dist/
+          Copy-Item overlay/target/release/dxgi.dll overlay-dist/
           Copy-Item overlay/notification.wav overlay-dist/
 
       - name: Upload the overlay
@@ -156,7 +157,7 @@ jobs:
           cp plugin.json LICENSE README.md "$package_root/"
           cp -R backend "$package_root/"
           cp -R .millennium/Dist/. "$package_root/.millennium/Dist/"
-          cp overlay-dist/shortcut_news_overlay.dll overlay-dist/notification.wav "$package_root/overlay/"
+          cp overlay-dist/shortcut_news_overlay.dll overlay-dist/dxgi.dll overlay-dist/notification.wav "$package_root/overlay/"
           # Zip the folder from build/package, so the archive contains steam-shortcut-news/ at its root.
           cd build/package
           zip -r ../steam-shortcut-news.zip steam-shortcut-news
@@ -175,6 +176,7 @@ jobs:
             steam-shortcut-news/backend/main.lua \
             steam-shortcut-news/.millennium/Dist/index.js \
             steam-shortcut-news/overlay/shortcut_news_overlay.dll \
+            steam-shortcut-news/overlay/dxgi.dll \
             steam-shortcut-news/overlay/notification.wav
           do
             if ! grep -qxF "$required" <<< "$entries"; then

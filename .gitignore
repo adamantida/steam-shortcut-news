@@ -12,3 +12,4 @@ overlay/target/
 overlay-demo/
 
 overlay/shortcut_news_overlay.dll
+overlay/dxgi.dll

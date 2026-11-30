@@ -17,6 +17,8 @@ export type OverlaySaveStore = {
 };
 
 export type OverlaySaves = {
+    /** Emulator kind that owns the save the game currently writes. */
+    active: string;
     target: OverlaySaveStore | null;
     sources: OverlaySaveStore[];
 };
@@ -28,6 +30,8 @@ export type OverlayAchievements = {
     sources: string[];
 };
 
+export type OverlayLoader = "load_dlls" | "dxgi" | "blocked";
+
 export type OverlayStatus = {
     ok: boolean;
     installed: boolean;
@@ -36,6 +40,17 @@ export type OverlayStatus = {
     gseExperimental: boolean;
     loadDir: string;
     renderer?: "dx12" | "unknown";
+    /** Which emulator owns the game folder: rune, gse, goldberg, codex or none. */
+    emulator: string;
+    emulatorAppId: string;
+    emulatorUser: string;
+    exe64: boolean;
+    /** load_dlls when the emulator can load DLLs, dxgi when the plugin proxy is used. */
+    loader: OverlayLoader;
+    loaderReason: string;
+    loaderPath: string;
+    loaderInstalled: boolean;
+    loaderConflict: boolean;
     saves?: OverlaySaves;
     achievements?: OverlayAchievements;
     reason?: string;
@@ -51,6 +66,34 @@ export function overlayIsDx12(status: OverlayStatus | null): boolean {
     return status !== null && status.renderer === "dx12";
 }
 
+/** Which loader the panel should offer; older backends only report gseExperimental. */
+export function overlayLoaderKind(status: OverlayStatus | null): OverlayLoader {
+    if (status === null || status.ok !== true) {
+        return "blocked";
+    }
+    if (status.loader === "load_dlls" || status.loader === "dxgi" || status.loader === "blocked") {
+        return status.loader;
+    }
+    return status.gseExperimental === true ? "load_dlls" : "blocked";
+}
+
+/** Why the loader is blocked: dxgi-conflict, not-64-bit, plugin-loader-missing or "". */
+export function overlayLoaderBlockedReason(status: OverlayStatus | null): string {
+    if (status === null || status.ok !== true) {
+        return "";
+    }
+    return typeof status.loaderReason === "string" ? status.loaderReason : "";
+}
+
+/** Copying saves into the Goldberg store only helps when Goldberg runs the game. */
+export function overlayCanMigrate(status: OverlayStatus | null): boolean {
+    if (status === null || status.ok !== true) {
+        return false;
+    }
+    const active = status.emulator || status.saves?.active || "";
+    return active === "gse" || active === "goldberg";
+}
+
 export type OverlayInstallRequest = {
     exePath: string;
     appid: number;
@@ -64,6 +107,8 @@ export type OverlayInstallRequest = {
 
 export type OverlayInstallResult = {
     ok: boolean;
+    loader?: OverlayLoader;
+    loaderPath?: string;
     gseExperimental: boolean;
     renderer?: "dx12" | "unknown";
     dll?: string;
@@ -124,7 +169,7 @@ function normalizeSaves(value: unknown): OverlaySaves | undefined {
     const sources = Array.isArray(raw.sources)
         ? raw.sources.map(asStore).filter((store): store is OverlaySaveStore => store !== null)
         : [];
-    return { target, sources };
+    return { active: typeof raw.active === "string" ? raw.active : "", target, sources };
 }
 
 function normalizeAchievements(value: unknown): OverlayAchievements | undefined {
@@ -141,6 +186,14 @@ function normalizeAchievements(value: unknown): OverlayAchievements | undefined 
 
 function asRenderer(value: unknown): "dx12" | "unknown" {
     return value === "dx12" ? "dx12" : "unknown";
+}
+
+/** Older backends only know gseExperimental; the panel still gets a loader kind. */
+function asLoader(value: unknown, gseExperimental: boolean): OverlayLoader {
+    if (value === "load_dlls" || value === "dxgi" || value === "blocked") {
+        return value;
+    }
+    return gseExperimental ? "load_dlls" : "blocked";
 }
 
 export async function overlayStatus(exePath: string, steamAppId?: number | null): Promise<OverlayStatus | null> {
@@ -164,6 +217,15 @@ export async function overlayStatus(exePath: string, steamAppId?: number | null)
             gseExperimental: answer.gseExperimental === true,
             loadDir: typeof answer.loadDir === "string" ? answer.loadDir : "",
             renderer: asRenderer(answer.renderer),
+            emulator: typeof answer.emulator === "string" ? answer.emulator : "",
+            emulatorAppId: typeof answer.emulatorAppId === "string" ? answer.emulatorAppId : "",
+            emulatorUser: typeof answer.emulatorUser === "string" ? answer.emulatorUser : "",
+            exe64: answer.exe64 === true,
+            loader: asLoader(answer.loader, answer.gseExperimental === true),
+            loaderReason: typeof answer.loaderReason === "string" ? answer.loaderReason : "",
+            loaderPath: typeof answer.loaderPath === "string" ? answer.loaderPath : "",
+            loaderInstalled: answer.loaderInstalled === true,
+            loaderConflict: answer.loaderConflict === true,
             saves: normalizeSaves(answer.saves),
             achievements: normalizeAchievements(answer.achievements),
             reason: typeof answer.reason === "string" ? answer.reason : undefined,
@@ -178,6 +240,8 @@ export async function installOverlay(request: OverlayInstallRequest): Promise<Ov
         const answer = parse(await Promise.resolve(overlay_install({ payload: JSON.stringify(request) })));
         return {
             ok: answer?.ok === true,
+            loader: asLoader(answer?.loader, answer?.gseExperimental === true),
+            loaderPath: typeof answer?.loaderPath === "string" ? answer.loaderPath : undefined,
             gseExperimental: answer?.gseExperimental === true,
             renderer: asRenderer(answer?.renderer),
             dll: typeof answer?.dll === "string" ? answer.dll : undefined,

@@ -154,6 +154,10 @@ export type UiStrings = {
     readonly overlayFailed: string;
     readonly overlayDx12Body: string;
     readonly overlayDx12Installed: string;
+    readonly overlayLoaderHint: string;
+    readonly overlayLoaderConflict: string;
+    readonly overlayLoaderNot64: string;
+    readonly overlayLoaderMissing: string;
     readonly overlaySavesFound: (source: string, files: number) => string;
     readonly overlaySavesCopy: string;
     readonly overlaySavesCopied: (count: number) => string;
@@ -555,6 +559,12 @@ const EN: UiStrings = {
         "This game uses DX12. The in-game overlay renders through D3D11 only, so it stays off here; unlock notifications remain in the Steam client.",
     overlayDx12Installed:
         "The overlay is installed, but this game uses DX12, so no in-game toast will appear. You can remove it.",
+    overlayLoaderHint:
+        "This emulator cannot load DLLs, so the plugin puts dxgi.dll next to the game and it loads the overlay. D3D11 games only.",
+    overlayLoaderConflict:
+        "dxgi.dll already exists in the game folder (ReShade or another mod). Remove or rename it first; the plugin never overwrites it.",
+    overlayLoaderNot64: "The overlay is 64-bit only and cannot load into a 32-bit game.",
+    overlayLoaderMissing: "The plugin package is missing dxgi.dll; reinstall the plugin.",
     overlaySavesFound: (source, files) =>
         source + " saves found: " + String(files) + " file(s). The game does not see them after switching to Goldberg.",
     overlaySavesCopy: "Copy saves",
@@ -756,6 +766,12 @@ const RU: UiStrings = {
         "Игра использует DX12. Внутриигровой оверлей рисует только через D3D11, поэтому здесь он не появится; уведомления остаются в клиенте Steam.",
     overlayDx12Installed:
         "Оверлей установлен, но игра использует DX12 — внутриигрового уведомления не будет. Оверлей можно удалить.",
+    overlayLoaderHint:
+        "Этот эмулятор не умеет загружать DLL, поэтому плагин кладёт рядом с игрой dxgi.dll, и тот загружает оверлей. Работает только в D3D11-играх.",
+    overlayLoaderConflict:
+        "В папке игры уже есть dxgi.dll (ReShade или другой мод). Удалите или переименуйте его: плагин никогда не перезаписывает чужой файл.",
+    overlayLoaderNot64: "Оверлей 64-битный и не загрузится в 32-битную игру.",
+    overlayLoaderMissing: "В пакете плагина нет dxgi.dll — переустановите плагин.",
     overlaySavesFound: (source, files) =>
         "Найдены сохранения " + source + ": " + String(files) + " файл(ов). После перехода на Goldberg игра их не видит.",
     overlaySavesCopy: "Скопировать сохранения",

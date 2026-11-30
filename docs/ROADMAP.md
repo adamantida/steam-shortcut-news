@@ -128,6 +128,14 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - The overlay watcher reads both `GSE Saves` and `Goldberg SteamEmu Saves` and picks the newest `achievements.json`, so gbe_fork and the original Goldberg both work.
 - The docs record why gbe_fork is not used for the overlay: no `load_dlls` in its regular build and saves in `%APPDATA%\GSE Saves`.
 
+### 0.7.4: a loader for emulators without `load_dlls`
+
+- RUNE keeps the genuine Valve `steam_api64.dll` (1065 exports, no `load_dlls`) and substitutes `Steam\steamclient64.dll`; CODEX and the regular Goldberg build have no hook either. The plugin now ships `overlay/dxgi.dll`, a dependency-free proxy that forwards every system dxgi export and loads `shortcut_news_overlay.dll` from `steam_settings\load_dlls`.
+- `overlay_status` reports `emulator`, `emulatorAppId`, `emulatorUser`, `exe64`, `loader`, `loaderReason`, `loaderPath`, `loaderInstalled` and `loaderConflict`; the panel installs the proxy only for 64-bit games and refuses to overwrite a foreign `dxgi.dll`.
+- The overlay reads `exe` from `overlay.json` and stops in the wrong process, and it checks the game folder for D3D12 markers before the 15 s probe, so a DX12 game never waits for the hook decision.
+- The save/achievement migration cards are only offered when the running emulator is Goldberg or GSE; copying RUNE saves into the Goldberg store cannot work, which the DD2 test confirmed.
+- Fixed: `overlay_migrate_saves` and `overlay_migrate_achievements` were defined but missing from the backend's exported table, so the panel buttons could not reach them.
+
 ## Next
 
 ### Store media

@@ -22,8 +22,10 @@ import {
     installOverlay,
     migrateOverlayAchievements,
     migrateOverlaySaves,
+    overlayCanMigrate,
     overlayIsDx12,
-    overlayNeedsExperimental,
+    overlayLoaderBlockedReason,
+    overlayLoaderKind,
     overlayStatus,
     removeOverlay,
     testOverlay,
@@ -364,14 +366,22 @@ export function AchievementsSidePanel(): JSX.Element | null {
     };
 
     const overlayExe = appid !== null ? getShortcutExe(appid) : "";
-    const needsExperimental = overlayNeedsExperimental(overlayState);
     const dx12 = overlayIsDx12(overlayState);
+    const loaderKind = overlayLoaderKind(overlayState);
+    const loaderReason = overlayLoaderBlockedReason(overlayState);
+    const loaderBlocked = !dx12 && loaderKind === "blocked";
+    const canMigrate = overlayCanMigrate(overlayState);
     const saves = overlayState?.saves;
     const sourceStore = saves?.sources.find((store) => store.files > 0) ?? null;
     const showSaveOffer =
-        !dx12 && sourceStore !== null && !savesDismissed && (saves?.target?.files ?? 0) < sourceStore.files;
+        canMigrate &&
+        !dx12 &&
+        sourceStore !== null &&
+        !savesDismissed &&
+        (saves?.target?.files ?? 0) < sourceStore.files;
     const achievementStore = overlayState?.achievements;
     const showAchievementOffer =
+        canMigrate &&
         !dx12 &&
         achievementStore !== undefined &&
         achievementStore.entries > 0 &&
@@ -393,10 +403,8 @@ export function AchievementsSidePanel(): JSX.Element | null {
         });
         setOverlayBusy(false);
         if (result.ok) {
-            // The regular-GSE warning is rendered by the persistent notice below;
-            // copying it here would show the same sentence twice.
             setOverlayMessageError(false);
-            setOverlayMessage(result.gseExperimental ? ui.overlayInstalled : "");
+            setOverlayMessage(ui.overlayInstalled);
             setOverlayState(await overlayStatus(overlayExe, steamAppId));
         } else {
             setOverlayMessageError(true);
@@ -803,12 +811,22 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                     </div>
                                 ) : null}
                             </>
-                        ) : needsExperimental ? (
+                        ) : loaderBlocked ? (
                             <>
                                 <div style={{ color: "#e4a74a" }}>
-                                    {overlayState?.installed ? ui.overlayInstalledBlocked : ui.overlayRegularGse}
+                                    {loaderReason === "dxgi-conflict"
+                                        ? ui.overlayLoaderConflict
+                                        : loaderReason === "not-64-bit"
+                                          ? ui.overlayLoaderNot64
+                                          : loaderReason === "plugin-loader-missing"
+                                            ? ui.overlayLoaderMissing
+                                            : overlayState?.installed
+                                              ? ui.overlayInstalledBlocked
+                                              : ui.overlayRegularGse}
                                 </div>
-                                <div style={{ color: "#e4a74a", marginTop: 4 }}>{ui.overlayGseHint}</div>
+                                {loaderReason === "" ? (
+                                    <div style={{ color: "#e4a74a", marginTop: 4 }}>{ui.overlayGseHint}</div>
+                                ) : null}
                                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
                                     <Focusable
                                         role="link"
@@ -864,6 +882,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                     >
                                         {overlayMessage}
                                     </div>
+                                ) : null}
+                                {loaderKind === "dxgi" ? (
+                                    <div style={{ color: "#6f7880", marginTop: 6 }}>{ui.overlayLoaderHint}</div>
                                 ) : null}
                                 {showSaveOffer && sourceStore ? (
                                     <div

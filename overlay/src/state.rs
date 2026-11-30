@@ -14,6 +14,10 @@ pub struct Config {
     #[serde(default)]
     pub appids: Vec<String>,
     pub game_name: String,
+    /// Basename of the host exe this overlay may attach to. Empty means "any
+    /// process", so an older overlay.json without the field keeps working.
+    #[serde(default)]
+    pub exe: String,
     pub sound: bool,
     pub volume: f32,
     pub position: String,
@@ -30,6 +34,7 @@ impl Default for Config {
             steam_appid: String::new(),
             appids: Vec::new(),
             game_name: "Shortcut".into(),
+            exe: String::new(),
             sound: true,
             volume: 0.8,
             position: "bottom-right".into(),
@@ -214,5 +219,19 @@ mod tests {
     fn a_missing_test_seq_defaults_to_zero() {
         let config: Config = serde_json::from_str(r#"{"appid":"1"}"#).expect("config parses");
         assert_eq!(config.test_seq, 0);
+    }
+
+    #[test]
+    fn a_config_without_exe_still_parses() {
+        let config: Config = serde_json::from_str(r#"{"appid":"3221911840","enabled":false}"#)
+            .expect("config parses");
+        assert!(config.exe.is_empty());
+        assert!(!config.enabled);
+    }
+
+    #[test]
+    fn the_host_exe_field_is_read() {
+        let config: Config = serde_json::from_str(r#"{"exe":"SomeGame.exe"}"#).expect("config parses");
+        assert_eq!(config.exe, "SomeGame.exe");
     }
 }

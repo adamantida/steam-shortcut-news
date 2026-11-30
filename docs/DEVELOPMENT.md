@@ -141,17 +141,19 @@ Without LuaJIT installed, `pnpm test:lua` fails with "command not found"; the No
 
 ## In-game overlay
 
-The overlay is a Rust cdylib in [overlay/](overlay/). It is loaded by the experimental GSE build through `steam_settings\load_dlls`. Before touching D3D it probes `d3d12.dll`/`D3D12Core.dll` for up to 15 seconds; a DX12 game never gets a D3D11 device or a Present hook. On D3D11 it patches `IDXGISwapChain::Present`; the hook has a thread-local re-entrancy guard and a `deactivate()` path that restores the slot and turns the hook into a pass-through when the swapchain is not D3D11. No DLL injection, no proxy `steam_api64.dll`.
+The overlay is a Rust cdylib in [overlay/](overlay/) plus a dependency-free `dxgi.dll` loader in [overlay/loader/](overlay/). The overlay is loaded either by the experimental GSE build through `steam_settings\load_dlls` or, for RUNE/CODEX/regular Goldberg, by the loader that the panel copies next to the game exe. The loader records its module handle in `DllMain` and does everything else lazily on the first forwarded call: it loads `System32\dxgi.dll` by full path, resolves all 20 exports, then loads the overlay from its own `steam_settings\load_dlls`, falling back to the exe folder's copy (RE Engine copies `dxgi.dll` into `_storage_`). Before touching D3D it checks the host exe name from `overlay.json`, looks for `D3D12\D3D12Core.dll`, `D3D12Core.dll` or `d3d12.dll` next to the exe, and then probes `d3d12.dll`/`D3D12Core.dll` for up to 15 seconds; a DX12 game never gets a D3D11 device or a Present hook. On D3D11 it patches `IDXGISwapChain::Present`; the hook has a thread-local re-entrancy guard and a `deactivate()` path that restores the slot and turns the hook into a pass-through when the swapchain is not D3D11. No DLL injection, no proxy `steam_api64.dll`.
 
     cd overlay
-    cargo test
-    cargo build --release
+    cargo test --workspace
+    cargo build --workspace --release
 
-The DLL must be placed next to the plugin's `overlay/notification.wav` when packaging. For a local test, copy `overlay/target/release/shortcut_news_overlay.dll` to `overlay/shortcut_news_overlay.dll`, then use the achievements panel's install action or copy the DLL, WAV and `overlay.json` into `steam_settings\load_dlls` manually. `overlay.log` next to the DLL records hook, D2D and watcher errors.
+The two DLLs must be placed next to the plugin's `overlay/notification.wav` when packaging: `overlay/target/release/shortcut_news_overlay.dll` and `overlay/target/release/dxgi.dll`. For a local test, copy them to `overlay/`, then use the achievements panel's install action. `overlay.log` next to the overlay DLL records hook, D2D and watcher errors; `overlay-loader.log` next to it records the proxy load (`start system=`, `resolved=20/20`, `overlay loaded`).
 
-### Why the experimental Goldberg build
+### Which loader is used
 
-The overlay is a separate DLL loaded by the emulator from `steam_settings\\load_dlls`. That hook exists only in the experimental Goldberg build: in the official Latest Build archive, the root `steam_api64.dll` has no `load_dlls` string, while `experimental/steam_api64.dll` does. The regular build therefore cannot load the overlay, and the plugin never replaces `steam_api64.dll` on its own.
+The overlay is a separate DLL. Emulators with Goldberg's `load_dlls` hook (the experimental build) load it from `steam_settings\load_dlls`: in the official Latest Build archive, the root `steam_api64.dll` has no `load_dlls` string, while `experimental/steam_api64.dll` does. RUNE does not replace `steam_api64.dll` at all — it keeps the genuine Valve DLL (1065 exports, no `load_dlls`) and substitutes `Steam\steamclient64.dll` — so it has no hook to piggyback on. For those games the panel installs `dxgi.dll` next to the exe; Windows loads it before the renderer starts, it forwards every system dxgi export and loads the overlay itself. The plugin never replaces `steam_api64.dll` or an emulator's DLL.
+
+The steps below are only needed when you prefer the official experimental build over the built-in proxy:
 
 1. Open the [official Goldberg page](https://mr_goldberg.gitlab.io/goldberg_emulator/) and download **Latest Build**.
 2. From the archive, take `experimental/steam_api64.dll` for a 64-bit game (`experimental/steam_api.dll` for a 32-bit one), not the root `steam_api64.dll`.
@@ -163,7 +165,7 @@ The in-process renderer is D3D11-only. DX12 and Vulkan games (for example Dragon
 
 ### DX12 games stay client-only
 
-DD2 loads `D3D12\D3D12Core.dll` and `amd_fidelityfx_*_dx12.dll` and renders through DX12, while its exe still imports `d3d11.dll`. Detecting the renderer from imports is therefore wrong, and a D3D11 device plus a Present hook inside a DX12 process crashed DD2: REFramework (`dinput8.dll`) hooks the same Present vtable, the first Present after the hook was a stack overflow (`c00000fd`, RSP at the bottom of the stack) and WER recorded `c0000005` in `ntdll`. The overlay now waits up to 15 s for `d3d12.dll` and, when it appears, logs `dx12 detected, overlay disabled` and never installs. The `present_hook` re-entrancy guard and the `on_present` deactivate path cover a late DX12 load. A D3D11 game logs `present hook installed` and keeps working.
+DD2 loads `D3D12\D3D12Core.dll` and `amd_fidelityfx_*_dx12.dll` and renders through DX12, while its exe still imports `d3d11.dll`. Detecting the renderer from imports is therefore wrong, and a D3D11 device plus a Present hook inside a DX12 process crashed DD2: REFramework (`dinput8.dll`) hooks the same Present vtable, the first Present after the hook was a stack overflow (`c00000fd`, RSP at the bottom of the stack) and WER recorded `c0000005` in `ntdll`. The overlay now checks the game folder for `D3D12\D3D12Core.dll`, `D3D12Core.dll` or `d3d12.dll` first, then waits up to 15 s for `d3d12.dll` and, when it appears, logs `dx12 markers found, overlay disabled` or `dx12 detected, overlay disabled` and never installs. The `present_hook` re-entrancy guard and the `on_present` deactivate path cover a late DX12 load. A D3D11 game logs `present hook installed` and keeps working.
 
 ### Switching emulators: saves and achievements
 
@@ -177,9 +179,9 @@ Replacing a RUNE/CODEX `steam_api64.dll` with the experimental Goldberg one move
 
 The panel's `overlay_status` returns both `saves` and `achievements` summaries. **Copy saves** copies the `remote` tree into the Goldberg store, and **Migrate achievements** merges the unlocked entries into `Goldberg SteamEmu Saves\<appid>\achievements.json`; both back up an existing target file first and never change the source. DD2 uses numeric achievement API names (`"1"`, `"2"`, ...), so the RUNE INI section keys map directly onto Goldberg's JSON keys — no schema order guess is needed.
 
-`gbe_fork` (Detanup01) is a maintained fork and its release is newer, but it does not implement `load_dlls` in its regular build (its `dll/` sources, example configs and changelog have no such option) and it keeps saves in `%APPDATA%\GSE Saves`. Switching to it would move saves again and stop the overlay from loading, so the overlay path stays on the official experimental build.
+`gbe_fork` (Detanup01) is a maintained fork whose experimental build does implement `load_dlls`, but it keeps saves in `%APPDATA%\GSE Saves`. The overlay works with it; only the save store differs, and the panel reads both stores.
 
-For DD2 specifically, copying the RUNE `remote` files into the Goldberg store did not make the game accept them: it showed the first-launch language setup and regenerated `data00-1.bin`, because the profile is tied to the emulator that wrote it. Restoring the original `steam_api64.dll` from `steam_api64.dll.o` (the RUNE crack's backup of the working API) brought the saves and the "Load last save" menu back. Since DD2 is DX12 and the overlay is D3D11-only, the original API is the correct setup for it; the migration buttons are for stores that share the same emulator account.
+For DD2 specifically, copying the RUNE `remote` files into the Goldberg store did not make the game accept them: it showed the first-launch language setup and regenerated `data00-1.bin`, because the profile is tied to the emulator (and account) that wrote it. RUNE runs with `#AccountId=0` in `Steam\steam_emu.ini`, i.e. the anonymous SteamID64 `76561197960287930`; a GSE setup only sees those saves when its `account_steamid` matches. Restoring the original `steam_api64.dll` from `steam_api64.dll.o` (the RUNE crack's backup of the working API) brought the saves and the "Load last save" menu back. Since DD2 is DX12 and the overlay is D3D11-only, the original API is the correct setup for it; the migration buttons are only offered when Goldberg is the emulator that runs the game.
 
 ### Launching the game for an overlay test
 

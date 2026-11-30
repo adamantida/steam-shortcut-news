@@ -664,6 +664,130 @@ local function ensure_directory(path)
     return path_exists(path)
 end
 
+---Last path component, or "" when the path has none.
+---@param path string|nil
+---@return string
+local function path_basename(path)
+    if type(path) ~= "string" or path == "" then
+        return ""
+    end
+    return string.match(path, "([^\\/]+)$") or ""
+end
+
+---Read a byte range without the UTF-8 helpers: a PE header is not text.
+---@param path string
+---@param count integer
+---@return string|nil
+local function read_bytes(path, count)
+    if type(path) ~= "string" or path == "" then
+        return nil
+    end
+    local opened, handle = pcall(io.open, path, "rb")
+    if not opened or not handle then
+        return nil
+    end
+    local read_ok, data = pcall(handle.read, handle, count)
+    pcall(handle.close, handle)
+    if not read_ok or type(data) ~= "string" then
+        return nil
+    end
+    return data
+end
+
+---True when a file contains a plain byte needle. Chunked so an 18 MB emulator
+---DLL never lands in one Lua string.
+---@param path string|nil
+---@param needle string
+---@return boolean
+local function file_contains(path, needle)
+    if type(path) ~= "string" or path == "" or type(needle) ~= "string" or needle == "" then
+        return false
+    end
+    local opened, handle = pcall(io.open, path, "rb")
+    if not opened or not handle then
+        return false
+    end
+    local overlap = #needle - 1
+    local tail = ""
+    local found = false
+    while true do
+        local read_ok, chunk = pcall(handle.read, handle, 65536)
+        if not read_ok or type(chunk) ~= "string" or chunk == "" then
+            break
+        end
+        local haystack = tail .. chunk
+        if string.find(haystack, needle, 1, true) then
+            found = true
+            break
+        end
+        tail = overlap > 0 and string.sub(haystack, -overlap) or ""
+    end
+    pcall(handle.close, handle)
+    return found
+end
+
+---Byte size without loading the file.
+---@param path string|nil
+---@return number
+local function file_size(path)
+    if type(path) ~= "string" or path == "" then
+        return 0
+    end
+    local opened, handle = pcall(io.open, path, "rb")
+    if not opened or not handle then
+        return 0
+    end
+    local length = handle:seek("end") or 0
+    handle:close()
+    return tonumber(length) or 0
+end
+
+---Copy raw bytes. Used for DLLs, where a UTF-8 round trip is not acceptable.
+---@param source string
+---@param destination string
+---@return boolean
+local function copy_binary_file(source, destination)
+    if type(source) ~= "string" or type(destination) ~= "string" then
+        return false
+    end
+    local input = io.open(source, "rb")
+    if not input then
+        return false
+    end
+    local data = input:read("*a")
+    input:close()
+    if type(data) ~= "string" then
+        return false
+    end
+    local output = io.open(destination, "wb")
+    if not output then
+        return false
+    end
+    local written = output:write(data)
+    output:close()
+    return written ~= nil
+end
+
+---PE32+ check: the overlay is a 64-bit DLL and cannot be loaded by a 32-bit game.
+---@param path string|nil
+---@return boolean
+local function exe_is_64bit(path)
+    local header = read_bytes(path, 4096)
+    if not header or #header < 0x40 or string.sub(header, 1, 2) ~= "MZ" then
+        return false
+    end
+    local b1, b2, b3, b4 = string.byte(header, 0x3D, 0x40)
+    if not b1 then
+        return false
+    end
+    local offset = b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+    if offset <= 0 or offset + 26 > #header then
+        return false
+    end
+    local magic_lo, magic_hi = string.byte(header, offset + 25, offset + 26)
+    return magic_lo == 0x0B and magic_hi == 0x02
+end
+
 ---The 'overlay' folder that ships next to the plugin backend.
 ---@return string|nil
 local function overlay_source_dir()
@@ -681,13 +805,16 @@ local function overlay_source_dir()
     return path_join(root, "overlay")
 end
 
----Copy one binary/text file through the UTF-8 aware utils layer.
+---Copy one file byte for byte: the UTF-8 aware utils layer first (it handles
+---non-ASCII paths), then a raw read/write when the round trip changed the size.
 local function copy_file(source, destination)
     local data = read_text(source)
-    if not data then
-        return false
+    if data then
+        if write_text(destination, data) and file_size(destination) == file_size(source) then
+            return true
+        end
     end
-    return write_text(destination, data)
+    return copy_binary_file(source, destination)
 end
 
 local function delete_file(path)
@@ -707,15 +834,15 @@ end
 local function overlay_target(request)
     local exe_path = request_path(request.exePath)
     if not exe_path or not path_exists(exe_path) then
-        return nil, nil, "exe-missing"
+        return nil, nil, nil, "exe-missing"
     end
     local exe_dir = path_dirname(exe_path)
     if not exe_dir then
-        return nil, nil, "exe-dir-missing"
+        return nil, nil, nil, "exe-dir-missing"
     end
     local settings_dir = path_join(exe_dir, "steam_settings")
     local load_dir = path_join(settings_dir, "load_dlls")
-    return exe_dir, load_dir, nil
+    return exe_path, exe_dir, load_dir, nil
 end
 
 local function gse_has_load_dlls(exe_dir)
@@ -724,14 +851,84 @@ local function gse_has_load_dlls(exe_dir)
         path_join(exe_dir, "steam_api.dll"),
     }
     for _, dll in ipairs(candidates) do
-        if path_exists(dll) then
-            local contents = read_text(dll)
-            if contents and string.find(contents, "load_dlls", 1, true) then
-                return true
-            end
+        if file_contains(dll, "load_dlls") then
+            return true
         end
     end
     return false
+end
+
+---Which emulator owns this game folder. RUNE keeps the genuine Valve
+---steam_api64.dll and substitutes Steam\steamclient64.dll instead, so the
+---load_dlls marker can never appear there.
+---@param exe_dir string|nil
+---@return table { kind = string, appid = string, user = string }
+local function emulator_info(exe_dir)
+    local info = { kind = "none", appid = "", user = "" }
+    if type(exe_dir) ~= "string" or exe_dir == "" then
+        return info
+    end
+    local emu_dir = path_join(exe_dir, "Steam")
+    local emu_ini = path_join(emu_dir, "steam_emu.ini")
+    if path_exists(emu_ini) and path_exists(path_join(emu_dir, "steamclient64.dll")) then
+        info.kind = "rune"
+        local contents = read_text(emu_ini)
+        if contents then
+            info.appid = ini_get(contents, "Settings", "AppId") or ""
+            info.user = ini_get(contents, "Settings", "UserName") or ""
+        end
+        return info
+    end
+    if path_exists(path_join(emu_dir, "CODEX")) then
+        info.kind = "codex"
+        return info
+    end
+    if gse_has_load_dlls(exe_dir) then
+        info.kind = "gse"
+        return info
+    end
+    if path_exists(path_join(exe_dir, "steam_settings")) then
+        info.kind = "goldberg"
+    end
+    return info
+end
+
+---State of the dxgi proxy loader in the game folder. `ours` is proven by the
+---marker string inside the DLL, never by the file name alone.
+---@param exe_dir string
+---@return table { path = string, present = boolean, ours = boolean, conflict = boolean }
+local function overlay_loader_state(exe_dir)
+    local path = path_join(exe_dir, "dxgi.dll")
+    local state = { path = path, present = false, ours = false, conflict = false }
+    if path_exists(path) then
+        state.present = true
+        state.ours = file_contains(path, "shortcut-news-dxgi-loader")
+        state.conflict = not state.ours
+    end
+    return state
+end
+
+---The loader the panel should use for this game: the emulator's own
+---load_dlls hook when it exists, our dxgi proxy otherwise.
+---@param exe_dir string
+---@param exe_path string
+---@return string, string|nil
+local function overlay_loader_kind(exe_dir, exe_path)
+    if gse_has_load_dlls(exe_dir) then
+        return "load_dlls", nil
+    end
+    if not exe_is_64bit(exe_path) then
+        return "blocked", "not-64-bit"
+    end
+    local state = overlay_loader_state(exe_dir)
+    if state.conflict then
+        return "blocked", "dxgi-conflict"
+    end
+    local source_dir = overlay_source_dir()
+    if not source_dir or not path_exists(path_join(source_dir, "dxgi.dll")) then
+        return "blocked", "plugin-loader-missing"
+    end
+    return "dxgi", nil
 end
 
 ---Static renderer hint for the panel: strong D3D12 markers only. The overlay
@@ -761,7 +958,7 @@ end
 
 ---Save roots for the panel: the active Goldberg target and every old store
 ---that may still hold the player's progress.
-local function overlay_saves(steam_appid)
+local function overlay_saves(steam_appid, active)
     if not steam_appid then
         return nil
     end
@@ -774,7 +971,7 @@ local function overlay_saves(steam_appid)
             sources[#sources + 1] = store
         end
     end
-    return { target = target, sources = sources }
+    return { active = tostring(active or ""), target = target, sources = sources }
 end
 
 ---Which store currently owns the achievement progress, without the (large)
@@ -823,13 +1020,16 @@ function overlay_status(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    local exe_dir, load_dir, reason = overlay_target(request)
+    local exe_path, exe_dir, load_dir, reason = overlay_target(request)
     if not exe_dir then
         return json.encode({ ok = false, reason = reason })
     end
     local dll_path = path_join(load_dir, "shortcut_news_overlay.dll")
     local config_path = path_join(load_dir, "overlay.json")
     local steam_appid = request_appid({ appid = request.steamAppId })
+    local emulator = emulator_info(exe_dir)
+    local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path)
+    local loader_state = overlay_loader_state(exe_dir)
     return json.encode({
         ok = true,
         installed = path_exists(dll_path) and path_exists(config_path),
@@ -838,7 +1038,16 @@ function overlay_status(payload)
         gseExperimental = gse_has_load_dlls(exe_dir),
         loadDir = load_dir,
         renderer = overlay_renderer(exe_dir),
-        saves = overlay_saves(steam_appid),
+        emulator = emulator.kind,
+        emulatorAppId = emulator.appid,
+        emulatorUser = emulator.user,
+        exe64 = exe_is_64bit(exe_path),
+        loader = loader,
+        loaderReason = loader_reason or "",
+        loaderPath = loader_state.path,
+        loaderInstalled = loader_state.ours,
+        loaderConflict = loader_state.conflict,
+        saves = overlay_saves(steam_appid, emulator.kind),
         achievements = overlay_achievements(steam_appid),
     })
 end
@@ -853,9 +1062,14 @@ function overlay_install(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    local exe_dir, load_dir, reason = overlay_target(request)
+    local exe_path, exe_dir, load_dir, reason = overlay_target(request)
     if not exe_dir then
         return json.encode({ ok = false, reason = reason })
+    end
+
+    local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path)
+    if loader == "blocked" then
+        return json.encode({ ok = false, reason = loader_reason or "loader-unavailable" })
     end
 
     local source_dir = overlay_source_dir()
@@ -881,8 +1095,21 @@ function overlay_install(payload)
         return json.encode({ ok = false, reason = "copy-failed", path = destination_wav })
     end
 
+    -- RUNE and other emulators have no load_dlls hook. A dxgi.dll next to the
+    -- exe is loaded by Windows before the renderer starts and loads the overlay
+    -- itself; the emulator's own files are never touched.
+    local loader_path = nil
+    if loader == "dxgi" then
+        loader_path = path_join(exe_dir, "dxgi.dll")
+        local source_loader = path_join(source_dir, "dxgi.dll")
+        if not copy_binary_file(source_loader, loader_path) then
+            return json.encode({ ok = false, reason = "copy-failed", path = loader_path })
+        end
+    end
+
     local config = {
         enabled = true,
+        exe = path_basename(exe_path),
         language = tostring(request.language or "english"),
         appid = tostring(request.appid or ""),
         steamAppid = tostring(request.steamAppId or ""),
@@ -910,6 +1137,8 @@ function overlay_install(payload)
 
     return json.encode({
         ok = true,
+        loader = loader,
+        loaderPath = loader_path,
         dll = destination_dll,
         config = config_path,
         gseExperimental = gse_has_load_dlls(exe_dir),
@@ -925,14 +1154,19 @@ function overlay_remove(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    local _, load_dir, reason = overlay_target(request)
+    local _, exe_dir, load_dir, reason = overlay_target(request)
     if not load_dir then
         return json.encode({ ok = false, reason = reason })
+    end
+    local loader_removed = false
+    local loader_state = overlay_loader_state(exe_dir)
+    if loader_state.ours then
+        loader_removed = delete_file(loader_state.path)
     end
     delete_file(path_join(load_dir, "shortcut_news_overlay.dll"))
     delete_file(path_join(load_dir, "notification.wav"))
     delete_file(path_join(load_dir, "overlay.json"))
-    return json.encode({ ok = true })
+    return json.encode({ ok = true, loaderRemoved = loader_removed })
 end
 
 ---Ask a running overlay to show a test toast by flipping demo=true in its config.
@@ -943,7 +1177,7 @@ function overlay_test(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    local _, load_dir, reason = overlay_target(request)
+    local _, _, load_dir, reason = overlay_target(request)
     if not load_dir then
         return json.encode({ ok = false, reason = reason })
     end
@@ -985,6 +1219,13 @@ function overlay_migrate_saves(payload)
     if not steam_appid then
         return json.encode({ ok = false, reason = "invalid-appid" })
     end
+    -- Copying into the Goldberg store only helps when Goldberg is the emulator
+    -- the game actually runs. A RUNE game ignores that store (its profile and
+    -- SteamID live in the RUNE save), so the migration would silently do nothing.
+    local emulator = emulator_info(path_dirname(exe_path))
+    if emulator.kind == "rune" or emulator.kind == "codex" then
+        return json.encode({ ok = false, reason = "emulator-not-goldberg", emulator = emulator.kind })
+    end
     local called, result = pcall(emulators.migrate_saves, steam_appid, tostring(request.from or ""), "goldberg")
     if not called or type(result) ~= "table" then
         return json.encode({ ok = false, reason = "migrate-failed" })
@@ -1007,6 +1248,10 @@ function overlay_migrate_achievements(payload)
     local steam_appid = request_appid({ appid = request.steamAppId })
     if not steam_appid then
         return json.encode({ ok = false, reason = "invalid-appid" })
+    end
+    local emulator = emulator_info(path_dirname(exe_path))
+    if emulator.kind == "rune" or emulator.kind == "codex" then
+        return json.encode({ ok = false, reason = "emulator-not-goldberg", emulator = emulator.kind })
     end
     local called, result = pcall(
         emulators.migrate_achievements,
@@ -1223,6 +1468,8 @@ return {
     overlay_install = overlay_install,
     overlay_remove = overlay_remove,
     overlay_test = overlay_test,
+    overlay_migrate_saves = overlay_migrate_saves,
+    overlay_migrate_achievements = overlay_migrate_achievements,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,

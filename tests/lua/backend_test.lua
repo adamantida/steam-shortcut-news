@@ -180,6 +180,8 @@ local function fs_stub(options)
         create_directories = options.create_directories or function()
             return true
         end,
+        create_directory = options.create_directory,
+        remove = options.remove,
     }
 end
 
@@ -1415,6 +1417,216 @@ local function test_overlay_migration(report)
     end
 end
 
+---2.x The dxgi loader: RUNE keeps the genuine steam_api64.dll and substitutes
+---Steam\steamclient64.dll, so there is no load_dlls hook. A dxgi.dll next to
+---the exe loads the overlay instead. No real game folder is touched.
+local function test_overlay_loader(report)
+    local game = "C:\\Games\\TestGame"
+    local exe = game .. "\\TestGame.exe"
+    local plugin_root = "C:\\Plugins\\steam-shortcut-news"
+    local overlay_src = plugin_root .. "\\overlay"
+    local load_dir = game .. "\\steam_settings\\load_dlls"
+    local loader = game .. "\\dxgi.dll"
+    local marker = "shortcut-news-dxgi-loader"
+
+    local function pe(magic)
+        local header = "MZ" .. string.rep("\0", 0x3A) .. string.char(0x80, 0, 0, 0)
+        header = header .. string.rep("\0", 0x80 - #header)
+        header = header .. "PE\0\0" .. string.rep("\0", 20)
+        return header .. string.char(0x0B, magic)
+    end
+
+    local files = {
+        [exe] = pe(0x02),
+        [game .. "\\Steam\\steam_emu.ini"] = "[Settings]\nAppId=2054970\nUserName=RUNE\n",
+        [game .. "\\Steam\\steamclient64.dll"] = "rune-client",
+        [overlay_src .. "\\shortcut_news_overlay.dll"] = "overlay-dll",
+        [overlay_src .. "\\notification.wav"] = "wav",
+        [overlay_src .. "\\dxgi.dll"] = marker .. "-payload",
+    }
+    local dirs = { [game] = true }
+
+    local saved = world({
+        fs = fs_stub({
+            exists = function(path)
+                return files[path] ~= nil or dirs[path] == true
+            end,
+            is_directory = function(path)
+                return dirs[path] == true
+            end,
+            create_directories = function(path)
+                dirs[path] = true
+                return true
+            end,
+            remove = function(path)
+                files[path] = nil
+                return true
+            end,
+        }),
+        json = json_stub(),
+        logger = quiet_logger(),
+        millennium = { steam_path = function()
+            return "C:/Steam"
+        end, ready = function() end },
+        steam = {
+            request = function()
+                return { status = 200, body = "" }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        emulators = {
+            save_dirs = function()
+                return {}
+            end,
+            read = function()
+                return { source = "", entries = 0, earned = {}, sources = {} }
+            end,
+            stamp = function()
+                return { mtime = 0, source = "", sources = {} }
+            end,
+            clear_cache = function() end,
+            migrate_saves = function()
+                return { ok = true, copied = 0, backups = 0 }
+            end,
+            migrate_achievements = function()
+                return { ok = true, migrated = 0 }
+            end,
+        },
+        utils = {
+            read_file = function(path)
+                return files[path]
+            end,
+            write_file = function(path, contents)
+                files[path] = contents
+                return true
+            end,
+            getenv = env_stub("C:/AppData", "C:/Public"),
+            get_backend_path = function()
+                return plugin_root .. "\\backend"
+            end,
+        },
+    })
+
+    local saved_io_open = io.open
+    io.open = function(path, mode)
+        if mode ~= "rb" and mode ~= "wb" then
+            return nil
+        end
+        if mode == "wb" then
+            return {
+                write = function(_, value)
+                    files[path] = value
+                    return #value
+                end,
+                close = function() end,
+            }
+        end
+        local data = files[path]
+        if not data then
+            return nil
+        end
+        local offset = 0
+        return {
+            read = function(_, fmt)
+                if fmt == "*a" then
+                    local rest = string.sub(data, offset + 1)
+                    offset = #data
+                    return rest
+                end
+                local count = tonumber(fmt) or #data
+                if offset >= #data then
+                    return nil
+                end
+                local chunk = string.sub(data, offset + 1, offset + count)
+                offset = offset + #chunk
+                return chunk
+            end,
+            seek = function(_, whence)
+                if whence == "end" then
+                    return #data
+                end
+                return offset
+            end,
+            close = function() end,
+        }
+    end
+
+    local ok, problem = pcall(function()
+        local loaded, main = pcall(require, "main")
+        if not loaded then
+            report("loads: backend/main.lua for the dxgi loader", false, main)
+            return
+        end
+
+        local status = main.overlay_status({ exePath = exe })
+        report("status names the RUNE emulator", contains(status, '"emulator":"rune"'), status)
+        report("status reads the RUNE AppId", contains(status, '"emulatorAppId":"2054970"'), status)
+        report("status offers the dxgi loader", contains(status, '"loader":"dxgi"'), status)
+        report("status reports the 64-bit exe", contains(status, '"exe64":true'), status)
+        report("status has no loader installed yet", contains(status, '"loaderInstalled":false'), status)
+
+        local install = main.overlay_install({
+            exePath = exe,
+            appid = 2185555232,
+            steamAppId = 2054970,
+            gameName = "Test",
+            language = "russian",
+        })
+        report("install uses the dxgi loader", contains(install, '"loader":"dxgi"'), install)
+        report(
+            "install writes the loader next to the exe",
+            files[loader] == marker .. "-payload",
+            tostring(files[loader])
+        )
+        report(
+            "install writes the overlay DLL",
+            files[load_dir .. "\\shortcut_news_overlay.dll"] == "overlay-dll",
+            tostring(files[load_dir .. "\\shortcut_news_overlay.dll"])
+        )
+        report(
+            "install pins the host exe in the config",
+            contains(files[load_dir .. "\\overlay.json"] or "", '"exe":"TestGame.exe"'),
+            tostring(files[load_dir .. "\\overlay.json"])
+        )
+
+        local after = main.overlay_status({ exePath = exe })
+        report("status sees the installed loader", contains(after, '"loaderInstalled":true'), after)
+
+        local removed = main.overlay_remove({ exePath = exe })
+        report("remove deletes the loader", files[loader] == nil and contains(removed, '"loaderRemoved":true'), removed)
+        report(
+            "remove deletes the overlay files",
+            files[load_dir .. "\\shortcut_news_overlay.dll"] == nil,
+            "overlay DLL left"
+        )
+
+        -- A foreign dxgi.dll (ReShade and friends) must never be overwritten.
+        files[loader] = "foreign-dll"
+        local conflict = main.overlay_install({ exePath = exe, steamAppId = 2054970 })
+        report("install refuses a foreign dxgi.dll", contains(conflict, '"reason":"dxgi-conflict"'), conflict)
+        report("install leaves the foreign dxgi.dll alone", files[loader] == "foreign-dll", tostring(files[loader]))
+        files[loader] = nil
+
+        -- The overlay is 64-bit only; a PE32 game cannot host it.
+        local exe32 = "C:\\Games\\TestGame32\\TestGame32.exe"
+        files[exe32] = pe(0x01)
+        local blocked = main.overlay_install({ exePath = exe32 })
+        report("install refuses a 32-bit game", contains(blocked, '"reason":"not-64-bit"'), blocked)
+
+        -- RUNE saves live in the RUNE store; a Goldberg migration cannot work.
+        local migrate = main.overlay_migrate_saves({ exePath = exe, steamAppId = 2054970, from = "rune" })
+        report("migrate refuses a RUNE game", contains(migrate, '"reason":"emulator-not-goldberg"'), migrate)
+    end)
+
+    io.open = saved_io_open
+    restore(saved)
+    if not ok then
+        error(problem)
+    end
+end
+
 function M.make_support()
     local support = {
         clock = { now = 1700000000 },
@@ -1447,6 +1659,7 @@ function M.run(report, support)
         { name = "account context", body = test_get_context },
         { name = "emulator probe", body = test_emulator_probe },
         { name = "overlay migration", body = test_overlay_migration },
+        { name = "overlay loader", body = test_overlay_loader },
         { name = "utils/io fallback", body = test_io_fallback },
     }
 
