@@ -10,7 +10,7 @@
 //! which is why this path draws with plain D3D12.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use windows::core::{Interface, GUID};
@@ -58,15 +58,14 @@ struct Backend {
 }
 
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
-static DISABLED: AtomicBool = AtomicBool::new(false);
-static TRACED: AtomicUsize = AtomicUsize::new(0);
-
-fn trace(step: &str) {
-    if TRACED.load(Ordering::SeqCst) < 40 {
-        crate::log::write(&format!("dx12: {step}"));
-        TRACED.fetch_add(1, Ordering::SeqCst);
-    }
-}
+/// When the last attempt to build a backend failed. A game that is recreating
+/// its device fails once and recovers, so a failure is retried after a pause
+/// instead of disabling the renderer for the rest of the session.
+static FAILED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// A failed `GetBuffer` repeats on every frame of every toast; log it once.
+static BUFFER_WARNED: AtomicBool = AtomicBool::new(false);
+/// How long to wait before trying to build a backend again.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Draw one toast frame into a D3D12 swap chain. The return value answers "was
 /// this a D3D12 swap chain", not "did we draw".
@@ -74,28 +73,35 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     if swapchain.is_null() {
         return false;
     }
-    if DISABLED.load(Ordering::SeqCst) {
-        return true;
+    if let Ok(failed) = FAILED_AT.lock() {
+        if let Some(at) = *failed {
+            if at.elapsed() < RETRY_AFTER {
+                return true;
+            }
+        }
     }
 
     let vtable = *(swapchain as *const *const usize);
-    let get_desc: GetDescFn = std::mem::transmute(*vtable.add(12));
+    let get_desc: GetDescFn = std::mem::transmute(*vtable.add(GET_DESC_SLOT));
     let mut desc: windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC = std::mem::zeroed();
     if get_desc(swapchain, &mut desc).is_err() || desc.BufferDesc.Width == 0 {
         return true;
     }
     let count = desc.BufferCount.max(1);
-    let get_last: GetLastPresentCountFn = std::mem::transmute(*vtable.add(17));
+    let get_last: GetLastPresentCountFn =
+        std::mem::transmute(*vtable.add(GET_LAST_PRESENT_COUNT_SLOT));
     let mut last = 0u32;
     let _ = get_last(swapchain, &mut last);
     let index = current_back_buffer(swapchain, vtable, last % count);
 
-    let get_buffer: GetBufferFn = std::mem::transmute(*vtable.add(9));
+    let get_buffer: GetBufferFn = std::mem::transmute(*vtable.add(GET_BUFFER_SLOT));
     let mut resource_ptr: *mut c_void = std::ptr::null_mut();
     if get_buffer(swapchain, index, &ID3D12Resource::IID, &mut resource_ptr).is_err()
         || resource_ptr.is_null()
     {
-        trace("getbuffer failed");
+        if !BUFFER_WARNED.swap(true, Ordering::SeqCst) {
+            crate::log::write("dx12: GetBuffer on the back buffer failed, no toast this frame");
+        }
         return true;
     }
     let backbuffer = ID3D12Resource::from_raw(resource_ptr);
@@ -106,19 +112,31 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         Err(poisoned) => poisoned.into_inner(),
     };
     let stale = match guard.as_ref() {
-        Some(backend) => backend.swapchain != swapchain as usize || backend.format != desc.BufferDesc.Format,
+        Some(backend) => {
+            // A game that applies graphics settings can recreate its device
+            // while the swap chain wrapper keeps the same address, so the
+            // device that owns the back buffer has to be checked as well.
+            backend.swapchain != swapchain as usize
+                || backend.format != desc.BufferDesc.Format
+                || !backend.owns(&backbuffer)
+        }
         None => true,
     };
     if stale {
         *guard = None;
         match Backend::new(swapchain, desc.BufferDesc.Format) {
             Ok(backend) => {
-                trace("device ready");
+                crate::log::write("dx12: backend ready");
                 *guard = Some(backend);
+                if let Ok(mut failed) = FAILED_AT.lock() {
+                    *failed = None;
+                }
             }
             Err((step, error)) => {
                 crate::log::write(&format!("dx12 {step} failed: {error}"));
-                DISABLED.store(true, Ordering::SeqCst);
+                if let Ok(mut failed) = FAILED_AT.lock() {
+                    *failed = Some(std::time::Instant::now());
+                }
                 return true;
             }
         }
@@ -228,6 +246,19 @@ impl Backend {
             swapchain: swapchain as usize,
             format,
         })
+    }
+
+    /// True when the back buffer is still owned by the device this backend drew
+    /// with. A game that applies graphics settings may replace its device while
+    /// the swap chain object itself lives on.
+    unsafe fn owns(&self, backbuffer: &ID3D12Resource) -> bool {
+        let mut owner: Option<ID3D12Device> = None;
+        if backbuffer.GetDevice(&mut owner).is_err() {
+            return false;
+        }
+        owner
+            .map(|owner| owner.as_raw() == self.device.as_raw())
+            .unwrap_or(false)
     }
 
     unsafe fn draw(
@@ -618,4 +649,51 @@ fn configure_root(
     desc.NumStaticSamplers = 1;
     desc.pStaticSamplers = sampler;
     desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+}
+
+/// The swap chain is driven through raw vtable calls because a proxy swap chain
+/// only answers the base interface; these indices are the contract with DXGI.
+const GET_BUFFER_SLOT: usize = 9;
+const GET_DESC_SLOT: usize = 12;
+const GET_LAST_PRESENT_COUNT_SLOT: usize = 17;
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CURRENT_BACK_BUFFER_SLOT, GET_BUFFER_SLOT, GET_DESC_SLOT, GET_LAST_PRESENT_COUNT_SLOT,
+        TOAST_FORMAT,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    use windows::Win32::Graphics::Dxgi::{IDXGISwapChain3_Vtbl, IDXGISwapChain_Vtbl};
+
+    fn slot(field: usize) -> usize {
+        field / std::mem::size_of::<usize>()
+    }
+
+    #[test]
+    fn the_raw_swap_chain_slots_match_dxgi() {
+        assert_eq!(
+            slot(std::mem::offset_of!(IDXGISwapChain_Vtbl, GetBuffer)),
+            GET_BUFFER_SLOT
+        );
+        assert_eq!(
+            slot(std::mem::offset_of!(IDXGISwapChain_Vtbl, GetDesc)),
+            GET_DESC_SLOT
+        );
+        assert_eq!(
+            slot(std::mem::offset_of!(IDXGISwapChain_Vtbl, GetLastPresentCount)),
+            GET_LAST_PRESENT_COUNT_SLOT
+        );
+        assert_eq!(
+            slot(std::mem::offset_of!(IDXGISwapChain3_Vtbl, GetCurrentBackBufferIndex)),
+            CURRENT_BACK_BUFFER_SLOT
+        );
+    }
+
+    #[test]
+    fn the_toast_bitmap_is_premultiplied_bgra() {
+        // `toast_image` paints a WIC bitmap as premultiplied BGRA and the pixel
+        // shader samples it without a swizzle, so the texture format must match.
+        assert_eq!(TOAST_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
 }

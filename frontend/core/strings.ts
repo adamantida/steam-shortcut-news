@@ -152,8 +152,6 @@ export type UiStrings = {
     readonly overlayCheckAgain: string;
     readonly overlayRendererLimit: string;
     readonly overlayFailed: string;
-    readonly overlayDx12Body: string;
-    readonly overlayDx12Installed: string;
     readonly overlayLoaderHint: string;
     readonly overlayLoaderConflict: string;
     readonly overlayLoaderNot64: string;
@@ -554,14 +552,10 @@ const EN: UiStrings = {
     overlayGseHint: "Download the latest official Goldberg build, then copy experimental\\steam_api64.dll over the game's steam_api64.dll (keep a backup) and restart the game.",
     overlayDownloadGse: "Open the official Goldberg page",
     overlayCheckAgain: "Check again",
-    overlayRendererLimit: "The in-game renderer uses D3D11; DX12 and Vulkan games keep the Steam-client toast.",
+    overlayRendererLimit: "The in-game renderer uses D3D11 and D3D12; Vulkan games keep the Steam-client toast.",
     overlayFailed: "Could not install the in-game notification overlay.",
-    overlayDx12Body:
-        "This game uses DX12. The in-game overlay renders through D3D11 only, so it stays off here; unlock notifications remain in the Steam client.",
-    overlayDx12Installed:
-        "The overlay is installed, but this game uses DX12, so no in-game toast will appear. You can remove it.",
     overlayLoaderHint:
-        "This emulator cannot load DLLs, so the plugin puts dxgi.dll next to the game and it loads the overlay. D3D11 games only.",
+        "This emulator cannot load DLLs, so the plugin puts dxgi.dll next to the game and it loads the overlay.",
     overlayLoaderConflict:
         "dxgi.dll already exists in the game folder (ReShade or another mod). Remove or rename it first; the plugin never overwrites it.",
     overlayLoaderNot64: "The overlay is 64-bit only and cannot load into a 32-bit game.",
@@ -762,14 +756,10 @@ const RU: UiStrings = {
     overlayGseHint: "Скачайте свежую официальную сборку Goldberg и замените steam_api64.dll игры на experimental\\steam_api64.dll из архива (оригинал сохраните), затем перезапустите игру.",
     overlayDownloadGse: "Открыть официальную страницу Goldberg",
     overlayCheckAgain: "Проверить снова",
-    overlayRendererLimit: "Оверлей в игре работает через D3D11; в DX12 и Vulkan играх остаётся тост в клиенте Steam.",
+    overlayRendererLimit: "Оверлей в игре работает через D3D11 и D3D12; в Vulkan-играх остаётся тост в клиенте Steam.",
     overlayFailed: "Не удалось установить оверлей уведомлений.",
-    overlayDx12Body:
-        "Игра использует DX12. Внутриигровой оверлей рисует только через D3D11, поэтому здесь он не появится; уведомления остаются в клиенте Steam.",
-    overlayDx12Installed:
-        "Оверлей установлен, но игра использует DX12 — внутриигрового уведомления не будет. Оверлей можно удалить.",
     overlayLoaderHint:
-        "Этот эмулятор не умеет загружать DLL, поэтому плагин кладёт рядом с игрой dxgi.dll, и тот загружает оверлей. Работает только в D3D11-играх.",
+        "Этот эмулятор не умеет загружать DLL, поэтому плагин кладёт рядом с игрой dxgi.dll, и тот загружает оверлей.",
     overlayLoaderConflict:
         "В папке игры уже есть dxgi.dll (ReShade или другой мод). Удалите или переименуйте его: плагин никогда не перезаписывает чужой файл.",
     overlayLoaderNot64: "Оверлей 64-битный и не загрузится в 32-битную игру.",

@@ -107,18 +107,6 @@ unsafe fn vtable_entry(ptr: *mut c_void, index: usize) -> usize {
     *vtable.add(index)
 }
 
-static TRACE_STEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// The first present with a toast writes a short breadcrumb trail, so a crash
-/// inside a driver call leaves a readable last step in overlay.log.
-fn trace(step: &str) {
-    use std::sync::atomic::Ordering;
-    if TRACE_STEPS.load(Ordering::SeqCst) < 40 {
-        crate::log::write(&format!("present trace: {step}"));
-        TRACE_STEPS.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
 pub unsafe fn on_present(swapchain: *mut c_void) {
     if swapchain.is_null() {
         return;
@@ -129,21 +117,17 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     if state::active_toasts().is_empty() {
         return;
     }
-    trace("toast active");
 
     // A DXGI device is not proof of D3D11: a D3D12 swap chain answers the
     // IDXGIDevice query as well, but the object is not an ID3D11Device. Only
     // the cast decides, and a real D3D11 swap chain never falls through.
     if let Some(dxgi) = swapchain_dxgi_device(swapchain) {
-        trace("dxgi device");
         if let Ok(device) = dxgi.cast::<ID3D11Device>() {
-            trace("d3d11 device");
             draw_d3d11(swapchain, &dxgi, &device);
             return;
         }
     }
 
-    trace("dx12 path");
     if state::config().dx12 && crate::dx12::on_present(swapchain) {
         return;
     }

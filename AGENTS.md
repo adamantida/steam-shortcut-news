@@ -15,7 +15,8 @@ Steam client:
   It reads emulator stores (GSE, Goldberg, RUNE, CODEX), proxies a small Steam
   Web API whitelist and installs the overlay files.
 - **Overlay** — a Rust `cdylib` (`overlay/src/`) that hooks
-  `IDXGISwapChain::Present` in a D3D11 game and draws achievement toasts.
+  `IDXGISwapChain::Present` in a D3D11 or D3D12 game and draws achievement
+  toasts.
 - **Loader** — a dependency-free Rust `dxgi.dll` proxy (`overlay/loader/`) that
   loads the overlay into games whose emulator has no Goldberg `load_dlls` hook.
 
@@ -33,9 +34,11 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `frontend/core/backend.ts` | Typed `callable(...)` bindings — every new backend function needs a line here |
 | `frontend/core/strings.ts` | EN + RU UI tables; every key must exist in both |
 | `frontend/components/achievements-side-panel.tsx` | The right-column panel (overlay, saves, achievements) |
-| `overlay/src/lib.rs` | `DllMain`, host-exe gate, DX12 markers, hook install, watcher start |
-| `overlay/src/hook.rs` | Present vtable hook, re-entrancy guard, `deactivate()` |
-| `overlay/src/render.rs` | D3D11 + D2D toast renderer (D3D11 only) |
+| `overlay/src/lib.rs` | `DllMain`, host-exe gate, hook install, watcher start |
+| `overlay/src/hook.rs` | Present/Present1 and `ExecuteCommandLists` detours, queue capture, `deactivate()` |
+| `overlay/src/render.rs` | Present dispatch, D3D11 + D2D toast renderer, HLSL toast shader |
+| `overlay/src/dx12.rs` | Native D3D12 renderer: toast texture, own pipeline, one command list on the game's queue |
+| `overlay/src/toast_image.rs` | Paints the toast into a WIC bitmap for the D3D12 (and future Vulkan) renderer |
 | `overlay/src/state.rs` | `overlay.json` config, schema, toast queue, icon lookup |
 | `overlay/src/watch.rs` | Emulator save polling, toast creation, test notifications |
 | `overlay/src/icons.rs` | `icons.json` manifest, WinINet download, icon cache |
@@ -151,9 +154,15 @@ Rules:
 
 ## 8. Project invariants and known traps
 
-- **The overlay is D3D11-only.** DX12/Vulkan games (including Dragon's Dogma 2)
-  keep the Steam-client toast. Do not add a DX12 device or a Present hook there:
-  it crashed DD2 before (REFramework hooks the same vtable).
+- **The overlay draws D3D11 and D3D12.** Vulkan games still keep the
+  Steam-client toast until the 0.9.0 layer lands. Never rewrite a swap chain
+  vtable (DD2 treated that as tampering), never create a second `ID3D12Device`
+  or queue (DD2 removed the device), and never block the game's present thread
+  on a fence — the D3D12 path submits one command list to the game's own queue
+  and skips the frame while the previous one is still executing. A D3D12 draw
+  also needs `IASetPrimitiveTopology` on the command list: the pipeline state
+  only names the topology *type*, and without it the quad silently rasterises
+  nothing while clears still work.
 - **The loader is `dxgi.dll` in the game root.** It must never overwrite a
   foreign `dxgi.dll` (ReShade), only 64-bit games, and it must keep forwarding
   all system `dxgi.dll` exports. Some engines load it from `_storage_` — the
@@ -181,8 +190,11 @@ Rules:
 - **MSYS quirks**: no `unzip` (use `tar -tf`), `tasklist //FI` is invalid (use
   PowerShell `Get-Process`), drive-less `/tmp` is not a Windows path.
 - **Test beds**: County of Fortune (`D:\Games\County of Fortune v0.1.20s\...`,
-  DX11, GSE) for the real toast; DD2 (`D:\Games\Dragons Dogma 2`, DX12, RUNE)
-  for the inert path. Logs: `overlay.log`, `overlay-loader.log` in
+  DX11, GSE) for the D3D11 toast; DD2 (`D:\Games\Dragons Dogma 2`, DX12, RUNE)
+  for the D3D12 toast — launch it through its Steam shortcut, never `DD2.exe`
+  directly. `overlay/target/release/dx12_demo.exe <folder>` renders a flip-model
+  D3D12 frame and is the fast check for the D3D12 path; `overlay_demo.exe` is the
+  D3D11 one. Logs: `overlay.log`, `overlay-loader.log` in
   `steam_settings\load_dlls`.
 - **Never commit build artifacts**: `overlay/target/`, `overlay/*.dll`,
   `build/`, `.millennium/` and `node_modules/` are gitignored on purpose.
@@ -195,8 +207,8 @@ Rules:
    work, how to remove it).
 3. Update `README.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`,
    `docs/ROADMAP.md`.
-4. Run every suite from §5 and the manual checks you can (overlay toast, DX12
-   inert path, `install.ps1`).
+4. Run every suite from §5 and the manual checks you can (D3D11 toast, D3D12
+   toast in DD2, `install.ps1`).
 5. `git add -A && git commit`, `git tag vX.Y.Z`, `git push origin main`,
    `git push origin vX.Y.Z`.
 6. Wait for CI (`gh run watch <id> --exit-status`), then

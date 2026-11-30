@@ -13,7 +13,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use windows::core::{w, Interface, PCWSTR};
+use windows::core::{w, Interface};
 use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE};
 use windows::Win32::Graphics::Direct3D11::{
@@ -31,7 +31,6 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_DISCARD,
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WINDOW_STYLE};
 
 type HResult = windows::core::HRESULT;
@@ -79,21 +78,6 @@ static QUEUES: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 
 thread_local! {
     static IN_PRESENT: Cell<bool> = Cell::new(false);
-}
-
-/// True when the host process already loaded a D3D12 runtime. Used only to
-/// decide whether a second D3D11 device is acceptable.
-pub fn dx12_loaded() -> bool {
-    module_loaded(w!("d3d12.dll")) || module_loaded(w!("D3D12Core.dll"))
-}
-
-fn module_loaded(name: PCWSTR) -> bool {
-    unsafe {
-        match GetModuleHandleW(name) {
-            Ok(handle) => !handle.0.is_null(),
-            Err(_) => false,
-        }
-    }
 }
 
 /// True once at least one Present class is hooked.
@@ -487,7 +471,8 @@ const EXECUTE_COMMAND_LISTS_SLOT: usize =
 
 #[cfg(test)]
 mod tests {
-    use super::{dx12_loaded, PRESENT1_SLOT, PRESENT_SLOT};
+    use super::{EXECUTE_COMMAND_LISTS_SLOT, PRESENT1_SLOT, PRESENT_SLOT};
+    use windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue_Vtbl;
     use windows::Win32::Graphics::Dxgi::{IDXGISwapChain1_Vtbl, IDXGISwapChain_Vtbl};
 
     #[test]
@@ -500,10 +485,19 @@ mod tests {
             std::mem::offset_of!(IDXGISwapChain1_Vtbl, Present1),
             PRESENT1_SLOT * std::mem::size_of::<usize>()
         );
+        assert_eq!(
+            std::mem::offset_of!(ID3D12CommandQueue_Vtbl, ExecuteCommandLists),
+            EXECUTE_COMMAND_LISTS_SLOT * std::mem::size_of::<usize>()
+        );
     }
 
     #[test]
-    fn a_plain_process_has_no_d3d12_runtime() {
-        assert!(!dx12_loaded());
+    fn the_queue_capture_keeps_a_bounded_number_of_queues() {
+        assert!(super::QUEUES.len() >= 2, "a game may submit on several queues");
+        assert_eq!(
+            super::QUEUES.len(),
+            8,
+            "a full table would silently drop the render queue"
+        );
     }
 }

@@ -3,6 +3,6 @@
     "name": "steam-shortcut-news",
     "common_name": "Shortcut News",
     "description": "News and achievements for non-Steam shortcuts",
-    "version": "0.7.6",
+    "version": "0.8.0",
     "backendType": "lua"
 }

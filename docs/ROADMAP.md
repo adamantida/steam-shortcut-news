@@ -149,7 +149,20 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - The overlay re-checks `load_dlls\icons.json` every ~5 s while the game runs and re-runs the download when it changes, so a panel sync during play is picked up without a restart; a toast without an icon also kicks a refresh for the next one.
 - The icon downloader gained a single-flight guard so the watcher and the startup pass cannot run it twice at the same time.
 
+### 0.8.0: in-game toasts in D3D12 games
+
+- `Present` is now hooked as a *function* (`retour`) for both swap chain classes instead of by rewriting the swap chain vtable. Rewriting the vtable is what Dragon's Dogma 2 treated as tampering, and a function detour also lets a flip-model title be reached without touching its own swap chain creation.
+- A D3D12 game's command queue is learned from an `ExecuteCommandLists` detour on a throwaway queue, and the overlay draws with a small D3D12 pipeline of its own — a Direct2D bitmap uploaded as a texture, one command list per frame submitted to the game's own queue right before the flip. No second device, no second queue, no blocking fence wait.
+- Fixed the reason the earlier D3D12 backend never showed anything: `IASetPrimitiveTopology` was missing, so the draw rasterised nothing while clears and uploads looked healthy. The demo binary and Dragon's Dogma 2 now show the toast.
+- The back buffer is found through `IDXGISwapChain3::GetCurrentBackBufferIndex`, with `last present count % buffer count` as the fallback for proxy swap chains that only answer the base interface.
+- One submission per frame, released barrier references, and a per-frame device ownership check: applying graphics settings (which can replace the device behind an unchanged swap chain) rebuilds the backend instead of drawing into a dead one, and a failed rebuild is retried after 10 s.
+- The panel no longer refuses DX12 games: they get the normal install UI, and the "D3D11 only" note now mentions Vulkan only. `dx12_demo.exe` renders its own frame, so the D3D12 path can be verified without a game.
+
 ## Next
+
+### Vulkan games (0.9.0)
+
+An implicit Vulkan layer registered under `HKEY_CURRENT_USER\SOFTWARE\Khronos\Vulkan\ImplicitLayers`, gated on `<exe_dir>\steam_settings\load_dlls\overlay.json` so it only loads into games the panel set up, negotiating through `vkNegotiateLoaderLayerInterfaceVersion` and drawing the same toast bitmap that `toast_image.rs` already produces. `vkNegotiateLoaderLayerInterfaceVersion` v2 is the entry point to implement; the loader skips implicit layers for elevated processes, which has to be documented.
 
 ### Store media
 

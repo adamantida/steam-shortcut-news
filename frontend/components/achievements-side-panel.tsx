@@ -370,20 +370,18 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const dx12 = overlayIsDx12(overlayState);
     const loaderKind = overlayLoaderKind(overlayState);
     const loaderReason = overlayLoaderBlockedReason(overlayState);
-    const loaderBlocked = !dx12 && loaderKind === "blocked";
+    const loaderBlocked = loaderKind === "blocked";
     const canMigrate = overlayCanMigrate(overlayState);
     const saves = overlayState?.saves;
     const sourceStore = saves?.sources.find((store) => store.files > 0) ?? null;
     const showSaveOffer =
         canMigrate &&
-        !dx12 &&
         sourceStore !== null &&
         !savesDismissed &&
         (saves?.target?.files ?? 0) < sourceStore.files;
     const achievementStore = overlayState?.achievements;
     const showAchievementOffer =
         canMigrate &&
-        !dx12 &&
         achievementStore !== undefined &&
         achievementStore.entries > 0 &&
         ["rune", "codex", "gse"].includes(achievementStore.source) &&
@@ -818,23 +816,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
                 {overlayExe ? (
                     <div style={{ marginBottom: 8, color: "#8f98a0", fontSize: 11, lineHeight: "16px" }}>
-                        {dx12 ? (
-                            <>
-                                <div style={{ color: "#e4a74a" }}>
-                                    {overlayState?.installed ? ui.overlayDx12Installed : ui.overlayDx12Body}
-                                </div>
-                                {overlayState?.installed ? (
-                                    <Focusable onActivate={() => void removeInGame()} onClick={() => void removeInGame()}>
-                                        <span style={{ color: "#66c0f4", fontSize: 12 }}>{ui.overlayRemove}</span>
-                                    </Focusable>
-                                ) : null}
-                                {overlayMessage ? (
-                                    <div style={{ color: overlayMessageError ? "#d94126" : "#a4d007", marginTop: 4 }}>
-                                        {overlayMessage}
-                                    </div>
-                                ) : null}
-                            </>
-                        ) : loaderBlocked ? (
+                        {loaderBlocked ? (
                             <>
                                 <div style={{ color: "#e4a74a" }}>
                                     {loaderReason === "dxgi-conflict"

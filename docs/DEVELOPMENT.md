@@ -141,7 +141,7 @@ Without LuaJIT installed, `pnpm test:lua` fails with "command not found"; the No
 
 ## In-game overlay
 
-The overlay is a Rust cdylib in [overlay/](overlay/) plus a dependency-free `dxgi.dll` loader in [overlay/loader/](overlay/). The overlay is loaded either by the experimental GSE build through `steam_settings\load_dlls` or, for RUNE/CODEX/regular Goldberg, by the loader that the panel copies next to the game exe. The loader records its module handle in `DllMain` and does everything else lazily on the first forwarded call: it loads `System32\dxgi.dll` by full path, resolves all 20 exports, then loads the overlay from its own `steam_settings\load_dlls`, falling back to the exe folder's copy (RE Engine copies `dxgi.dll` into `_storage_`). Before touching D3D it checks the host exe name from `overlay.json`, looks for `D3D12\D3D12Core.dll`, `D3D12Core.dll` or `d3d12.dll` next to the exe, and then probes `d3d12.dll`/`D3D12Core.dll` for up to 15 seconds; a DX12 game never gets a D3D11 device or a Present hook. On D3D11 it patches `IDXGISwapChain::Present`; the hook has a thread-local re-entrancy guard and a `deactivate()` path that restores the slot and turns the hook into a pass-through when the swapchain is not D3D11. No DLL injection, no proxy `steam_api64.dll`.
+The overlay is a Rust cdylib in [overlay/](overlay/) plus a dependency-free `dxgi.dll` loader in [overlay/loader/](overlay/). The overlay is loaded either by the experimental GSE build through `steam_settings\load_dlls` or, for RUNE/CODEX/regular Goldberg, by the loader that the panel copies next to the game exe. The loader records its module handle in `DllMain` and does everything else lazily on the first forwarded call: it loads `System32\dxgi.dll` by full path, resolves all 20 exports, then loads the overlay from its own `steam_settings\load_dlls`, falling back to the exe folder's copy (RE Engine copies `dxgi.dll` into `_storage_`). Before touching D3D it checks the host exe name from `overlay.json`. `Present` is then detoured as a function (`retour`, no vtable rewriting) for both swap chain classes, and a D3D12 game's command queue is learned from an `ExecuteCommandLists` detour; the thread-local re-entrancy guard and the `deactivate()` path turn every hook into a pass-through. No DLL injection, no proxy `steam_api64.dll`.
 
     cd overlay
     cargo test --workspace
@@ -167,11 +167,20 @@ The steps below are only needed when you prefer the official experimental build 
 4. Open the shortcut page again (or press **Check again** in the overlay section); `overlay_status` reads the new DLL and reports `gseExperimental: true`.
 5. The experimental build also blocks non-LAN connections. If the game needs them, follow its `experimental/Readme.txt` and create `disable_lan_only.txt` beside the DLL (or set the equivalent option in the fork's `configs.main.ini`).
 
-The in-process renderer is D3D11-only. DX12 and Vulkan games (for example Dragon's Dogma 2) keep the Steam-client toast; the overlay log will show that the D3D11 device could not be obtained.
+The in-process renderer draws D3D11 and D3D12 games. A Vulkan title still keeps the Steam-client toast: the implicit layer that draws there is the 0.9.0 task.
 
-### DX12 games stay client-only
+### DX12 games draw through the game's own queue
 
-DD2 loads `D3D12\D3D12Core.dll` and `amd_fidelityfx_*_dx12.dll` and renders through DX12, while its exe still imports `d3d11.dll`. Detecting the renderer from imports is therefore wrong, and a D3D11 device plus a Present hook inside a DX12 process crashed DD2: REFramework (`dinput8.dll`) hooks the same Present vtable, the first Present after the hook was a stack overflow (`c00000fd`, RSP at the bottom of the stack) and WER recorded `c0000005` in `ntdll`. The overlay now checks the game folder for `D3D12\D3D12Core.dll`, `D3D12Core.dll` or `d3d12.dll` first, then waits up to 15 s for `d3d12.dll` and, when it appears, logs `dx12 markers found, overlay disabled` or `dx12 detected, overlay disabled` and never installs. The `present_hook` re-entrancy guard and the `on_present` deactivate path cover a late DX12 load. A D3D11 game logs `present hook installed` and keeps working.
+DD2 loads `D3D12\D3D12Core.dll` and `amd_fidelityfx_*_dx12.dll` and renders through DX12, while its exe still imports `d3d11.dll`, so the renderer cannot be detected from imports. Two things made an earlier attempt crash DD2: rewriting the swap chain vtable (REFramework's `dinput8.dll` hooks the same vtable and the game treats a rewritten one as tampering) and creating a second `ID3D12Device`/queue pair. The current path keeps both out of the game's way:
+
+- `Present` and `Present1` are function detours installed from throwaway swap chains, one per swap chain class, before the game creates its own.
+- `ID3D12CommandQueue::ExecuteCommandLists` is detoured on a throwaway queue (the vtable is shared); the first direct queue whose device owns the back buffer is remembered.
+- `dx12.rs` paints the toast bitmap with Direct2D into a WIC bitmap, uploads it into a texture and submits **one** command list to that queue per frame — upload, barrier the back buffer to `RENDER_TARGET`, draw, barrier back to `PRESENT`. The frame is skipped while the previous one is still executing, so the present thread never blocks.
+- `IASetPrimitiveTopology` has to be called on the command list: the pipeline state only names the topology *type*, and without it the draw silently rasterises nothing while clears still work.
+- A proxy swap chain that answers only the base interface (DD2) is driven through raw vtable calls; the current back buffer comes from `IDXGISwapChain3::GetCurrentBackBufferIndex` when available and from `last present count % buffer count` otherwise.
+- Applying graphics settings may replace the device while the swap chain wrapper survives, so every frame checks that the back buffer still belongs to the backend's device; a failed rebuild is retried after 10 s instead of disabling the renderer.
+
+Logs to expect from a DX12 title: `flip swapchain ready, Present and queue detoured`, `present hooks installed`, `dx12: backend ready`, and `overlay-state.json` with `{"renderer":"dx12"}`. A Vulkan title logs `present: unknown swapchain device, overlay disabled` once.
 
 ### Switching emulators: saves and achievements
 
@@ -187,7 +196,7 @@ The panel's `overlay_status` returns both `saves` and `achievements` summaries. 
 
 `gbe_fork` (Detanup01) is a maintained fork whose experimental build does implement `load_dlls`, but it keeps saves in `%APPDATA%\GSE Saves`. The overlay works with it; only the save store differs, and the panel reads both stores.
 
-For DD2 specifically, copying the RUNE `remote` files into the Goldberg store did not make the game accept them: it showed the first-launch language setup and regenerated `data00-1.bin`, because the profile is tied to the emulator (and account) that wrote it. RUNE runs with `#AccountId=0` in `Steam\steam_emu.ini`, i.e. the anonymous SteamID64 `76561197960287930`; a GSE setup only sees those saves when its `account_steamid` matches. Restoring the original `steam_api64.dll` from `steam_api64.dll.o` (the RUNE crack's backup of the working API) brought the saves and the "Load last save" menu back. Since DD2 is DX12 and the overlay is D3D11-only, the original API is the correct setup for it; the migration buttons are only offered when Goldberg is the emulator that runs the game.
+For DD2 specifically, copying the RUNE `remote` files into the Goldberg store did not make the game accept them: it showed the first-launch language setup and regenerated `data00-1.bin`, because the profile is tied to the emulator (and account) that wrote it. RUNE runs with `#AccountId=0` in `Steam\steam_emu.ini`, i.e. the anonymous SteamID64 `76561197960287930`; a GSE setup only sees those saves when its `account_steamid` matches. Restoring the original `steam_api64.dll` from `steam_api64.dll.o` (the RUNE crack's backup of the working API) brought the saves and the "Load last save" menu back; the migration buttons are only offered when Goldberg is the emulator that runs the game.
 
 ### Launching the game for an overlay test
 
