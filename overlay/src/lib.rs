@@ -6,6 +6,7 @@ mod icons;
 mod log;
 mod render;
 mod state;
+mod toast_image;
 mod watch;
 
 use std::ffi::c_void;

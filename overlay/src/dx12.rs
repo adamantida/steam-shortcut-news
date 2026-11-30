@@ -1,70 +1,73 @@
 //! D3D12 present path.
 //!
-//! A D3D12 swap chain answers `GetDevice(IDXGIDevice)` with `E_NOINTERFACE`, so
-//! the D3D11 renderer in `render.rs` cannot touch it. Instead of writing a
-//! second toast renderer this module builds a D3D11On12 device on top of the
-//! game's own D3D12 device and command queue, wraps the current back buffer and
-//! lets the existing D2D renderer composite into it. The wrapper submits its
-//! work to the game's queue, so the overlay lands in the same frame the game is
-//! about to present.
+//! The toast picture is drawn by Direct2D into a bitmap (see `toast_image`) and
+//! uploaded as a texture; a small pipeline of our own samples it into the back
+//! buffer. Everything is recorded into our command list and submitted to the
+//! game's own queue right before it presents, so the back buffer state is only
+//! ever touched through normal barriers and no second device exists.
 //!
-//! Everything here is lazy: the device is only created when a toast is actually
-//! on screen, and any failure drops the backend and leaves the game untouched.
+//! D3D11On12 was tried first and removed the device in DD2 after a few frames,
+//! which is why this path draws with plain D3D12.
 
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use windows::core::{Interface, IUnknown};
+use windows::core::{Interface, GUID};
 use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Resource, ID3D11Texture2D,
-    D3D11_BIND_RENDER_TARGET, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-};
-use windows::Win32::Graphics::Direct3D11on12::{
-    D3D11On12CreateDevice, ID3D11On12Device, D3D11_RESOURCE_FLAGS,
-};
-use windows::Win32::Graphics::Direct3D12::{
-    ID3D12CommandQueue, ID3D12Device, ID3D12Resource, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_COMMAND_QUEUE_DESC, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
-};
-use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISwapChain};
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain1};
 
-use crate::render::Renderer;
 
-type GetDescFn = unsafe extern "system" fn(*mut c_void, *mut windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC) -> windows::core::HRESULT;
+use crate::toast_image;
+
+type GetDescFn = unsafe extern "system" fn(
+    *mut c_void,
+    *mut windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC,
+) -> windows::core::HRESULT;
 type GetLastPresentCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> windows::core::HRESULT;
 type GetBufferFn =
-    unsafe extern "system" fn(*mut c_void, u32, *const windows::core::GUID, *mut *mut c_void) -> windows::core::HRESULT;
+    unsafe extern "system" fn(*mut c_void, u32, *const GUID, *mut *mut c_void) -> windows::core::HRESULT;
 
-/// One wrapped back buffer. A flip-model swap chain rotates through several of
-/// them, and each one needs its own D3D11 view and D2D target.
-struct Wrapped {
-    texture: ID3D11Texture2D,
-    rtv: ID3D11RenderTargetView,
-}
+const TOAST_FORMAT: DXGI_FORMAT = DXGI_FORMAT(87); // B8G8R8A8_UNORM
+const FRAMES_IN_FLIGHT: u64 = 1;
 
-/// The D3D11On12 device and everything bound to the current swap chain size.
 struct Backend {
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
-    on12: ID3D11On12Device,
-    renderer: Renderer,
-    buffers: HashMap<u32, Wrapped>,
-    size: (u32, u32),
-    /// The swap chain the cached buffers belong to: a same-size recreation
-    /// still invalidates them, and using a dead buffer removes the device.
+    device: ID3D12Device,
+    queue: ID3D12CommandQueue,
+    allocator: ID3D12CommandAllocator,
+    list: ID3D12GraphicsCommandList,
+    fence: ID3D12Fence,
+    fence_value: u64,
+
+    root_signature: ID3D12RootSignature,
+    pipeline: ID3D12PipelineState,
+    srv_heap: ID3D12DescriptorHeap,
+    rtv_heap: ID3D12DescriptorHeap,
+    texture: Option<(ID3D12Resource, u32, u32)>,
+    /// True once the toast texture has been filled and is readable by the
+    /// shader. Every later upload has to move it back to COPY_DEST first.
+    texture_ready: bool,
+    upload: Option<ID3D12Resource>,
     swapchain: usize,
+    format: DXGI_FORMAT,
 }
 
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
+static DISABLED: AtomicBool = AtomicBool::new(false);
+static TRACED: AtomicUsize = AtomicUsize::new(0);
+
+fn trace(step: &str) {
+    if TRACED.load(Ordering::SeqCst) < 40 {
+        crate::log::write(&format!("dx12: {step}"));
+        TRACED.fetch_add(1, Ordering::SeqCst);
+    }
+}
 
 /// Draw one toast frame into a D3D12 swap chain. The return value answers "was
-/// this a D3D12 swap chain", not "did we draw": a failed backend stays quiet but
-/// must never make the caller deactivate the hook.
+/// this a D3D12 swap chain", not "did we draw".
 pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
-    trace("enter");
     if swapchain.is_null() {
         return false;
     }
@@ -72,10 +75,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         return true;
     }
 
-    trace("swapchain3");
-    // DD2 hands us a proxy that answers neither IDXGISwapChain3 nor
-    // IDXGISwapChain1, so the swap chain is driven through its raw vtable and
-    // only the resource is a normal COM object.
     let vtable = *(swapchain as *const *const usize);
     let get_desc: GetDescFn = std::mem::transmute(*vtable.add(12));
     let mut desc: windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC = std::mem::zeroed();
@@ -87,10 +86,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     let mut last = 0u32;
     let _ = get_last(swapchain, &mut last);
     let index = last % count;
-    trace(&format!(
-        "desc count={} last={} index={} format={}",
-        count, last, index, desc.BufferDesc.Format.0
-    ));
 
     let get_buffer: GetBufferFn = std::mem::transmute(*vtable.add(9));
     let mut resource_ptr: *mut c_void = std::ptr::null_mut();
@@ -100,38 +95,30 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         trace("getbuffer failed");
         return true;
     }
-    let resource = ID3D12Resource::from_raw(resource_ptr);
-
+    let backbuffer = ID3D12Resource::from_raw(resource_ptr);
     let size = (desc.BufferDesc.Width, desc.BufferDesc.Height);
+
+    let Some(image) = toast_image::render(size.0, size.1) else {
+        return true;
+    };
 
     let mut guard = match BACKEND.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-
-    // A resize, a device change or a lost device invalidates every wrapped
-    // buffer; rebuild instead of drawing into stale memory.
     let stale = match guard.as_ref() {
-        Some(backend) => {
-            backend.size != size
-                || backend.swapchain != swapchain as usize
-                || backend.device.GetDeviceRemovedReason().is_err()
-        }
+        Some(backend) => backend.swapchain != swapchain as usize || backend.format != desc.BufferDesc.Format,
         None => true,
     };
     if stale {
         *guard = None;
-        trace("creating backend");
-        match Backend::new(&resource, size, swapchain) {
+        match Backend::new(swapchain, desc.BufferDesc.Format) {
             Ok(backend) => {
-                note(&format!(
-                    "dx12: device ready size={}x{} format={}",
-                    size.0, size.1, desc.BufferDesc.Format.0
-                ));
+                trace("device ready");
                 *guard = Some(backend);
             }
             Err((step, error)) => {
-                warn_once(&INIT_WARNED, &format!("dx12 {step} failed: {error}"));
+                crate::log::write(&format!("dx12 {step} failed: {error}"));
                 DISABLED.store(true, Ordering::SeqCst);
                 return true;
             }
@@ -141,103 +128,290 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         return true;
     };
 
-    if !backend.buffers.contains_key(&index) {
-        trace("wrap");
-        match wrap(&backend.on12, &backend.device, &resource) {
-            Ok(wrapped) => {
-                backend.buffers.insert(index, wrapped);
-            }
-            Err(error) => {
-                warn_once(&INIT_WARNED, &format!("dx12 wrap failed: {error}"));
-                DISABLED.store(true, Ordering::SeqCst);
-                *guard = None;
-                return true;
-            }
-        }
-    }
-    let Some(wrapped) = backend.buffers.get(&index) else {
-        return true;
-    };
-    let Ok(resource11) = wrapped.texture.cast::<ID3D11Resource>() else {
-        return true;
-    };
-
-    trace("acquire");
-    backend.on12.AcquireWrappedResources(&[Some(resource11.clone())]);
-    trace("draw");
-    let drawn = backend.renderer.draw(&wrapped.rtv, size.0, size.1);
-    trace("release");
-    backend.on12.ReleaseWrappedResources(&[Some(resource11)]);
-    // D3D11On12 records its work into the game's queue; the flush hands the
-    // commands over so the present that follows sees them.
-    trace("flush");
-    backend.context.Flush();
-
-    match drawn {
-        Ok(true) => {
-            ATTEMPT.store(1, Ordering::SeqCst);
+    match backend.draw(&backbuffer, &image, size) {
+        Ok(()) => {
             crate::state::note_renderer("dx12");
         }
-        Ok(false) => {}
-        Err(error) => warn_once(&DRAW_WARNED, &format!("dx12 draw failed: {error}")),
+        Err(error) => {
+            crate::log::write(&format!("dx12 draw failed: {error}"));
+            *guard = None;
+        }
     }
     true
 }
 
 impl Backend {
-    /// Every failure carries the step that produced it so the log names the
-    /// culprit instead of a bare HRESULT.
     unsafe fn new(
-        resource: &ID3D12Resource,
-        size: (u32, u32),
         swapchain: *mut c_void,
+        format: DXGI_FORMAT,
     ) -> Result<Self, (&'static str, windows::core::Error)> {
-        trace("d3d12 device");
-        let mut d3d12: Option<ID3D12Device> = None;
-        resource.GetDevice(&mut d3d12).map_err(|error| at("device", error))?;
-        let d3d12 = d3d12.ok_or_else(|| at("device", windows::core::Error::from(E_FAIL)))?;
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0, &mut device)
+            .map_err(|error| at("device", error))?;
+        let device = device.ok_or_else(|| at("device", windows::core::Error::from(E_FAIL)))?;
 
-        // D3D11On12 requires the queue and the back buffer to live on the same
-        // device, and the queue has to be a direct one. Creating our own queue
-        // is not an option: writing the back buffer from a second queue races
-        // the game's frame and removes the device (DD2 died with 0x887A0005),
-        // so an unusable queue means staying inert instead.
         let queue = crate::hook::dx12_queues()
             .into_iter()
-            .find_map(|candidate| usable_queue(&candidate, &d3d12))
+            .find(|candidate| direct_queue_on(candidate, &device))
             .ok_or_else(|| at("queue", windows::core::Error::from(E_FAIL)))?;
 
-        trace("11on12 device");
-        let mut device: Option<ID3D11Device> = None;
-        let mut context: Option<ID3D11DeviceContext> = None;
-        D3D11On12CreateDevice(
-            &d3d12,
-            D3D11_CREATE_DEVICE_BGRA_SUPPORT.0,
-            None,
-            Some(&[Some(queue.cast::<IUnknown>().map_err(|error| at("queue", error))?)]),
-            0,
-            Some(&mut device),
-            Some(&mut context),
-            None,
+        let mut allocator: Option<ID3D12CommandAllocator> = None;
+        let _ = &mut allocator;
+        let allocator: ID3D12CommandAllocator = device
+            .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+            .map_err(|error| at("allocator", error))?;
+
+        let mut root_desc = D3D12_ROOT_SIGNATURE_DESC::default();
+        let mut table = D3D12_ROOT_PARAMETER::default();
+        let mut range = D3D12_DESCRIPTOR_RANGE::default();
+        let mut sampler = D3D12_STATIC_SAMPLER_DESC::default();
+        configure_root(&mut root_desc, &mut table, &mut range, &mut sampler);
+        let mut blob: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+        let mut errors: Option<windows::Win32::Graphics::Direct3D::ID3DBlob> = None;
+        D3D12SerializeRootSignature(
+            &root_desc,
+            D3D_ROOT_SIGNATURE_VERSION_1,
+            &mut blob,
+            Some(&mut errors),
         )
-        .map_err(|error| at("11on12", error))?;
-        let device = device.ok_or_else(|| at("11on12", windows::core::Error::from(E_FAIL)))?;
-        let context = context.ok_or_else(|| at("11on12", windows::core::Error::from(E_FAIL)))?;
-        trace("11on12 casts");
-        let on12: ID3D11On12Device = device.cast().map_err(|error| at("on12", error))?;
-        let dxgi: IDXGIDevice = device.cast().map_err(|error| at("dxgi", error))?;
-        trace("d2d renderer");
-        let renderer = Renderer::new(&dxgi, &device, &context).map_err(|error| at("d2d", error))?;
+        .map_err(|error| at("root signature", error))?;
+        let blob = blob.ok_or_else(|| at("root signature", windows::core::Error::from(E_FAIL)))?;
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize());
+        let root_signature: ID3D12RootSignature = device
+            .CreateRootSignature(0, bytes)
+            .map_err(|error| at("root signature", error))?;
+
+        let vertex = crate::render::compile("vs_5_0", "VS").map_err(|error| at("vs", error))?;
+        let pixel = crate::render::compile("ps_5_0", "PS").map_err(|error| at("ps", error))?;
+        let pipeline = create_pipeline(&device, &root_signature, &vertex, &pixel, format)
+            .map_err(|error| at("pipeline", error))?;
+
+        let list: ID3D12GraphicsCommandList = device
+            .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+            .map_err(|error| at("command list", error))?;
+        let _ = list.Close();
+
+        let fence: ID3D12Fence = device
+            .CreateFence(0, D3D12_FENCE_FLAG_NONE)
+            .map_err(|error| at("fence", error))?;
+
+        let srv_heap = create_heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true)
+            .map_err(|error| at("srv heap", error))?;
+        let rtv_heap = create_heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false)
+            .map_err(|error| at("rtv heap", error))?;
 
         Ok(Self {
             device,
-            context,
-            on12,
-            renderer,
-            buffers: HashMap::new(),
-            size,
+            queue,
+            allocator,
+            list,
+            fence,
+            fence_value: 0,
+
+            root_signature,
+            pipeline,
+            srv_heap,
+            rtv_heap,
+            texture: None,
+            texture_ready: false,
+            upload: None,
             swapchain: swapchain as usize,
+            format,
         })
+    }
+
+    unsafe fn draw(
+        &mut self,
+        backbuffer: &ID3D12Resource,
+        image: &toast_image::ToastImage,
+        size: (u32, u32),
+    ) -> windows::core::Result<()> {
+        self.upload_toast(image)?;
+
+        self.allocator.Reset()?;
+        self.list.Reset(&self.allocator, None)?;
+
+        let before = transition(backbuffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        self.list.ResourceBarrier(&[before]);
+
+        let rtv = self.rtv_heap.GetCPUDescriptorHandleForHeapStart();
+        self.device.CreateRenderTargetView(backbuffer, None, rtv);
+        self.list.OMSetRenderTargets(1, Some(&rtv), false, None);
+        self.list.RSSetViewports(&[D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: size.0 as f32,
+            Height: size.1 as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        }]);
+        self.list.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: size.0 as i32,
+            bottom: size.1 as i32,
+        }]);
+        self.list.SetGraphicsRootSignature(&self.root_signature);
+        self.list.SetDescriptorHeaps(&[Some(self.srv_heap.clone())]);
+        self.list.SetGraphicsRootDescriptorTable(0, self.srv_heap.GetGPUDescriptorHandleForHeapStart());
+        self.list.SetPipelineState(&self.pipeline);
+        self.list.DrawInstanced(3, 1, 0, 0);
+
+        let after = transition(backbuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        self.list.ResourceBarrier(&[after]);
+        self.list.Close()?;
+
+        self.queue.ExecuteCommandLists(&[Some(self.list.cast::<ID3D12CommandList>()?)]);
+
+        self.fence_value += FRAMES_IN_FLIGHT;
+        self.queue.Signal(&self.fence, self.fence_value)?;
+        wait_for_fence(&self.fence, self.fence_value);
+        Ok(())
+    }
+
+    unsafe fn upload_toast(&mut self, image: &toast_image::ToastImage) -> windows::core::Result<()> {
+        let recreate = match &self.texture {
+            Some((_, width, height)) => (*width, *height) != (image.width, image.height),
+            None => true,
+        };
+        if recreate {
+            self.texture = None;
+            self.texture_ready = false;
+            self.upload = None;
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: image.width as u64,
+                Height: image.height,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: TOAST_FORMAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                Flags: D3D12_RESOURCE_FLAG_NONE,
+                Alignment: 0,
+            };
+            let mut texture: Option<ID3D12Resource> = None;
+            self.device.CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    ..Default::default()
+                },
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut texture,
+            )?;
+            let texture = texture.ok_or_else(windows::core::Error::from_win32)?;
+            self.texture = Some((texture.clone(), image.width, image.height));
+
+            let row_pitch = (image.width * 4 + 255) & !255;
+            let upload_size = (row_pitch as u64) * image.height as u64;
+            let buffer = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: upload_size,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: DXGI_FORMAT_UNKNOWN,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_NONE,
+                Alignment: 0,
+            };
+            let mut upload: Option<ID3D12Resource> = None;
+            self.device.CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_UPLOAD,
+                    ..Default::default()
+                },
+                D3D12_HEAP_FLAG_NONE,
+                &buffer,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                None,
+                &mut upload,
+            )?;
+            self.upload = Some(upload.ok_or_else(windows::core::Error::from_win32)?);
+
+            // The shader resource view follows the texture.
+            let handle = self.srv_heap.GetCPUDescriptorHandleForHeapStart();
+            self.device.CreateShaderResourceView(&texture, None, handle);
+        }
+
+        let (texture, _, _) = self.texture.as_ref().ok_or_else(windows::core::Error::from_win32)?;
+        let upload = self.upload.as_ref().ok_or_else(windows::core::Error::from_win32)?;
+        let row_pitch = (image.width * 4 + 255) & !255;
+
+        let mut pointer: *mut c_void = std::ptr::null_mut();
+        upload.Map(0, None, Some(&mut pointer))?;
+        let pointer = pointer as *mut u8;
+        for row in 0..image.height as usize {
+            let source = &image.pixels[row * image.width as usize * 4..(row + 1) * image.width as usize * 4];
+            std::ptr::copy_nonoverlapping(
+                source.as_ptr(),
+                pointer.add(row * row_pitch as usize),
+                source.len(),
+            );
+        }
+        upload.Unmap(0, None);
+
+        self.allocator.Reset()?;
+        self.list.Reset(&self.allocator, None)?;
+        if self.texture_ready {
+            let to_copy = transition(
+                texture,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            );
+            self.list.ResourceBarrier(&[to_copy]);
+        }
+        let destination = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(texture.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        };
+        let source = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::ManuallyDrop::new(Some(upload.clone())),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                        Format: TOAST_FORMAT,
+                        Width: image.width,
+                        Height: image.height,
+                        Depth: 1,
+                        RowPitch: row_pitch,
+                    },
+                },
+            },
+        };
+        self.list
+            .CopyTextureRegion(&destination, 0, 0, 0, &source, None);
+        let barrier = transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        self.list.ResourceBarrier(&[barrier]);
+        self.list.Close()?;
+        self.texture_ready = true;
+        self.queue.ExecuteCommandLists(&[Some(self.list.cast::<ID3D12CommandList>()?)]);
+
+        self.fence_value += FRAMES_IN_FLIGHT;
+        self.queue.Signal(&self.fence, self.fence_value)?;
+        wait_for_fence(&self.fence, self.fence_value);
+        Ok(())
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // Nothing to release by hand: every COM object drops with the struct.
+    }
+}
+
+/// Spin until the queue finished the submission. The wait only happens while a
+/// toast is on screen, and it keeps the allocator safe to reset next frame.
+unsafe fn wait_for_fence(fence: &ID3D12Fence, value: u64) {
+    while fence.GetCompletedValue() < value {
+        std::thread::yield_now();
     }
 }
 
@@ -245,100 +419,156 @@ fn at(step: &'static str, error: windows::core::Error) -> (&'static str, windows
     (step, error)
 }
 
-/// The captured queue when it is a direct queue on `device`, otherwise None.
-fn usable_queue(queue: &ID3D12CommandQueue, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
+fn direct_queue_on(queue: &ID3D12CommandQueue, device: &ID3D12Device) -> bool {
     unsafe {
         if queue.GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT {
-            return None;
+            return false;
         }
         let mut owner: Option<ID3D12Device> = None;
         if queue.GetDevice(&mut owner).is_err() {
-            return None;
+            return false;
         }
-        let owner = owner?;
-        if owner.as_raw() != device.as_raw() {
-            return None;
-        }
-        Some(queue.clone())
+        owner.map(|owner| owner.as_raw() == device.as_raw()).unwrap_or(false)
     }
 }
 
-/// Wrap one D3D12 back buffer as a D3D11 texture. The states are the ones the
-/// back buffer has when the app calls Present: render target in, present out.
-unsafe fn wrap(
-    on12: &ID3D11On12Device,
-    device: &ID3D11Device,
+unsafe fn create_heap(
+    device: &ID3D12Device,
+    kind: D3D12_DESCRIPTOR_HEAP_TYPE,
+    count: u32,
+    shader_visible: bool,
+) -> windows::core::Result<ID3D12DescriptorHeap> {
+        let mut heap: Option<ID3D12DescriptorHeap> = None;
+        let _ = &mut heap;
+        let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+            Type: kind,
+            NumDescriptors: count,
+            Flags: if shader_visible {
+                D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE
+            } else {
+                D3D12_DESCRIPTOR_HEAP_FLAG_NONE
+            },
+            NodeMask: 0,
+        })?;
+        Ok(heap)
+}
+
+fn transition(
     resource: &ID3D12Resource,
-) -> windows::core::Result<Wrapped> {
-    // The flags are not optional in practice: a null pointer makes
-    // CreateWrappedResource reject the back buffer with E_INVALIDARG.
-    let flags = D3D11_RESOURCE_FLAGS {
-        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-        ..Default::default()
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> D3D12_RESOURCE_BARRIER {
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
+                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                StateBefore: before,
+                StateAfter: after,
+            }),
+        },
+    }
+}
+
+unsafe fn create_pipeline(
+    device: &ID3D12Device,
+    root: &ID3D12RootSignature,
+    vertex: &[u8],
+    pixel: &[u8],
+    format: DXGI_FORMAT,
+) -> windows::core::Result<ID3D12PipelineState> {
+    let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC::default();
+    desc.pRootSignature = std::mem::ManuallyDrop::new(Some(root.clone()));
+    desc.VS = D3D12_SHADER_BYTECODE {
+        pShaderBytecode: vertex.as_ptr() as *const c_void,
+        BytecodeLength: vertex.len(),
     };
-    let mut texture: Option<ID3D11Texture2D> = None;
-    on12.CreateWrappedResource(
-        resource,
-        &flags,
-        D3D12_RESOURCE_STATE_RENDER_TARGET,
-        D3D12_RESOURCE_STATE_PRESENT,
-        &mut texture,
-    )?;
-    let texture = texture.ok_or_else(windows::core::Error::from_win32)?;
+    desc.PS = D3D12_SHADER_BYTECODE {
+        pShaderBytecode: pixel.as_ptr() as *const c_void,
+        BytecodeLength: pixel.len(),
+    };
+    desc.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: true.into(),
+        LogicOpEnable: false.into(),
+        SrcBlend: D3D12_BLEND_ONE,
+        DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
+        BlendOp: D3D12_BLEND_OP_ADD,
+        SrcBlendAlpha: D3D12_BLEND_ONE,
+        DestBlendAlpha: D3D12_BLEND_INV_SRC_ALPHA,
+        BlendOpAlpha: D3D12_BLEND_OP_ADD,
+        LogicOp: D3D12_LOGIC_OP_NOOP,
+        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+    };
+    desc.SampleMask = u32::MAX;
+    desc.RasterizerState = D3D12_RASTERIZER_DESC {
+        FillMode: D3D12_FILL_MODE_SOLID,
+        CullMode: D3D12_CULL_MODE_NONE,
+        FrontCounterClockwise: false.into(),
+        DepthBias: 0,
+        DepthBiasClamp: 0.0,
+        SlopeScaledDepthBias: 0.0,
+        DepthClipEnable: true.into(),
+        MultisampleEnable: false.into(),
+        AntialiasedLineEnable: false.into(),
+        ForcedSampleCount: 0,
+        ConservativeRaster: D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF,
+    };
+    desc.DepthStencilState.DepthEnable = false.into();
+    desc.DepthStencilState.StencilEnable = false.into();
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = format;
+    desc.SampleDesc = DXGI_SAMPLE_DESC {
+        Count: 1,
+        Quality: 0,
+    };
 
-    let mut rtv: Option<ID3D11RenderTargetView> = None;
-    device.CreateRenderTargetView(&texture, None, Some(&mut rtv))?;
-    let rtv = rtv.ok_or_else(windows::core::Error::from_win32)?;
-    Ok(Wrapped { texture, rtv })
+    let mut pipeline: Option<ID3D12PipelineState> = None;
+    let _ = &mut pipeline;
+    let pipeline: ID3D12PipelineState = device.CreateGraphicsPipelineState(&desc)?;
+    Ok(pipeline)
 }
 
-/// Borrow the game's swap chain without taking a reference we would release.
-/// The hook only lends us the pointer, so the wrapper is forgotten after the
-/// `cast` has added the reference we keep. `IDXGISwapChain3` is not always
-/// available (DD2 answers the query with E_NOINTERFACE), so the base interface
-/// is what we keep and the back buffer index is derived from the present count.
-unsafe fn borrowed_swapchain(swapchain: *mut c_void) -> Option<IDXGISwapChain> {
-    if swapchain.is_null() {
-        return None;
-    }
-    let borrowed = IDXGISwapChain::from_raw(swapchain);
-    let result = borrowed.cast::<IDXGISwapChain>().ok();
-    std::mem::forget(borrowed);
-    result
-}
+fn configure_root(
+    desc: &mut D3D12_ROOT_SIGNATURE_DESC,
+    table: &mut D3D12_ROOT_PARAMETER,
+    range: &mut D3D12_DESCRIPTOR_RANGE,
+    sampler: &mut D3D12_STATIC_SAMPLER_DESC,
+) {
+    range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    range.NumDescriptors = 1;
+    range.BaseShaderRegister = 0;
+    range.RegisterSpace = 0;
+    range.OffsetInDescriptorsFromTableStart = 0;
 
-/// Index of the back buffer the game is about to present. DD2 hands us a proxy
-/// that only implements the base `IDXGISwapChain`, so the description and the
-/// present counter are the only things available.
-fn current_index(swap: &IDXGISwapChain) -> u32 {
-    unsafe {
-        let count = swap.GetDesc().map(|desc| desc.BufferCount).unwrap_or(2).max(1);
-        let last = swap.GetLastPresentCount().unwrap_or(0);
-        last % count
-    }
-}
+    table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    table.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    table.Anonymous = D3D12_ROOT_PARAMETER_0 {
+        DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+            NumDescriptorRanges: 1,
+            pDescriptorRanges: range,
+        },
+    };
 
-static INIT_WARNED: AtomicBool = AtomicBool::new(false);
-static DRAW_WARNED: AtomicBool = AtomicBool::new(false);
-/// One-shot step log: the first DX12 present writes every step it reaches, so a
-/// crash leaves a readable breadcrumb in overlay.log.
-static ATTEMPT: AtomicUsize = AtomicUsize::new(0);
+    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.MipLODBias = 0.0;
+    sampler.MaxAnisotropy = 1;
+    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    sampler.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
+    sampler.MinLOD = 0.0;
+    sampler.MaxLOD = f32::MAX;
+    sampler.ShaderRegister = 0;
+    sampler.RegisterSpace = 0;
+    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
-fn trace(step: &str) {
-    if ATTEMPT.load(Ordering::SeqCst) == 0 {
-        crate::log::write(&format!("dx12 trace: {step}"));
-    }
-}
-/// A backend that failed once is not retried every frame: the game keeps its
-/// frame rate and the overlay stays quietly inert for the session.
-static DISABLED: AtomicBool = AtomicBool::new(false);
-
-fn warn_once(flag: &AtomicBool, message: &str) {
-    if !flag.swap(true, Ordering::SeqCst) {
-        crate::log::write(message);
-    }
-}
-
-fn note(message: &str) {
-    crate::log::write(message);
+    desc.NumParameters = 1;
+    desc.pParameters = table;
+    desc.NumStaticSamplers = 1;
+    desc.pStaticSamplers = sampler;
+    desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 }

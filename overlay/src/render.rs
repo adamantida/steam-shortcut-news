@@ -402,6 +402,12 @@ impl Renderer {
     }
 }
 
+/// Compile one shader entry point for the D3D12 backend, which shares the same
+/// HLSL as the D3D11 one.
+pub(crate) unsafe fn compile(profile: &str, entry: &str) -> windows::core::Result<Vec<u8>> {
+    compile_blob(profile, entry)
+}
+
 unsafe fn compile_blob(profile: &str, entry: &str) -> windows::core::Result<Vec<u8>> {
     let mut blob: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
@@ -492,7 +498,7 @@ unsafe fn create_raster(device: &ID3D11Device) -> windows::core::Result<ID3D11Ra
     raster.ok_or_else(windows::core::Error::from_win32)
 }
 
-unsafe fn make_format(
+pub(crate) unsafe fn make_format(
     dwrite: &IDWriteFactory,
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
@@ -512,7 +518,7 @@ unsafe fn make_format(
 }
 
 #[allow(clippy::too_many_arguments)]
-unsafe fn draw_toasts(
+pub(crate) unsafe fn draw_toasts(
     dwrite: &IDWriteFactory,
     context: &ID2D1RenderTarget,
     caption_format: &IDWriteTextFormat,
