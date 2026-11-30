@@ -8,7 +8,7 @@ import { getAppName, isShortcut } from "../core/library";
 import { openNewsPage } from "../core/navigation";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
-import type { Mapping, NewsItem } from "../core/steam";
+import { steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
 import {
     ACCENT,
     DANGER,
@@ -253,6 +253,8 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     const currentView = fresh ? view : null;
     const achievementsBusy = !fresh || achievementsLoading;
     const displayName = (currentMapping ?? storedMapping)?.name ?? getAppName(appid);
+    // Text-only news posts still get a thumbnail: the game's own header art.
+    const newsFallbackImage = steamHeaderImage((currentMapping ?? storedMapping)?.steamAppId ?? null);
 
     const refresh = async (): Promise<void> => {
         // #11: an explicit retry must bypass the positive and negative caches.
@@ -330,7 +332,12 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
             <div>
                 <div>
                     {shown.map((item) => (
-                        <NewsRow key={item.gid || item.url} item={item} big={inline} />
+                        <NewsRow
+                            key={item.gid || item.url}
+                            item={item}
+                            big={inline}
+                            fallbackImage={newsFallbackImage}
+                        />
                     ))}
                 </div>
                 <div style={{ display: "flex", gap: SPACE.sm, justifyContent: "flex-end", marginTop: SPACE.sm, flexWrap: "wrap" }}>

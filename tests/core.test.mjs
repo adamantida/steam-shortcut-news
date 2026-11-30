@@ -2090,3 +2090,15 @@ test("the shared stylesheet no longer carries the Steam blue", () => {
     assert.doesNotMatch(uiCss.UI_CSS, /66c0f4|102,\s*192,\s*244|9a7bd6/i);
     assert.ok(uiCss.UI_CSS.includes(theme.ACCENT), "UI_CSS must interpolate the theme accent");
 });
+
+test("steamHeaderImage builds a CDN url only for real AppIDs", () => {
+    assert.equal(
+        steam.steamHeaderImage(1771300),
+        "https://cdn.akamai.steamstatic.com/steam/apps/1771300/header.jpg",
+    );
+    assert.equal(steam.steamHeaderImage(0), "");
+    assert.equal(steam.steamHeaderImage(-5), "");
+    assert.equal(steam.steamHeaderImage(1.5), "");
+    assert.equal(steam.steamHeaderImage(null), "");
+    assert.equal(steam.steamHeaderImage(undefined), "");
+});

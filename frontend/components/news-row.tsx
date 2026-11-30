@@ -18,8 +18,8 @@ const bodyStyle: CSSProperties = {
 };
 
 /** One news entry. Focusable so a controller can open it, guarded against double activation. */
-export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
-    const { item, big = false } = props;
+export function NewsRow(props: { item: NewsItem; big?: boolean; fallbackImage?: string }): JSX.Element {
+    const { item, big = false, fallbackImage = "" } = props;
     const ui = useUiStrings();
     const lastOpen = useRef(0);
 
@@ -32,8 +32,11 @@ export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
         openExternal(item.url);
     };
 
-    // The thumbnail is only fetched for the large variant (the full page and the inline card).
-    const image = big ? firstImage(item.contents) : null;
+    // Most feeds only carry an image for some posts; the game's own header art
+    // keeps the list from turning into a wall of text.
+    const image = firstImage(item.contents) || fallbackImage;
+    const thumbWidth = big ? 168 : 96;
+    const thumbHeight = big ? 94 : 54;
     const body = stripHtml(item.contents).slice(0, big ? 220 : 160);
 
     return (
@@ -54,9 +57,13 @@ export function NewsRow(props: { item: NewsItem; big?: boolean }): JSX.Element {
                     src={image}
                     alt=""
                     className="scn-thumb"
+                    onError={(event) => {
+                        // A wrong or missing AppID must not leave a broken-image glyph.
+                        event.currentTarget.style.display = "none";
+                    }}
                     style={{
-                        width: 168,
-                        height: 94,
+                        width: thumbWidth,
+                        height: thumbHeight,
                         objectFit: "cover",
                         borderRadius: RADIUS_ICON,
                         border: BORDER_SOFT,

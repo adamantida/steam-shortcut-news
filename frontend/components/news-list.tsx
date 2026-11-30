@@ -2,7 +2,12 @@ import { isUpdatePost, type NewsItem } from "../core/steam";
 import { MUTED, SPACE, TYPE } from "../core/theme";
 import { NewsRow } from "./news-row";
 
-export function NewsList(props: { items: NewsItem[]; emptyText: string; big?: boolean }): JSX.Element {
+export function NewsList(props: {
+    items: NewsItem[];
+    emptyText: string;
+    big?: boolean;
+    fallbackImage?: string;
+}): JSX.Element {
     if (props.items.length === 0) {
         return (
             <div
@@ -22,7 +27,7 @@ export function NewsList(props: { items: NewsItem[]; emptyText: string; big?: bo
     return (
         <div style={{ display: "flex", flexDirection: "column", paddingBottom: SPACE.sm }}>
             {props.items.map((item) => (
-                <NewsRow key={item.gid || item.url} item={item} big={props.big} />
+                <NewsRow key={item.gid || item.url} item={item} big={props.big} fallbackImage={props.fallbackImage} />
             ))}
         </div>
     );

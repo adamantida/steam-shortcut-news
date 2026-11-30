@@ -6,7 +6,7 @@ import type { ApiFailure } from "../core/errors";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { takeSelection, takeTab } from "../core/selection";
-import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
+import { parseAppIdInput, steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
 import { loadMapping, saveMapping } from "../core/store";
 import type { UiStrings } from "../core/strings";
 import {
@@ -757,7 +757,12 @@ export function ShortcutNewsPage(): JSX.Element {
                                 />
                             ) : null}
                             {!newsLoading && !newsError ? (
-                                <NewsList items={news} big emptyText={ui.noNews} />
+                                <NewsList
+                                    items={news}
+                                    big
+                                    emptyText={ui.noNews}
+                                    fallbackImage={steamHeaderImage(currentMapping.steamAppId)}
+                                />
                             ) : null}
                         </>
                     )

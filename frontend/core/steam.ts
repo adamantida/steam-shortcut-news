@@ -370,6 +370,18 @@ export function firstImage(contents: string): string | null {
     return null;
 }
 
+/**
+ * The game's store header art. The news feed only carries an image for some
+ * posts (SteamDB lists and external articles have none), so this is what a row
+ * falls back to. A static CDN path, no API call and no extra request.
+ */
+export function steamHeaderImage(appid: number | null | undefined): string {
+    if (typeof appid !== "number" || !Number.isSafeInteger(appid) || appid <= 0) {
+        return "";
+    }
+    return "https://cdn.akamai.steamstatic.com/steam/apps/" + String(appid) + "/header.jpg";
+}
+
 /** Only patch notes and changelogs belong in the Updates tab. */
 export function isUpdatePost(item: NewsItem): boolean {
     const tags = (item.tags || []).map((tag) => tag.toLowerCase());
