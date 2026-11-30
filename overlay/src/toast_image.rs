@@ -5,6 +5,8 @@
 //! bitmap on the CPU and the result is uploaded as a texture. The D2D drawing
 //! code is the one the D3D11 backend uses, so all three renderers look alike.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -12,7 +14,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, ID2D1Factory1,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, ID2D1Bitmap, ID2D1Factory1,
     ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -48,6 +50,9 @@ struct Painter {
     caption: IDWriteTextFormat,
     title: IDWriteTextFormat,
     small: IDWriteTextFormat,
+    /// Decoded achievement icons, keyed by path. It has to outlive a single
+    /// frame: a present must never redraw by re-decoding a PNG from disk.
+    icons: HashMap<PathBuf, ID2D1Bitmap>,
     surface: Option<Surface>,
 }
 
@@ -101,6 +106,7 @@ impl Painter {
             caption,
             title,
             small,
+            icons: HashMap::new(),
             surface: None,
         })
     }
@@ -121,7 +127,19 @@ impl Painter {
                 }
             }
         }
-        let surface = self.surface.as_ref()?;
+        // Refresh the surface before splitting the borrow: this way `surface`
+        // and `icons` are two independent field borrows of `self`.
+        let Painter {
+            surface,
+            icons,
+            dwrite,
+            caption,
+            title,
+            small,
+            wic,
+            ..
+        } = self;
+        let surface = surface.as_ref()?;
 
         surface.target.BeginDraw();
         surface.target.Clear(Some(&D2D1_COLOR_F {
@@ -130,15 +148,14 @@ impl Painter {
             b: 0.0,
             a: 0.0,
         }));
-        let mut icons = std::collections::HashMap::new();
         crate::render::draw_toasts(
-            &self.dwrite,
+            dwrite,
             &surface.target,
-            &self.caption,
-            &self.title,
-            &self.small,
-            &mut icons,
-            &self.wic,
+            caption,
+            title,
+            small,
+            icons,
+            wic,
             toasts,
             width as f32,
             height as f32,

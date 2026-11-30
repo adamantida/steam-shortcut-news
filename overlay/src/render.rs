@@ -55,6 +55,25 @@ const GAP: f32 = 8.0;
 const ICON: f32 = 48.0;
 const ANIMATION_SECONDS: f32 = 0.18;
 
+/// Toast palette, built in const context. The card is a true neutral black:
+/// every channel is identical, so it cannot pick up the blue cast the old fill
+/// had, and it matches the client's neutral surfaces.
+const CARD_FILL: D2D1_COLOR_F = rgba(0.063, 0.063, 0.063, 0.97);
+const CARD_BORDER: D2D1_COLOR_F = rgba(1.0, 1.0, 1.0, 0.08);
+const CAPTION: D2D1_COLOR_F = rgba(0.60, 0.60, 0.60, 1.0);
+const DESCRIPTION: D2D1_COLOR_F = rgba(0.73, 0.73, 0.73, 1.0);
+const FOOTER: D2D1_COLOR_F = rgba(0.56, 0.56, 0.56, 1.0);
+
+/// Soft drop shadow, drawn widest-last: (spread per side, downward offset,
+/// alpha). The largest spread (8.0) stays below `MARGIN` (16.0), so the screen
+/// edge never cuts the shadow off.
+const SHADOW_LAYERS: [(f32, f32, f32); 4] = [
+    (2.0, 2.0, 0.10),
+    (4.0, 3.0, 0.07),
+    (6.0, 5.0, 0.045),
+    (8.0, 7.0, 0.03),
+];
+
 pub(crate) struct Renderer {
     d2d: ID2D1DeviceContext,
     dwrite: IDWriteFactory,
@@ -535,16 +554,24 @@ pub(crate) unsafe fn draw_toasts(
             bottom: top + TOAST_H,
         };
 
-        let shadow = rounded(D2D_RECT_F {
-            top: top + 6.0,
-            bottom: rect.bottom + 6.0,
-            ..rect
-        }, 8.0);
-        fill(context, &shadow, color(0.0, 0.0, 0.0, 0.32 * alpha));
+        // A soft drop shadow instead of a hard offset plate: four stacked
+        // rounded rects, each wider, lower and fainter than the one before.
+        for (spread, dy, tone) in SHADOW_LAYERS {
+            let layer = rounded(
+                D2D_RECT_F {
+                    left: rect.left - spread,
+                    top: rect.top - spread + dy,
+                    right: rect.right + spread,
+                    bottom: rect.bottom + spread + dy,
+                },
+                6.0 + spread * 0.5,
+            );
+            fill(context, &layer, fade(rgba(0.0, 0.0, 0.0, tone), alpha));
+        }
 
         let card = rounded(rect, 6.0);
-        fill(context, &card, color(0.075, 0.086, 0.11, 0.97 * alpha));
-        stroke(context, &card, color(1.0, 1.0, 1.0, 0.07 * alpha), 1.0);
+        fill(context, &card, fade(CARD_FILL, alpha));
+        stroke(context, &card, fade(CARD_BORDER, alpha), 1.0);
 
         // Long names and descriptions must never escape the card: the text
         // layouts trim with an ellipsis and the clip is the last safety net.
@@ -570,7 +597,7 @@ pub(crate) unsafe fn draw_toasts(
             }
         }
         if !drew_icon {
-            fill(context, &rounded(icon_rect, 4.0), color(0.23, 0.25, 0.30, alpha));
+            fill(context, &rounded(icon_rect, 4.0), rgba(0.24, 0.24, 0.24, alpha));
         }
 
         let text_left = left + 12.0 + ICON + 12.0;
@@ -588,7 +615,7 @@ pub(crate) unsafe fn draw_toasts(
                     right: text_left + text_width,
                     bottom: top + 26.0,
                 },
-                color(0.56, 0.60, 0.63, alpha),
+                fade(CAPTION, alpha),
             );
         }
 
@@ -603,7 +630,7 @@ pub(crate) unsafe fn draw_toasts(
                 right: text_left + text_width,
                 bottom: top + 47.0,
             },
-            color(1.0, 1.0, 1.0, alpha),
+            rgba(1.0, 1.0, 1.0, alpha),
         );
 
         if !toast.description.is_empty() {
@@ -618,7 +645,7 @@ pub(crate) unsafe fn draw_toasts(
                     right: text_left + text_width,
                     bottom: top + 79.0,
                 },
-                color(0.72, 0.75, 0.78, alpha),
+                fade(DESCRIPTION, alpha),
             );
         }
 
@@ -634,7 +661,7 @@ pub(crate) unsafe fn draw_toasts(
                     right: text_left + text_width,
                     bottom: top + 98.0,
                 },
-                color(0.55, 0.58, 0.62, alpha),
+                fade(FOOTER, alpha),
             );
         }
 
@@ -711,8 +738,19 @@ fn rounded(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
-fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+/// Palette colours have to be usable in const context, hence `const fn`.
+const fn rgba(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
+}
+
+/// Apply the toast's own fade-in/fade-out alpha to a palette colour.
+fn fade(color: D2D1_COLOR_F, alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: color.a * alpha,
+    }
 }
 
 unsafe fn icon_bitmap(
@@ -749,4 +787,51 @@ unsafe fn icon_bitmap(
     let bitmap = context.CreateBitmapFromWicBitmap(&converter, None)?;
     cache.insert(path.to_path_buf(), bitmap.clone());
     Ok(bitmap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The palette is neutral black: every channel is identical, so the toast
+    /// cannot pick up a tint of any hue.
+    fn assert_neutral(name: &str, color: D2D1_COLOR_F) {
+        assert_eq!(color.r, color.g, "{name} must not lean red or green");
+        assert_eq!(color.g, color.b, "{name} must not carry a blue cast: {color:?}");
+    }
+
+    #[test]
+    fn palette_channels_are_neutral() {
+        assert_neutral("CARD_FILL", CARD_FILL);
+        assert_neutral("CARD_BORDER", CARD_BORDER);
+        assert_neutral("CAPTION", CAPTION);
+        assert_neutral("DESCRIPTION", DESCRIPTION);
+        assert_neutral("FOOTER", FOOTER);
+        assert!(CARD_FILL.a > 0.9, "the card must stay nearly opaque");
+    }
+
+    #[test]
+    fn shadow_ladder_is_monotonic_and_inside_the_margin() {
+        assert_eq!(SHADOW_LAYERS.len(), 4, "the ladder is four layers");
+        for pair in SHADOW_LAYERS.windows(2) {
+            let (inner, outer) = (pair[0], pair[1]);
+            assert!(
+                outer.0 > inner.0,
+                "spread must strictly grow: {} -> {}",
+                inner.0,
+                outer.0
+            );
+            assert!(
+                outer.2 < inner.2,
+                "alpha must strictly fall: {} -> {}",
+                inner.2,
+                outer.2
+            );
+        }
+        let widest = SHADOW_LAYERS[SHADOW_LAYERS.len() - 1].0;
+        assert!(
+            widest < MARGIN - 4.0,
+            "the widest shadow ({widest}) must stay inside the margin ({MARGIN})"
+        );
+    }
 }
