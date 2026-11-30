@@ -1,20 +1,28 @@
 import type { CSSProperties } from "react";
 
-/** Colours and shapes taken from the Steam desktop client, so the plugin sits in naturally. */
+/**
+ * Colours and shapes for the plugin's own UI.
+ *
+ * The visual language is neutral black: surfaces carry no blue hue, the single
+ * general accent is white, and gold is reserved for achievements. Steam's own
+ * blue is deliberately absent from every token below — see docs/ARCHITECTURE.md
+ * ("Visual layer") for the rule.
+ */
 export const TEXT = "#b8b6b4";
 export const HEADING = "#ffffff";
-export const MUTED = "#8f98a0";
+export const MUTED = "#8f8f8f";
 export const FAINT = "#6b6b6b";
-export const ACCENT = "#66c0f4";
+/** The only general accent. Neutral white, not Steam blue. */
+export const ACCENT = "#f3f3f3";
 export const WARNING = "#e5a00d";
 export const DANGER = "#ff6b6b";
 export const SUCCESS = "#a4d007";
 export const CARD_BACKGROUND = "rgba(0,0,0,0.2)";
-export const CARD_BACKGROUND_STRONG = "rgba(23,26,33,0.96)";
+export const CARD_BACKGROUND_STRONG = "rgba(17,17,17,0.96)";
 export const CARD_BORDER = "1px solid rgba(255,255,255,0.1)";
 export const DIVIDER = "1px solid rgba(255,255,255,0.07)";
-export const ACCENT_BACKGROUND = "rgba(102,192,244,0.15)";
-export const ACCENT_BORDER = "1px solid rgba(102,192,244,0.4)";
+export const ACCENT_BACKGROUND = "rgba(243,243,243,0.10)";
+export const ACCENT_BORDER = "1px solid rgba(243,243,243,0.28)";
 export const TRACK_BACKGROUND = "rgba(255,255,255,0.12)";
 export const RADIUS = "8px";
 export const RADIUS_SMALL = "4px";
@@ -26,26 +34,24 @@ export const FONT_SIZE = 13;
 /* ------------------------------------------------------------------ */
 
 /** The deep page/card background behind the library surfaces. */
-export const SURFACE_DEEP = "#0e141b";
+export const SURFACE_DEEP = "#0a0a0a";
 /** The raised surface of a card or the news block. */
-export const SURFACE = "#16202d";
+export const SURFACE = "#141414";
 /** One step lighter, for inset rows and icon cells. */
-export const SURFACE_RAISED = "#1b2838";
+export const SURFACE_RAISED = "#1d1d1d";
 /** Translucent glass for the inline card over Steam's own page. */
-export const SURFACE_GLASS = "rgba(22,32,45,0.72)";
+export const SURFACE_GLASS = "rgba(20,20,20,0.72)";
 /** The floating card and the toast: nearly opaque so text stays readable. */
-export const SURFACE_STRONG = "rgba(23,26,33,0.96)";
+export const SURFACE_STRONG = "rgba(17,17,17,0.96)";
 
 export const BORDER = "1px solid rgba(255,255,255,0.10)";
 export const BORDER_SOFT = "1px solid rgba(255,255,255,0.06)";
-export const BORDER_ACCENT = "1px solid rgba(102,192,244,0.4)";
+export const BORDER_ACCENT = ACCENT_BORDER;
 export const BORDER_GOLD = "1px solid rgba(228,167,74,0.45)";
 
-/** Achievement gold: earned, rare and featured. */
+/** Achievement gold: earned, rare and featured. The only hue in the palette. */
 export const GOLD = "#e4a74a";
 export const GOLD_BACKGROUND = "rgba(228,167,74,0.15)";
-/** Progress end stop; the track runs ACCENT -> PURPLE. */
-export const PURPLE = "#9a7bd6";
 
 export const SHADOW = "0 10px 30px rgba(0,0,0,0.45)";
 export const SHADOW_SOFT = "0 4px 14px rgba(0,0,0,0.35)";
@@ -73,12 +79,15 @@ export const TYPE = {
 /** Steam's own UI font stack, with a safe fallback. */
 export const FONT_FAMILY = '"Motiva Sans", Arial, Helvetica, sans-serif';
 
-/** The achievement progress gradient: Steam blue into purple. */
-export const PROGRESS_GRADIENT = "linear-gradient(90deg, " + ACCENT + " 0%, " + PURPLE + " 100%)";
+/** The achievement progress gradient: champagne into achievement gold. */
+export const PROGRESS_GRADIENT = "linear-gradient(90deg, #f2d7a4 0%, " + GOLD + " 100%)";
 
-/** A soft tinted surface for the achievement summary. */
+/** A soft tinted surface for the achievement summary: neutral glass, gold rim. */
 export const SUMMARY_GRADIENT =
-    "linear-gradient(135deg, rgba(102,192,244,0.12) 0%, rgba(154,123,214,0.08) 100%)";
+    "linear-gradient(135deg, rgba(255,255,255,0.06) 0%, rgba(228,167,74,0.10) 100%)";
+
+/** The empty achievement icon: a neutral grey plate while the art is missing. */
+export const ICON_PLACEHOLDER = "linear-gradient(to right, #3a3a3a 0%, #2b2b2b 95%)";
 
 /** The main bordered surface used by the page, cards and notices. */
 export const cardStyle: CSSProperties = {
@@ -216,13 +225,6 @@ export const badgeStyle: CSSProperties = {
     fontSize: "11px",
     fontWeight: 600,
     whiteSpace: "nowrap",
-};
-
-export const localBadgeStyle: CSSProperties = {
-    ...badgeStyle,
-    background: "rgba(229,160,13,0.15)",
-    border: "1px solid rgba(229,160,13,0.45)",
-    color: WARNING,
 };
 
 export const progressTrackStyle: CSSProperties = {

@@ -2056,6 +2056,12 @@ test("UI_CSS is self-contained and respects reduced motion", () => {
     assert.match(uiCss.UI_CSS, /\.scn-icon-cell--locked/);
 });
 
+/** "#rrggbb" -> [r, g, b]. The palette rule is "the surfaces carry no hue". */
+function channels(hex) {
+    const value = String(hex).replace("#", "");
+    return [0, 2, 4].map((offset) => parseInt(value.slice(offset, offset + 2), 16));
+}
+
 test("theme exposes the refreshed visual tokens", () => {
     assert.ok(!theme.loadError, String(theme.loadError));
     assert.equal(theme.GOLD, "#e4a74a");
@@ -2064,4 +2070,23 @@ test("theme exposes the refreshed visual tokens", () => {
     assert.match(theme.PROGRESS_GRADIENT, /^linear-gradient/);
     assert.equal(theme.progressPercent(3, 4), 75);
     assert.equal(theme.progressPercent(3, 0), 0);
+});
+
+test("the palette is neutral black and gold stays with the achievements", () => {
+    assert.ok(!theme.loadError, String(theme.loadError));
+    for (const token of ["ACCENT", "SURFACE", "SURFACE_RAISED", "SURFACE_DEEP", "MUTED"]) {
+        const [red, green, blue] = channels(theme[token]);
+        assert.equal(red, green, token + " must not carry a hue");
+        assert.equal(green, blue, token + " must not carry a hue");
+    }
+    assert.equal(theme.GOLD, "#e4a74a", "achievement gold is the only hue in the palette");
+    assert.match(theme.PROGRESS_GRADIENT, /e4a74a/);
+    assert.doesNotMatch(theme.PROGRESS_GRADIENT, /66c0f4|9a7bd6/);
+    assert.doesNotMatch(theme.SUMMARY_GRADIENT, /66c0f4|9a7bd6/);
+});
+
+test("the shared stylesheet no longer carries the Steam blue", () => {
+    assert.ok(!uiCss.loadError, String(uiCss.loadError));
+    assert.doesNotMatch(uiCss.UI_CSS, /66c0f4|102,\s*192,\s*244|9a7bd6/i);
+    assert.ok(uiCss.UI_CSS.includes(theme.ACCENT), "UI_CSS must interpolate the theme accent");
 });

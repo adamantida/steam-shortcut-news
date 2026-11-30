@@ -1,3 +1,17 @@
+import {
+    ACCENT,
+    ACCENT_BACKGROUND,
+    BORDER_ACCENT,
+    GOLD,
+    GOLD_BACKGROUND,
+    HEADING,
+    SUMMARY_GRADIENT,
+    SURFACE,
+    SURFACE_GLASS,
+    SURFACE_STRONG,
+    TEXT,
+} from "./theme";
+
 /**
  * The plugin's own stylesheet.
  *
@@ -5,25 +19,27 @@
  * CSS modules change between client releases. This sheet only defines
  * `scn-`-prefixed classes, so nothing can leak into Steam's own UI. It is
  * injected once per document and removed when the plugin unmounts.
+ *
+ * The colours are interpolated from `theme.ts` on purpose: the palette used to
+ * be duplicated as hex values here, which is how the style sheet kept Steam's
+ * blue after the theme moved to neutral black.
  */
 
 export const UI_STYLE_ID = "shortcut-news-ui-style";
 
 export const UI_CSS = `
 .scn-card {
-    background: #16202d;
+    background: ${SURFACE};
     border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 10px;
-    color: #b8b6b4;
+    color: ${TEXT};
 }
-.scn-card--glass { background: rgba(22, 32, 45, 0.72); }
+.scn-card--glass { background: ${SURFACE_GLASS}; }
 .scn-card--strong {
-    background: rgba(23, 26, 33, 0.96);
+    background: ${SURFACE_STRONG};
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
-.scn-card--highlight {
-    background: linear-gradient(135deg, rgba(102, 192, 244, 0.12) 0%, rgba(154, 123, 214, 0.08) 100%);
-}
+.scn-card--highlight { background: ${SUMMARY_GRADIENT}; }
 
 .scn-row {
     border-radius: 6px;
@@ -31,7 +47,7 @@ export const UI_CSS = `
         transform 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 .scn-row:hover { background: rgba(255, 255, 255, 0.04); }
-.scn-row:focus-visible { outline: 2px solid #66c0f4; outline-offset: 2px; }
+.scn-row:focus-visible { outline: 2px solid ${ACCENT}; outline-offset: 2px; }
 
 .scn-thumb {
     border-radius: 6px;
@@ -67,13 +83,13 @@ export const UI_CSS = `
     white-space: nowrap;
 }
 .scn-chip--accent {
-    color: #66c0f4;
-    background: rgba(102, 192, 244, 0.15);
-    border: 1px solid rgba(102, 192, 244, 0.4);
+    color: ${ACCENT};
+    background: ${ACCENT_BACKGROUND};
+    border: ${BORDER_ACCENT};
 }
 .scn-chip--gold {
-    color: #e4a74a;
-    background: rgba(228, 167, 74, 0.15);
+    color: ${GOLD};
+    background: ${GOLD_BACKGROUND};
     border: 1px solid rgba(228, 167, 74, 0.45);
 }
 
@@ -92,8 +108,8 @@ export const UI_CSS = `
     background: transparent;
     transition: background-color 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
-.scn-tab--active::after { background: #66c0f4; }
-.scn-tab:hover { color: #ffffff; }
+.scn-tab--active::after { background: ${ACCENT}; }
+.scn-tab:hover { color: ${HEADING}; }
 
 .scn-button {
     border-radius: 4px;
