@@ -143,6 +143,12 @@ Tests: `tests/lua/emulator_formats_test.lua` with `tests/lua/fixtures/*.ini` cov
 - `overlay_status` reports `icons` (manifest present, cached file count, folder) and the panel shows the count.
 - Without an API key or offline the toast keeps the gray placeholder; `overlay.log` records `icons: manifest=N cached=N downloaded=N failed=N`.
 
+### 0.7.6: toast layout and live icon refresh
+
+- Toast text used `DWRITE_WORD_WRAPPING_NO_WRAP` plus a character cut, so long Cyrillic names drew outside the card. The toast is now 340×108 and every text block is a DirectWrite layout with wrapping, character trimming and an ellipsis inside an axis-aligned clip: title one line, description two, game name one.
+- The overlay re-checks `load_dlls\icons.json` every ~5 s while the game runs and re-runs the download when it changes, so a panel sync during play is picked up without a restart; a toast without an icon also kicks a refresh for the next one.
+- The icon downloader gained a single-flight guard so the watcher and the startup pass cannot run it twice at the same time.
+
 ## Next
 
 ### Store media

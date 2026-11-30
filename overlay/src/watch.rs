@@ -34,9 +34,29 @@ fn run(module_dir: Option<PathBuf>) {
     let mut chosen: HashMap<String, PathBuf> = HashMap::new();
     let mut last_test_seq = initial.test_seq;
     let mut last_config_mtime = SystemTime::UNIX_EPOCH;
+    let mut last_icons_mtime = SystemTime::UNIX_EPOCH;
+    let mut icons_tick: u32 = 0;
 
     loop {
         std::thread::sleep(POLL);
+
+        // The panel may write icons.json while the game is already running.
+        // Re-check it every few seconds so the art is downloaded without a restart.
+        icons_tick = icons_tick.wrapping_add(1);
+        if icons_tick >= 25 {
+            icons_tick = 0;
+            if let Some(path) = crate::icons::manifest_path() {
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    if let Ok(modified) = meta.modified() {
+                        if modified != last_icons_mtime {
+                            last_icons_mtime = modified;
+                            crate::log::write("icons: manifest changed, refreshing cache");
+                            crate::icons::start_prefetch();
+                        }
+                    }
+                }
+            }
+        }
 
         if let Some(dir) = &module_dir {
             let path = dir.join("overlay.json");
@@ -140,6 +160,9 @@ fn run(module_dir: Option<PathBuf>) {
                     .map(|entry| entry.description.clone())
                     .unwrap_or_default();
                 let icon = state::icon_for(&name);
+                if icon.is_none() {
+                    crate::icons::start_prefetch();
+                }
                 push(title, description, config.game_name.clone(), icon);
                 shown = true;
             }

@@ -5,14 +5,16 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::core::{w, Interface, PCSTR, PCWSTR};
+use windows_numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateDevice, D2D1CreateFactory, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT,
-    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
+    D2D1CreateDevice, D2D1CreateFactory, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1Device,
+    ID2D1DeviceContext, ID2D1Factory1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
@@ -30,9 +32,10 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    DWRITE_FACTORY_TYPE_SHARED, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, DWRITE_FACTORY_TYPE_SHARED, IDWriteFactory,
+    IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
@@ -46,7 +49,7 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
 use crate::state::{self, Toast};
 
 const TOAST_W: f32 = 340.0;
-const TOAST_H: f32 = 92.0;
+const TOAST_H: f32 = 108.0;
 const MARGIN: f32 = 16.0;
 const GAP: f32 = 8.0;
 const ICON: f32 = 48.0;
@@ -298,6 +301,7 @@ impl Renderer {
                 a: 0.0,
             }));
             draw_toasts(
+                &self.dwrite,
                 &self.d2d,
                 &self.caption,
                 &self.title,
@@ -449,12 +453,12 @@ unsafe fn make_format(
     )?;
     let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     Ok(format)
 }
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn draw_toasts(
+    dwrite: &IDWriteFactory,
     context: &ID2D1DeviceContext,
     caption_format: &IDWriteTextFormat,
     title_format: &IDWriteTextFormat,
@@ -497,11 +501,15 @@ unsafe fn draw_toasts(
         fill(context, &card, color(0.075, 0.086, 0.11, 0.97 * alpha));
         stroke(context, &card, color(1.0, 1.0, 1.0, 0.07 * alpha), 1.0);
 
+        // Long names and descriptions must never escape the card: the text
+        // layouts trim with an ellipsis and the clip is the last safety net.
+        context.PushAxisAlignedClip(&rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
         let icon_rect = D2D_RECT_F {
             left: left + 12.0,
-            top: top + 22.0,
+            top: top + 30.0,
             right: left + 12.0 + ICON,
-            bottom: top + 22.0 + ICON,
+            bottom: top + 30.0 + ICON,
         };
         let mut drew_icon = false;
         if let Some(path) = &toast.icon {
@@ -526,42 +534,45 @@ unsafe fn draw_toasts(
 
         if !toast.game.is_empty() {
             text(
+                dwrite,
                 context,
                 &caption_text(),
                 caption_format,
                 D2D_RECT_F {
                     left: text_left,
-                    top: top + 14.0,
+                    top: top + 12.0,
                     right: text_left + text_width,
-                    bottom: top + 28.0,
+                    bottom: top + 26.0,
                 },
                 color(0.56, 0.60, 0.63, alpha),
             );
         }
 
         text(
+            dwrite,
             context,
-            &clip(&toast.title, 34),
+            &toast.title,
             title_format,
             D2D_RECT_F {
                 left: text_left,
-                top: top + 30.0,
+                top: top + 28.0,
                 right: text_left + text_width,
-                bottom: top + 48.0,
+                bottom: top + 47.0,
             },
             color(1.0, 1.0, 1.0, alpha),
         );
 
         if !toast.description.is_empty() {
             text(
+                dwrite,
                 context,
-                &clip(&toast.description, 58),
+                &toast.description,
                 small_format,
                 D2D_RECT_F {
                     left: text_left,
-                    top: top + 50.0,
+                    top: top + 49.0,
                     right: text_left + text_width,
-                    bottom: top + 84.0,
+                    bottom: top + 79.0,
                 },
                 color(0.72, 0.75, 0.78, alpha),
             );
@@ -569,18 +580,21 @@ unsafe fn draw_toasts(
 
         if !toast.game.is_empty() {
             text(
+                dwrite,
                 context,
-                &clip(&toast.game, 34),
+                &toast.game,
                 small_format,
                 D2D_RECT_F {
                     left: text_left,
-                    top: top + 66.0,
+                    top: top + 82.0,
                     right: text_left + text_width,
-                    bottom: top + 84.0,
+                    bottom: top + 98.0,
                 },
                 color(0.55, 0.58, 0.62, alpha),
             );
         }
+
+        context.PopAxisAlignedClip();
     }
 }
 
@@ -594,6 +608,7 @@ fn caption_text() -> String {
 }
 
 unsafe fn text(
+    dwrite: &IDWriteFactory,
     context: &ID2D1DeviceContext,
     value: &str,
     format: &IDWriteTextFormat,
@@ -603,15 +618,28 @@ unsafe fn text(
     if value.is_empty() {
         return;
     }
-    let Ok(brush) = solid(context, color) else { return };
+    let width = (rect.right - rect.left).max(1.0);
+    let height = (rect.bottom - rect.top).max(1.0);
     let utf16: Vec<u16> = value.encode_utf16().collect();
-    context.DrawText(
-        &utf16,
-        format,
-        &rect,
+    let Ok(layout) = dwrite.CreateTextLayout(&utf16, format, width, height) else { return };
+    let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    let trimming = DWRITE_TRIMMING {
+        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        delimiter: 0,
+        delimiterCount: 0,
+    };
+    if let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(format) {
+        let _ = layout.SetTrimming(&trimming, &sign);
+    }
+    let Ok(brush) = solid(context, color) else { return };
+    context.DrawTextLayout(
+        Vector2 {
+            X: rect.left,
+            Y: rect.top,
+        },
+        &layout,
         &brush,
         D2D1_DRAW_TEXT_OPTIONS_NONE,
-        DWRITE_MEASURING_MODE_NATURAL,
     );
 }
 
@@ -629,15 +657,6 @@ unsafe fn stroke(context: &ID2D1DeviceContext, rect: &D2D1_ROUNDED_RECT, color: 
 
 unsafe fn solid(context: &ID2D1DeviceContext, color: D2D1_COLOR_F) -> windows::core::Result<ID2D1SolidColorBrush> {
     context.CreateSolidColorBrush(&color, None)
-}
-
-fn clip(value: &str, max: usize) -> String {
-    if value.chars().count() <= max {
-        return value.to_string();
-    }
-    let mut out: String = value.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }
 
 fn rounded(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {

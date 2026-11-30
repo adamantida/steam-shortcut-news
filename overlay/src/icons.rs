@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
@@ -146,16 +147,29 @@ fn magic_extension(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// One prefetch at a time: the watcher re-runs it whenever the manifest changes.
+static PREFETCHING: AtomicBool = AtomicBool::new(false);
+
 /// Download the missing icons in a background thread. Never blocks the hook or
 /// the toast watcher, and every failure is only a log line.
 pub fn start_prefetch() {
-    let _ = std::thread::Builder::new()
+    if PREFETCHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if std::thread::Builder::new()
         .name("shortcut-news-icons".into())
-        .spawn(prefetch);
+        .spawn(prefetch)
+        .is_err()
+    {
+        PREFETCHING.store(false, Ordering::SeqCst);
+    }
 }
 
 fn prefetch() {
-    let Some(dir) = cache_dir() else { return };
+    let Some(dir) = cache_dir() else {
+        PREFETCHING.store(false, Ordering::SeqCst);
+        return;
+    };
     let _ = fs::create_dir_all(&dir);
 
     let mut wanted: Vec<(String, String)> = Vec::new();
@@ -216,6 +230,7 @@ fn prefetch() {
     crate::log::write(&format!(
         "icons: manifest={total} cached={cached} downloaded={downloaded} failed={failed}"
     ));
+    PREFETCHING.store(false, Ordering::SeqCst);
 }
 
 fn download(url: &str) -> Option<Vec<u8>> {

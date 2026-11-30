@@ -163,7 +163,12 @@ Rules:
 - **The toast icon pipeline**: panel → `overlay_icons` writes
   `load_dlls\icons.json` (https, Steam CDN hosts only) → overlay downloads with
   WinINet into `load_dlls\icons\<apiname>.<ext>` → `state::icon_for` falls back
-  to the cache. Without an API key/offline the gray placeholder stays.
+  to the cache. The watcher re-checks the manifest every ~5 s, so a sync during
+  play is picked up without a restart. Without an API key/offline the gray
+  placeholder stays.
+- **Toast text is laid out, not cut.** Every text block is a DirectWrite layout
+  with wrapping, character trimming and an ellipsis inside an axis-aligned clip
+  (`TOAST_W` 340 × `TOAST_H` 108). Never draw toast text with `NO_WRAP`.
 - **Millennium's Lua HTTP body is transported through a JSON RPC.** Do not
   download binary files through `http.get`; use the overlay (WinINet) or a
   process that writes bytes directly.
