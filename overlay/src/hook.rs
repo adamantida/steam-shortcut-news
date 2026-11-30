@@ -227,7 +227,6 @@ pub unsafe fn install_flip() -> windows::core::Result<()> {
     crate::log::write("flip swapchain ready, Present and queue detoured");
     Ok(())
 }
-
 unsafe fn hidden_window() -> windows::core::Result<HWND> {
     CreateWindowExW(
         WINDOW_EX_STYLE(0),

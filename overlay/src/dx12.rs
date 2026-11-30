@@ -15,10 +15,10 @@ use std::sync::Mutex;
 
 use windows::core::{Interface, GUID};
 use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain1};
-
+use windows::Win32::Graphics::Dxgi::{IDXGISwapChain3, IDXGISwapChain3_Vtbl};
 
 use crate::toast_image;
 
@@ -32,6 +32,9 @@ type GetBufferFn =
 
 const TOAST_FORMAT: DXGI_FORMAT = DXGI_FORMAT(87); // B8G8R8A8_UNORM
 const FRAMES_IN_FLIGHT: u64 = 1;
+/// Vtable slot of `IDXGISwapChain3::GetCurrentBackBufferIndex`.
+const CURRENT_BACK_BUFFER_SLOT: usize =
+    std::mem::offset_of!(IDXGISwapChain3_Vtbl, GetCurrentBackBufferIndex) / std::mem::size_of::<usize>();
 
 struct Backend {
     device: ID3D12Device,
@@ -85,7 +88,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     let get_last: GetLastPresentCountFn = std::mem::transmute(*vtable.add(17));
     let mut last = 0u32;
     let _ = get_last(swapchain, &mut last);
-    let index = last % count;
+    let index = current_back_buffer(swapchain, vtable, last % count);
 
     let get_buffer: GetBufferFn = std::mem::transmute(*vtable.add(9));
     let mut resource_ptr: *mut c_void = std::ptr::null_mut();
@@ -97,10 +100,6 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     }
     let backbuffer = ID3D12Resource::from_raw(resource_ptr);
     let size = (desc.BufferDesc.Width, desc.BufferDesc.Height);
-
-    let Some(image) = toast_image::render(size.0, size.1) else {
-        return true;
-    };
 
     let mut guard = match BACKEND.lock() {
         Ok(guard) => guard,
@@ -133,6 +132,11 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     if backend.fence.GetCompletedValue() < backend.fence_value {
         return true;
     }
+    // Paint the toast bitmap only when it is going to be uploaded: with no
+    // toasts on screen this is the whole frame's work and it is skipped.
+    let Some(image) = toast_image::render(size.0, size.1) else {
+        return true;
+    };
 
     match backend.draw(&backbuffer, &image, size) {
         Ok(()) => {
@@ -232,13 +236,17 @@ impl Backend {
         image: &toast_image::ToastImage,
         size: (u32, u32),
     ) -> windows::core::Result<()> {
-        self.upload_toast(image)?;
-
+        // One reset, one list, one submission per frame. Resetting an
+        // allocator while a list built from it is still on the GPU removes the
+        // device, and the upload used to be submitted on its own.
         self.allocator.Reset()?;
         self.list.Reset(&self.allocator, None)?;
 
-        let before = transition(backbuffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        self.list.ResourceBarrier(&[before]);
+        self.upload_toast(image)?;
+
+        let mut before = transition(backbuffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        self.list.ResourceBarrier(std::slice::from_ref(&before));
+        release_transition(&mut before);
 
         let rtv = self.rtv_heap.GetCPUDescriptorHandleForHeapStart();
         self.device.CreateRenderTargetView(backbuffer, None, rtv);
@@ -261,10 +269,16 @@ impl Backend {
         self.list.SetDescriptorHeaps(&[Some(self.srv_heap.clone())]);
         self.list.SetGraphicsRootDescriptorTable(0, self.srv_heap.GetGPUDescriptorHandleForHeapStart());
         self.list.SetPipelineState(&self.pipeline);
+        // The pipeline state only names the topology *type*; the list has to
+        // set the real topology or no vertices are assembled and nothing is
+        // rasterised (a clear would still work, which makes this look like a
+        // shader bug).
+        self.list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         self.list.DrawInstanced(3, 1, 0, 0);
 
-        let after = transition(backbuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-        self.list.ResourceBarrier(&[after]);
+        let mut after = transition(backbuffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
+        self.list.ResourceBarrier(std::slice::from_ref(&after));
+        release_transition(&mut after);
         self.list.Close()?;
 
         self.queue.ExecuteCommandLists(&[Some(self.list.cast::<ID3D12CommandList>()?)]);
@@ -360,22 +374,21 @@ impl Backend {
         }
         upload.Unmap(0, None);
 
-        self.allocator.Reset()?;
-        self.list.Reset(&self.allocator, None)?;
         if self.texture_ready {
-            let to_copy = transition(
+            let mut to_copy = transition(
                 texture,
                 D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                 D3D12_RESOURCE_STATE_COPY_DEST,
             );
-            self.list.ResourceBarrier(&[to_copy]);
+            self.list.ResourceBarrier(std::slice::from_ref(&to_copy));
+            release_transition(&mut to_copy);
         }
-        let destination = D3D12_TEXTURE_COPY_LOCATION {
+        let mut destination = D3D12_TEXTURE_COPY_LOCATION {
             pResource: std::mem::ManuallyDrop::new(Some(texture.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
         };
-        let source = D3D12_TEXTURE_COPY_LOCATION {
+        let mut source = D3D12_TEXTURE_COPY_LOCATION {
             pResource: std::mem::ManuallyDrop::new(Some(upload.clone())),
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
             Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
@@ -393,14 +406,15 @@ impl Backend {
         };
         self.list
             .CopyTextureRegion(&destination, 0, 0, 0, &source, None);
-        let barrier = transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        self.list.ResourceBarrier(&[barrier]);
+        // windows-rs keeps the COM pointers of these structs in `ManuallyDrop`,
+        // so every barrier and copy location has to be released by hand or it
+        // leaks a reference on the back buffer and on the toast texture.
+        std::mem::ManuallyDrop::drop(&mut destination.pResource);
+        std::mem::ManuallyDrop::drop(&mut source.pResource);
+        let mut barrier = transition(texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        self.list.ResourceBarrier(std::slice::from_ref(&barrier));
+        release_transition(&mut barrier);
         self.texture_ready = true;
-        self.list.Close()?;
-        self.queue.ExecuteCommandLists(&[Some(self.list.cast::<ID3D12CommandList>()?)]);
-
-        self.fence_value += FRAMES_IN_FLIGHT;
-        self.queue.Signal(&self.fence, self.fence_value)?;
         Ok(())
     }
 }
@@ -413,6 +427,35 @@ impl Drop for Backend {
 
 fn at(step: &'static str, error: windows::core::Error) -> (&'static str, windows::core::Error) {
     (step, error)
+}
+
+/// Which back buffer the next `Present` will flip to.
+///
+/// `IDXGISwapChain3::GetCurrentBackBufferIndex` answers this directly. A
+/// proxy swap chain that only implements the base interface (Dragon's Dogma 2
+/// does) fails the `QueryInterface`, and there `last present count % buffers`
+/// is the same number: the counter is the number of presents made so far.
+unsafe fn current_back_buffer(
+    swapchain: *mut c_void,
+    vtable: *const usize,
+    fallback: u32,
+) -> u32 {
+    type QueryInterfaceFn =
+        unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> windows::core::HRESULT;
+    type GetIndexFn = unsafe extern "system" fn(*mut c_void) -> u32;
+    type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+
+    let query: QueryInterfaceFn = std::mem::transmute(*vtable);
+    let mut raw: *mut c_void = std::ptr::null_mut();
+    if query(swapchain, &IDXGISwapChain3::IID, &mut raw).is_err() || raw.is_null() {
+        return fallback;
+    }
+    let chain = *(raw as *const *const usize);
+    let get_index: GetIndexFn = std::mem::transmute(*chain.add(CURRENT_BACK_BUFFER_SLOT));
+    let index = get_index(raw);
+    let release: ReleaseFn = std::mem::transmute(*chain.add(2));
+    release(raw);
+    index
 }
 
 fn direct_queue_on(queue: &ID3D12CommandQueue, device: &ID3D12Device) -> bool {
@@ -466,6 +509,14 @@ fn transition(
             }),
         },
     }
+}
+
+/// windows-rs keeps the resource of a barrier inside a `ManuallyDrop` union
+/// member, so a barrier that is not released by hand leaks one reference on
+/// the resource it describes.
+unsafe fn release_transition(barrier: &mut D3D12_RESOURCE_BARRIER) {
+    let mut inner = std::mem::ManuallyDrop::take(&mut barrier.Anonymous.Transition);
+    std::mem::ManuallyDrop::drop(&mut inner.pResource);
 }
 
 unsafe fn create_pipeline(

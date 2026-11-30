@@ -7,7 +7,6 @@
 
 use std::sync::Mutex;
 
-use windows::core::Interface;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
 };
