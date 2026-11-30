@@ -70,10 +70,12 @@ static DEACTIVATED: AtomicBool = AtomicBool::new(false);
 static FIRST_HIT: AtomicBool = AtomicBool::new(false);
 static EXECUTE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
-/// The command queue a D3D12 game submits on. `GetDevice` refuses the
-/// `ID3D12CommandQueue` IID, so the queue is learned from `ExecuteCommandLists`
-/// and only wrapped here, outside the queue call itself.
-static QUEUE_RAW: AtomicUsize = AtomicUsize::new(0);
+/// The command queues a D3D12 game submits on. `GetDevice` refuses the
+/// `ID3D12CommandQueue` IID, so they are learned from `ExecuteCommandLists` and
+/// only wrapped here, outside the queue call itself. Several are kept because a
+/// title submits on a compute or copy queue first and the renderer needs the
+/// direct one that owns the back buffer.
+static QUEUES: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 
 thread_local! {
     static IN_PRESENT: Cell<bool> = Cell::new(false);
@@ -99,17 +101,20 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::SeqCst)
 }
 
-/// The D3D12 command queue the game submits on, when one has been seen. The
-/// wrapper adds its own reference and the caller releases it normally.
-pub fn dx12_queue() -> Option<ID3D12CommandQueue> {
-    let raw = QUEUE_RAW.load(Ordering::SeqCst) as *mut c_void;
-    if raw.is_null() {
-        return None;
+/// The D3D12 command queues seen so far. Each wrapper adds its own reference
+/// and the caller releases it normally.
+pub fn dx12_queues() -> Vec<ID3D12CommandQueue> {
+    let mut result = Vec::new();
+    for slot in QUEUES.iter() {
+        let raw = slot.load(Ordering::SeqCst) as *mut c_void;
+        if raw.is_null() {
+            continue;
+        }
+        let borrowed = unsafe { ID3D12CommandQueue::from_raw(raw) };
+        result.push(borrowed.clone());
+        std::mem::forget(borrowed);
     }
-    let borrowed = unsafe { ID3D12CommandQueue::from_raw(raw) };
-    let queue = borrowed.clone();
-    std::mem::forget(borrowed);
-    Some(queue)
+    result
 }
 
 /// Detour the `Present` of the legacy D3D11 swap chain class. Modern flip-model
@@ -383,15 +388,23 @@ unsafe extern "system" fn execute_command_lists_detour(
     count: u32,
     lists: *const *mut c_void,
 ) {
-    // Nothing but one atomic store: touching the queue object from inside its
-    // own call (a QueryInterface, for instance) is what crashed DD2.
+    // Nothing but atomic stores: touching a queue object from inside its own
+    // call (a QueryInterface, for instance) is what crashed DD2.
     if !this.is_null() {
-        let _ = QUEUE_RAW.compare_exchange(
-            0,
-            this as usize,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        );
+        let ptr = this as usize;
+        for slot in QUEUES.iter() {
+            let current = slot.load(Ordering::SeqCst);
+            if current == ptr {
+                break;
+            }
+            if current == 0
+                && slot
+                    .compare_exchange(0, ptr, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                break;
+            }
+        }
     }
     let original = EXECUTE_ORIGINAL.load(Ordering::SeqCst);
     if original == 0 {

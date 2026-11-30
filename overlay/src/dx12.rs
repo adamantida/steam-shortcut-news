@@ -180,9 +180,6 @@ impl Backend {
         resource: &ID3D12Resource,
         size: (u32, u32),
     ) -> Result<Self, (&'static str, windows::core::Error)> {
-        let queue: ID3D12CommandQueue =
-            crate::hook::dx12_queue().ok_or_else(|| at("queue", windows::core::Error::from(E_FAIL)))?;
-
         trace("d3d12 device");
         let mut d3d12: Option<ID3D12Device> = None;
         resource.GetDevice(&mut d3d12).map_err(|error| at("device", error))?;
@@ -193,7 +190,9 @@ impl Backend {
         // is not an option: writing the back buffer from a second queue races
         // the game's frame and removes the device (DD2 died with 0x887A0005),
         // so an unusable queue means staying inert instead.
-        let queue = usable_queue(&queue, &d3d12)
+        let queue = crate::hook::dx12_queues()
+            .into_iter()
+            .find_map(|candidate| usable_queue(&candidate, &d3d12))
             .ok_or_else(|| at("queue", windows::core::Error::from(E_FAIL)))?;
 
         trace("11on12 device");
