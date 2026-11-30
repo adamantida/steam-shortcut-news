@@ -254,19 +254,27 @@ foreach ($item in $items) {
     }
 }
 
-# The overlay folder ships only the built DLL and its WAV; the Rust source and
+# The overlay folder ships the built DLLs and the WAV; the Rust source and
 # cargo target directory must not be copied into the Steam plugin.
 $overlaySource = Join-Path $SourceRoot 'overlay'
 $overlayDll = Join-Path $overlaySource 'shortcut_news_overlay.dll'
+$overlayLoader = Join-Path $overlaySource 'dxgi.dll'
 $overlayWav = Join-Path $overlaySource 'notification.wav'
 if ((Test-Path -LiteralPath $overlayDll -PathType Leaf) -and (Test-Path -LiteralPath $overlayWav -PathType Leaf)) {
     $overlayStage = Join-Path $stageDir 'overlay'
     New-Item -ItemType Directory -Path $overlayStage -Force | Out-Null
     Copy-Item -LiteralPath $overlayDll -Destination $overlayStage -Force
     Copy-Item -LiteralPath $overlayWav -Destination $overlayStage -Force
-    Write-Host '  copied overlay (DLL and WAV)'
+    if (Test-Path -LiteralPath $overlayLoader -PathType Leaf) {
+        Copy-Item -LiteralPath $overlayLoader -Destination $overlayStage -Force
+        Write-Host '  copied overlay (overlay DLL, dxgi loader and WAV)'
+    } else {
+        Write-Host '  WARNING: overlay\dxgi.dll is missing, so RUNE/CODEX games will not get the in-game overlay.' -ForegroundColor Yellow
+        Write-Host '           Build it with: cargo build --workspace --manifest-path overlay/Cargo.toml --release'
+        Write-Host '           then copy overlay\target\release\dxgi.dll into overlay\.'
+    }
 } else {
-    Write-Host '  skip overlay (build it first with: cargo build --manifest-path overlay/Cargo.toml --release; copy the DLL to overlay/)' -ForegroundColor DarkGray
+    Write-Host '  skip overlay (build it first with: cargo build --workspace --manifest-path overlay/Cargo.toml --release; copy both DLLs and the WAV into overlay/)' -ForegroundColor DarkGray
 }
 
 Write-Step 'Checking the staged files'
