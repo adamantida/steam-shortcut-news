@@ -335,6 +335,8 @@ export type OverlayIconSource = {
     apiname: string;
     icon: string;
     icongray: string;
+    /** Global unlock percentage when the client knows it; the toast shows rarity. */
+    globalPercent?: number;
 };
 
 export type OverlayIconSyncResult = {
@@ -355,6 +357,7 @@ export async function syncOverlayIcons(
             name: achievement.apiname,
             icon: achievement.icon,
             icongray: achievement.icongray,
+            percent: typeof achievement.globalPercent === "number" ? achievement.globalPercent : null,
         }));
     if (!exePath || icons.length === 0) {
         return { ok: true, count: 0 };
@@ -391,5 +394,28 @@ export async function testOverlay(exePath: string): Promise<boolean> {
         return answer?.ok === true;
     } catch {
         return false;
+    }
+}
+
+/**
+ * The right-column overlay card is developer-only information for most players,
+ * so the panel can fold it into one row. The choice is a per-client preference,
+ * not plugin config: a missing or broken localStorage keeps the card expanded.
+ */
+export const OVERLAY_CARD_KEY = "steam-shortcut-news.overlay-card-hidden";
+
+export function loadOverlayCardHidden(): boolean {
+    try {
+        return localStorage.getItem(OVERLAY_CARD_KEY) === "1";
+    } catch {
+        return false;
+    }
+}
+
+export function saveOverlayCardHidden(hidden: boolean): void {
+    try {
+        localStorage.setItem(OVERLAY_CARD_KEY, hidden ? "1" : "0");
+    } catch {
+        // storage is optional; the card simply keeps its expanded default
     }
 }

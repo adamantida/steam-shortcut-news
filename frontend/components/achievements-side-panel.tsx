@@ -20,6 +20,7 @@ import type { AchievementPanelStrings, UiStrings } from "../core/strings";
 import { useAchievementPanelStrings, useClientLanguage, useUiStrings } from "../core/use-language";
 import {
     installOverlay,
+    loadOverlayCardHidden,
     migrateOverlayAchievements,
     migrateOverlaySaves,
     overlayCanMigrate,
@@ -28,6 +29,7 @@ import {
     overlayLoaderKind,
     overlayStatus,
     removeOverlay,
+    saveOverlayCardHidden,
     syncOverlayIcons,
     testOverlay,
     type OverlayStatus,
@@ -366,6 +368,8 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [overlayBusy, setOverlayBusy] = useState(false);
     const [overlayMessage, setOverlayMessage] = useState("");
     const [overlayMessageError, setOverlayMessageError] = useState(false);
+    // The overlay card is developer-only information; the player may fold it away.
+    const [overlayCardHidden, setOverlayCardHidden] = useState<boolean>(() => loadOverlayCardHidden());
     const [savesDismissed, setSavesDismissed] = useState(false);
     const [savesBusy, setSavesBusy] = useState(false);
     const [savesMessage, setSavesMessage] = useState("");
@@ -523,6 +527,11 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setOverlayMessage("");
         setOverlayMessageError(false);
         setProbeTick((value) => value + 1);
+    };
+
+    const toggleOverlayCard = (hidden: boolean): void => {
+        setOverlayCardHidden(hidden);
+        saveOverlayCardHidden(hidden);
     };
 
     const copySaves = async (): Promise<void> => {
@@ -908,7 +917,24 @@ export function AchievementsSidePanel(): JSX.Element | null {
                     </div>
                 )}
 
-                {overlayExe ? (
+                {overlayExe && overlayCardHidden ? (
+                    <div
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: SPACE.sm,
+                            marginBottom: SPACE.sm,
+                            color: MUTED,
+                            fontSize: TYPE.meta,
+                            lineHeight: "16px",
+                        }}
+                    >
+                        <span style={{ flex: 1, minWidth: 120 }}>{ui.overlayTitle}</span>
+                        <PanelAction tone="muted" label={ui.overlayShow} onActivate={() => toggleOverlayCard(false)} />
+                    </div>
+                ) : null}
+
+                {overlayExe && !overlayCardHidden ? (
                     <div
                         style={{
                             marginBottom: SPACE.sm,
@@ -960,6 +986,11 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                             onActivate={() => void removeInGame()}
                                         />
                                     ) : null}
+                                    <PanelAction
+                                        tone="muted"
+                                        label={ui.overlayHide}
+                                        onActivate={() => toggleOverlayCard(true)}
+                                    />
                                 </div>
                                 {overlayMessage ? (
                                     <div style={{ color: DANGER, marginTop: SPACE.xs }}>{overlayMessage}</div>
@@ -980,6 +1011,11 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                                 tone="muted"
                                                 label={ui.overlayRemove}
                                                 onActivate={() => void removeInGame()}
+                                            />
+                                            <PanelAction
+                                                tone="muted"
+                                                label={ui.overlayHide}
+                                                onActivate={() => toggleOverlayCard(true)}
                                             />
                                         </>
                                     ) : (

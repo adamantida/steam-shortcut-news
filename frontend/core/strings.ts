@@ -139,11 +139,14 @@ export type UiStrings = {
     readonly fixExists: string;
     readonly fixFailed: string;
     readonly fixNoExe: string;
+    readonly overlayTitle: string;
     readonly overlayBody: string;
     readonly overlayInstalled: string;
     readonly overlayInstall: string;
     readonly overlayRemove: string;
     readonly overlayTest: string;
+    readonly overlayHide: string;
+    readonly overlayShow: string;
     readonly overlayTestSent: string;
     readonly overlayRegularGse: string;
     readonly overlayInstalledBlocked: string;
@@ -541,11 +544,14 @@ const EN: UiStrings = {
     fixExists: "The achievement file already exists, nothing was changed.",
     fixFailed: "Could not create the achievement file.",
     fixNoExe: "Could not find the game folder for this shortcut.",
+    overlayTitle: "In-game notifications",
     overlayBody: "In-game achievement notifications are off. Enable the built-in overlay to see unlocks over the game.",
     overlayInstalled: "In-game achievement notifications are on.",
     overlayInstall: "Enable in-game notifications",
     overlayRemove: "Remove",
     overlayTest: "Test",
+    overlayHide: "Hide",
+    overlayShow: "Show",
     overlayTestSent: "Test notification requested. It appears while the game is running.",
     overlayRegularGse: "The regular Goldberg build cannot load external DLLs, so the in-game overlay cannot start.",
     overlayInstalledBlocked: "The overlay is installed, but this Goldberg build cannot load it.",
@@ -745,11 +751,14 @@ const RU: UiStrings = {
     fixExists: "Файл достижений уже есть, ничего не изменено.",
     fixFailed: "Не удалось создать файл достижений.",
     fixNoExe: "Не удалось определить папку игры для этого ярлыка.",
+    overlayTitle: "Уведомления в игре",
     overlayBody: "Уведомления о достижениях в игре выключены. Включите встроенный оверлей, чтобы видеть анлоки поверх игры.",
     overlayInstalled: "Уведомления о достижениях в игре включены.",
     overlayInstall: "Включить уведомления в игре",
     overlayRemove: "Удалить",
     overlayTest: "Проверить",
+    overlayHide: "Скрыть",
+    overlayShow: "Показать",
     overlayTestSent: "Тестовое уведомление запрошено. Оно появится, пока игра запущена.",
     overlayRegularGse: "Обычная сборка Goldberg не умеет загружать внешние DLL, поэтому оверлей в игре не запускается.",
     overlayInstalledBlocked: "Оверлей установлен, но эта сборка Goldberg не может его загрузить.",

@@ -850,7 +850,7 @@ test("overlayStatus normalizes the RUNE emulator and the dxgi loader", async () 
     resetCallables();
 });
 
-test("syncOverlayIcons forwards the icon URLs and normalizes the count", async () => {
+test("syncOverlayIcons forwards the icon URLs, rarity and the normalized count", async () => {
     const sync = exported(overlay, "syncOverlayIcons");
     let seen = null;
     setCallable("overlay_icons", async (args) => {
@@ -859,18 +859,36 @@ test("syncOverlayIcons forwards the icon URLs and normalizes the count", async (
     });
     const result = await sync("C:/game/TestGame.exe", 3204330, [
         { apiname: "class_0_unlocked", icon: "https://shared.fastly.steamstatic.com/a.jpg", icongray: "" },
-        { apiname: "class_1_unlocked", icon: "", icongray: "https://cdn.akamai.steamstatic.com/b.jpg" },
+        {
+            apiname: "class_1_unlocked",
+            icon: "",
+            icongray: "https://cdn.akamai.steamstatic.com/b.jpg",
+            globalPercent: 4.5,
+        },
+        {
+            apiname: "bogus_percent",
+            icon: "https://shared.fastly.steamstatic.com/c.jpg",
+            icongray: "",
+            globalPercent: "12",
+        },
         { apiname: "no_art", icon: "", icongray: "" },
     ]);
     assert.equal(result.ok, true);
     assert.equal(result.count, 2);
     assert.equal(seen.steamAppId, 3204330);
-    assert.equal(seen.icons.length, 2, "achievements without art are dropped");
-    assert.deepEqual(seen.icons[0], {
-        name: "class_0_unlocked",
-        icon: "https://shared.fastly.steamstatic.com/a.jpg",
-        icongray: "",
-    });
+    assert.equal(seen.icons.length, 3, "achievements without art are dropped");
+    assert.deepEqual(
+        seen.icons[0],
+        {
+            name: "class_0_unlocked",
+            icon: "https://shared.fastly.steamstatic.com/a.jpg",
+            icongray: "",
+            percent: null,
+        },
+        "an unknown rarity travels as null, never as a made-up number",
+    );
+    assert.equal(seen.icons[1].percent, 4.5, "the global unlock percentage rides along with the art");
+    assert.equal(seen.icons[2].percent, null, "a non-numeric percentage is not forwarded");
     resetCallables();
 });
 
@@ -885,6 +903,38 @@ test("syncOverlayIcons skips the backend when nothing has art", async () => {
     assert.equal(result.count, 0);
     assert.equal(calls, 0, "no callable without icon URLs");
     resetCallables();
+});
+
+test("the overlay card starts expanded and remembers being folded away", () => {
+    assert.equal(overlay.OVERLAY_CARD_KEY, "steam-shortcut-news.overlay-card-hidden");
+    const data = installStorage();
+    const load = exported(overlay, "loadOverlayCardHidden");
+    const save = exported(overlay, "saveOverlayCardHidden");
+
+    assert.equal(load(), false, "no stored choice keeps the developer card expanded");
+
+    save(true);
+    assert.equal(data.get("steam-shortcut-news.overlay-card-hidden"), "1", "hiding writes the documented 1");
+    assert.equal(load(), true, "a persisted 1 folds the card");
+
+    save(false);
+    assert.equal(data.get("steam-shortcut-news.overlay-card-hidden"), "0", "showing writes an explicit 0");
+    assert.equal(load(), false, "an explicit 0 keeps the card open");
+
+    data.set("steam-shortcut-news.overlay-card-hidden", "yes");
+    assert.equal(load(), false, "only the exact 1 counts as hidden");
+
+    globalThis.localStorage = {
+        getItem() {
+            throw new Error("storage blocked");
+        },
+        setItem() {
+            throw new Error("storage blocked");
+        },
+    };
+    assert.equal(load(), false, "unreadable storage falls back to expanded");
+    save(true);
+    delete globalThis.localStorage;
 });
 
 test("installOverlay reports the dxgi loader", async () => {
