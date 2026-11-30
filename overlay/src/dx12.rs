@@ -53,6 +53,9 @@ struct Backend {
     renderer: Renderer,
     buffers: HashMap<u32, Wrapped>,
     size: (u32, u32),
+    /// The swap chain the cached buffers belong to: a same-size recreation
+    /// still invalidates them, and using a dead buffer removes the device.
+    swapchain: usize,
 }
 
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
@@ -105,13 +108,17 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
     // A resize, a device change or a lost device invalidates every wrapped
     // buffer; rebuild instead of drawing into stale memory.
     let stale = match guard.as_ref() {
-        Some(backend) => backend.size != size || backend.device.GetDeviceRemovedReason().is_err(),
+        Some(backend) => {
+            backend.size != size
+                || backend.swapchain != swapchain as usize
+                || backend.device.GetDeviceRemovedReason().is_err()
+        }
         None => true,
     };
     if stale {
         *guard = None;
         trace("creating backend");
-        match Backend::new(&resource, size) {
+        match Backend::new(&resource, size, swapchain) {
             Ok(backend) => {
                 note(&format!(
                     "dx12: device ready size={}x{} format={}",
@@ -179,6 +186,7 @@ impl Backend {
     unsafe fn new(
         resource: &ID3D12Resource,
         size: (u32, u32),
+        swapchain: *mut c_void,
     ) -> Result<Self, (&'static str, windows::core::Error)> {
         trace("d3d12 device");
         let mut d3d12: Option<ID3D12Device> = None;
@@ -224,6 +232,7 @@ impl Backend {
             renderer,
             buffers: HashMap::new(),
             size,
+            swapchain: swapchain as usize,
         })
     }
 }
