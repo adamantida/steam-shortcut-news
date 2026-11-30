@@ -41,7 +41,9 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `overlay/src/icons.rs` | `icons.json` manifest, WinINet download, icon cache |
 | `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, export forwarding, overlay load |
 | `tests/core.test.mjs` | Frontend core tests (Node test runner) |
+| `tests/loader.test.mjs` | Proves the TypeScript test loader (`tests/helpers/register.mjs`) resolves every module |
 | `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules |
+| `tests/lua/emulator_formats_test.lua` | GSE/Goldberg JSON and RUNE/CODEX INI parsing tests |
 | `tests/strings.test.mjs` | EN/RU completeness and formatter samples |
 | `docs/` | Architecture, development and roadmap docs |
 | `install.ps1` / `install.cmd` | Dev installer: build, stage, swap the plugin folder in Steam |
