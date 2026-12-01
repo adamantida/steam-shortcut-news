@@ -161,11 +161,15 @@ Everything outside this list is refused before a request is made:
 - `steamdb.info/api/PatchnotesRSS/` (build numbers; the RSS path only, never
   the HTML site)
 
-The API key is redacted from cache keys, log lines and error strings.
+The API key is redacted from log lines and error strings and never appears in a
+cache key.
 
 ### Caches
 
-Backend, keyed by host plus path with the key stripped:
+Backend, keyed by host, the redacted path and — when the request carries a
+non-empty `key` or `access_token` — a non-reversible 64-bit fingerprint of that
+value. The fingerprint keeps entries per account; the raw key is never stored
+or logged. A keyless endpoint keeps one shared public entry:
 
 | Data | TTL |
 |---|---|
@@ -181,8 +185,8 @@ Backend, keyed by host plus path with the key stripped:
 
 Failures are cached too, so a broken key cannot cause a request storm: 401/403
 and 429 for 60 seconds, 5xx and network errors for 30 seconds. The HTTP cache is
-capped at 256 entries and evicts the oldest. Every request has a 15 second
-timeout. `cache_clear` empties the HTTP and emulator caches together.
+capped at `MAX_ENTRIES` (256) and evicts the oldest. Every request has a 15
+second timeout. `cache_clear` empties the HTTP and emulator caches together.
 
 Frontend: in-flight requests are deduplicated by URL with a 20 second timeout.
 The owned-games list is cached for 1 hour, keyed by `apiKey + steamid64`;
@@ -283,10 +287,15 @@ GSE/Goldberg need a schema to answer `GetAchievement`: with an empty defined
 list the call returns false and the game refuses to unlock anything. The schema
 is the array in `steam_settings\achievements.json` next to the emulator's
 `steam_api64.dll`. That DLL is looked up next to the executable first, then in
-`_storage_`, then in a sibling folder: KCD2's RUNE build keeps
-`steam_api64.dll` and `steam_emu.ini` in `Bin\Win64Shared` while the game runs
-from `Bin\Win64MasterMasterSteamPGO`, and the emulator reads its settings from
-the DLL's folder, not the exe's.
+`_storage_`, then in a sibling folder. A sibling folder is accepted only when it
+proves it owns the DLL (`steam_emu.ini` or `steam_settings`); a bare
+`steam_api64.dll` in another library folder is ignored, so the probe answers
+`dllExists: false`, the repair refuses with `no-emulator` and nothing is
+written. KCD2's RUNE build keeps `steam_api64.dll` and `steam_emu.ini` in
+`Bin\Win64Shared` while the game runs from `Bin\Win64MasterMasterSteamPGO`, and
+the emulator reads its settings from the DLL's folder, not the exe's; the
+`steam_emu.ini` is the ownership proof, so that layout still resolves. The
+deeper Unity/Unreal search is unchanged.
 
 The panel probes this read-only: the launch path from
 `appDetailsStore.GetAppDetails`, `steam_api64.dll`, whether it looks like
@@ -384,10 +393,15 @@ in-process renderer. It is installed per game from the achievements panel.
 - The overlay hooks `Present`/`Present1` as function detours from throwaway swap
   chains, so the hook is in place before the game creates its own. It never
   rewrites a swap chain vtable.
-- D3D11 is drawn with Direct2D and a small shader; D3D12 learns the game's own
-  direct queue from an `ExecuteCommandLists` detour and submits one command list
-  per frame to that queue. No second device, no second queue, no fence wait on
-  the present thread.
+- D3D11 is drawn with Direct2D and a small shader. The D3D12 renderer borrows
+  the device from the back buffer it is about to draw on (`GetDevice`) and never
+  calls `D3D12CreateDevice`; it learns the game's own direct queue from an
+  `ExecuteCommandLists` detour and submits one command list per frame to that
+  queue. Captured queues are owned COM references — at most eight,
+  deduplicated — released when the device changes (detected from the back
+  buffer) or a draw fails, and a table with no acceptable queue is cleared
+  before the next attempt. A queue that reports another device is never used.
+  No second render device, no second queue, no fence wait on the present thread.
 - The DLL compares `exe` in `overlay.json` with the host process and stops on a
   mismatch, so a shared `load_dlls` folder cannot hook the wrong game.
 - `overlay_test` bumps `testSeq`; the renderer shows a test toast only when the
@@ -402,9 +416,13 @@ With an API key the panel calls `overlay_icons`, which writes
 `load_dlls\icons.json` with Steam CDN URLs (https, Steam hosts only, up to 500
 entries). At startup the overlay downloads missing images through WinINet into
 `load_dlls\icons\<apiname>.<ext>` with a signature check, a 1 MB cap and 8 s
-timeouts. `state::icon_for` tries the schema first and then the cache; the
-watcher re-checks the manifest every ~5 s, so a sync during play is picked up
-without a restart. Without a key or offline the gray placeholder stays.
+timeouts. `state::icon_for` tries the schema first and then the cache. Schema
+icon paths are untrusted: only a plain relative path that canonicalises inside
+`steam_settings` is used, while absolute paths, `..` components, drive prefixes
+and UNC paths are refused and logged once per distinct value (at most eight
+lines); the CDN cache is then the fallback. The watcher re-checks the manifest
+every ~5 s, so a sync during play is picked up without a restart. Without a key
+or offline the gray placeholder stays.
 
 ## 8. Where the plugin hooks into Steam
 
@@ -473,7 +491,8 @@ folders are pruned automatically.
 - The whitelist refuses every other host before a request is made; binary
   downloads never go through `http.get` (Millennium transports the body as JSON).
 - No secret is logged: `key`, `access_token` and `token` are redacted from
-  messages, cache keys and error strings.
+  messages and error strings, and a cache key stores only a non-reversible
+  fingerprint of the key.
 - The plugin never writes into Steam's database and never ships or replaces
   `steam_api64.dll` or an emulator's DLLs. The only files it may create are
   `steam_settings\achievements.json`, files under `steam_settings\load_dlls`,

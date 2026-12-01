@@ -1,6 +1,6 @@
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -244,18 +244,56 @@ pub fn active_toasts() -> Vec<Toast> {
     result
 }
 
-pub fn icon_path(icon: &str) -> Option<PathBuf> {
+/// Resolve an achievement icon inside the emulator's settings folder.
+///
+/// The icon name comes from `achievements.json`, which the emulator (or
+/// anything that can write the store) controls, so it is untrusted: only a
+/// plain relative path may leave this function. An absolute path, a drive or
+/// UNC prefix, a `.`/`..` component, or a path that canonicalises outside
+/// `settings` is refused and the caller falls back to the CDN cache.
+fn icon_path_in(settings: &Path, icon: &str) -> Option<PathBuf> {
+    let icon = icon.trim();
     if icon.is_empty() {
         return None;
     }
+    let relative = Path::new(icon);
+    if relative.is_absolute()
+        || !relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
+    {
+        log_rejected_icon(icon);
+        return None;
+    }
+    let settings = std::fs::canonicalize(settings).ok()?;
+    let candidate = std::fs::canonicalize(settings.join(relative)).ok()?;
+    if !candidate.starts_with(&settings) {
+        log_rejected_icon(icon);
+        return None;
+    }
+    candidate.is_file().then_some(candidate)
+}
+
+/// One line per distinct refused icon, bounded so a store full of absolute
+/// paths cannot flood `overlay.log`; a missing file stays silent and falls back
+/// to the cache like before.
+fn log_rejected_icon(icon: &str) {
+    static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut logged = match LOGGED.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if logged.len() >= 8 || logged.iter().any(|seen| seen == icon) {
+        return;
+    }
+    logged.push(icon.to_string());
+    crate::log::write(&format!("icons: rejected path {icon:?}"));
+}
+
+pub fn icon_path(icon: &str) -> Option<PathBuf> {
     let module_dir = module_dir()?;
     let settings = module_dir.parent()?;
-    let path = settings.join(icon);
-    if path.is_file() {
-        Some(path)
-    } else {
-        None
-    }
+    icon_path_in(settings, icon)
 }
 
 /// The icon for one achievement: the emulator schema first, then the cache the
@@ -315,7 +353,22 @@ pub fn schema_icon_urls() -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::Config;
+    use super::{icon_path_in, Config};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A throwaway emulator settings folder with one real icon in it.
+    fn temp_settings(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "shcut-news-icons-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("icons")).unwrap();
+        fs::write(dir.join("icons").join("a.png"), b"icon").unwrap();
+        dir
+    }
 
     #[test]
     fn watch_ids_keeps_the_shortcut_and_real_appids_once() {
@@ -345,5 +398,53 @@ mod tests {
     fn the_host_exe_field_is_read() {
         let config: Config = serde_json::from_str(r#"{"exe":"SomeGame.exe"}"#).expect("config parses");
         assert_eq!(config.exe, "SomeGame.exe");
+    }
+
+    #[test]
+    fn an_icon_inside_the_settings_folder_resolves() {
+        let settings = temp_settings("plain");
+        let path = icon_path_in(&settings, r"icons\a.png").expect("a plain relative icon resolves");
+        assert!(path.is_file());
+        assert!(path.ends_with(Path::new(r"icons\a.png")));
+        let _ = fs::remove_dir_all(&settings);
+    }
+
+    #[test]
+    fn an_icon_path_that_escapes_the_settings_folder_is_refused() {
+        let settings = temp_settings("escape");
+        // A real file next to the settings folder, so the escaping paths are
+        // refused by the guard and not because `canonicalize` found nothing: a
+        // `..` that reaches an existing file is the honest version of the case.
+        let outside = settings.with_file_name(format!(
+            "{}-outside.png",
+            settings.file_name().unwrap().to_string_lossy()
+        ));
+        fs::write(&outside, b"outside").unwrap();
+        let name = outside.file_name().unwrap().to_string_lossy().to_string();
+        let absolute = outside.to_string_lossy().to_string();
+        for icon in [
+            format!(r"..\{name}"),
+            format!(r"icons\..\..\{name}"),
+            absolute,
+            r"C:\Windows\notepad.exe".to_string(),
+            "/etc/passwd".to_string(),
+            r"\\server\share\x.png".to_string(),
+        ] {
+            assert_eq!(
+                icon_path_in(&settings, &icon),
+                None,
+                "{icon} must not leave the settings folder"
+            );
+        }
+        let _ = fs::remove_file(&outside);
+        let _ = fs::remove_dir_all(&settings);
+    }
+
+    #[test]
+    fn a_missing_icon_falls_back_without_resolving() {
+        let settings = temp_settings("missing");
+        assert_eq!(icon_path_in(&settings, r"icons\missing.png"), None);
+        assert_eq!(icon_path_in(&settings, ""), None);
+        let _ = fs::remove_dir_all(&settings);
     }
 }

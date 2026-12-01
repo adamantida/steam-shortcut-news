@@ -58,13 +58,22 @@ struct Backend {
 }
 
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
-/// When the last attempt to build a backend failed. A game that is recreating
-/// its device fails once and recovers, so a failure is retried after a pause
-/// instead of disabling the renderer for the rest of the session.
-static FAILED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// When the last attempt to build a backend failed and how long to wait before
+/// the next one. A game that is recreating its device fails once and recovers,
+/// so a failure is retried after a pause instead of disabling the renderer for
+/// the rest of the session.
+static FAILED_AT: Mutex<Option<(std::time::Instant, std::time::Duration)>> = Mutex::new(None);
 /// A failed `GetBuffer` repeats on every frame of every toast; log it once.
 static BUFFER_WARNED: AtomicBool = AtomicBool::new(false);
-/// How long to wait before trying to build a backend again.
+/// Build stage reported when no captured queue can execute on the back buffer's
+/// device. A device recreation is the only thing that produces it, and it is
+/// also the stage that empties the captured queue table.
+const QUEUE_STAGE: &str = "queue";
+/// A recreation hands us the new queue only after the game submits on it again,
+/// so the queue stage comes back almost immediately.
+const QUEUE_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long to wait before trying to build a backend again after any other
+/// failure.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Draw one toast frame into a D3D12 swap chain. The return value answers "was
@@ -74,8 +83,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         return false;
     }
     if let Ok(failed) = FAILED_AT.lock() {
-        if let Some(at) = *failed {
-            if at.elapsed() < RETRY_AFTER {
+        if let Some((at, delay)) = *failed {
+            if at.elapsed() < delay {
                 return true;
             }
         }
@@ -111,20 +120,42 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    let stale = match guard.as_ref() {
+    let device_changed = match guard.as_ref() {
         Some(backend) => {
             // A game that applies graphics settings can recreate its device
             // while the swap chain wrapper keeps the same address, so the
             // device that owns the back buffer has to be checked as well.
+            !backend.owns(&backbuffer)
+        }
+        None => false,
+    };
+    let stale = match guard.as_ref() {
+        Some(backend) => {
             backend.swapchain != swapchain as usize
                 || backend.format != desc.BufferDesc.Format
-                || !backend.owns(&backbuffer)
+                || device_changed
         }
         None => true,
     };
     if stale {
+        // The captured queues may belong to the device that just went away, but
+        // they are not dropped here: the game has usually already submitted its
+        // first frame on the new device, so its queue is in the table and
+        // clearing would throw it away. A build that cannot use what the table
+        // holds empties it itself (`Backend::new`) and reports the queue stage,
+        // which is retried in 250 ms instead of the long pause.
+        // The device is borrowed from the back buffer the game presented; the
+        // overlay must never create a second one. This is the device the queue
+        // and every resource of the backend have to belong to.
+        let mut owner: Option<ID3D12Device> = None;
+        if backbuffer.GetDevice(&mut owner).is_err() {
+            return true;
+        }
+        let Some(game_device) = owner else {
+            return true;
+        };
         *guard = None;
-        match Backend::new(swapchain, desc.BufferDesc.Format) {
+        match Backend::new(swapchain, desc.BufferDesc.Format, &game_device) {
             Ok(backend) => {
                 crate::log::write("dx12: backend ready");
                 *guard = Some(backend);
@@ -134,8 +165,9 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
             }
             Err((step, error)) => {
                 crate::log::write(&format!("dx12 {step} failed: {error}"));
+                let delay = retry_delay(step);
                 if let Ok(mut failed) = FAILED_AT.lock() {
-                    *failed = Some(std::time::Instant::now());
+                    *failed = Some((std::time::Instant::now(), delay));
                 }
                 return true;
             }
@@ -163,28 +195,51 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         Err(error) => {
             crate::log::write(&format!("dx12 draw failed: {error}"));
             *guard = None;
+            // A failed draw can be a removed device: drop the captured queues
+            // (their device may be gone) and pause rebuilds so one broken frame
+            // cannot rebuild the backend every frame.
+            crate::hook::clear_queues();
+            if let Ok(mut failed) = FAILED_AT.lock() {
+                *failed = Some((std::time::Instant::now(), RETRY_AFTER));
+            }
         }
     }
     true
 }
 
 impl Backend {
+    /// Build the renderer on the device that owns the back buffer and on the
+    /// game's own direct queue. The overlay must never create a second device or
+    /// queue: DD2 removes a device the overlay owns, and a queue from another
+    /// device cannot execute our command lists.
     unsafe fn new(
         swapchain: *mut c_void,
         format: DXGI_FORMAT,
+        device: &ID3D12Device,
     ) -> Result<Self, (&'static str, windows::core::Error)> {
-        let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0, &mut device)
-            .map_err(|error| at("device", error))?;
-        let device = device.ok_or_else(|| at("device", windows::core::Error::from(E_FAIL)))?;
+        let queues = crate::hook::dx12_queues();
+        let facts: Vec<(bool, Option<bool>)> = queues
+            .iter()
+            .map(|candidate| (queue_is_direct(candidate), queue_on_device(candidate, device)))
+            .collect();
+        let Some(index) = choose_queue(&facts) else {
+            // No captured queue can execute on this device: the table holds the
+            // queues of the device that just went away, or it is still empty
+            // because the game has not submitted on the new device yet. The new
+            // device's render queue needs one of those slots, so the table is
+            // dropped here and the failure is reported as the queue stage.
+            return Err(queue_stage_failure());
+        };
+        if facts[index].1 != Some(true) {
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if !LOGGED.swap(true, Ordering::SeqCst) {
+                crate::log::write(
+                    "dx12: queue identity unverified, drawing on a captured direct queue",
+                );
+            }
+        }
+        let queue = queues[index].clone();
 
-        let queue = crate::hook::dx12_queues()
-            .into_iter()
-            .find(|candidate| direct_queue_on(candidate, &device))
-            .ok_or_else(|| at("queue", windows::core::Error::from(E_FAIL)))?;
-
-        let mut allocator: Option<ID3D12CommandAllocator> = None;
-        let _ = &mut allocator;
         let allocator: ID3D12CommandAllocator = device
             .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
             .map_err(|error| at("allocator", error))?;
@@ -211,7 +266,7 @@ impl Backend {
 
         let vertex = crate::render::compile("vs_5_0", "VS").map_err(|error| at("vs", error))?;
         let pixel = crate::render::compile("ps_5_0", "PS").map_err(|error| at("ps", error))?;
-        let pipeline = create_pipeline(&device, &root_signature, &vertex, &pixel, format)
+        let pipeline = create_pipeline(device, &root_signature, &vertex, &pixel, format)
             .map_err(|error| at("pipeline", error))?;
 
         let list: ID3D12GraphicsCommandList = device
@@ -223,13 +278,13 @@ impl Backend {
             .CreateFence(0, D3D12_FENCE_FLAG_NONE)
             .map_err(|error| at("fence", error))?;
 
-        let srv_heap = create_heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true)
+        let srv_heap = create_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true)
             .map_err(|error| at("srv heap", error))?;
-        let rtv_heap = create_heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false)
+        let rtv_heap = create_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false)
             .map_err(|error| at("rtv heap", error))?;
 
         Ok(Self {
-            device,
+            device: device.clone(),
             queue,
             allocator,
             list,
@@ -460,6 +515,28 @@ fn at(step: &'static str, error: windows::core::Error) -> (&'static str, windows
     (step, error)
 }
 
+/// How long the renderer stays out of the frame after a build failed at
+/// `stage`. The queue stage is the one a device recreation produces: the game
+/// captures its new render queue on the next submit, so that attempt comes back
+/// in a quarter of a second. Every other stage is a real failure and keeps the
+/// long pause, so one broken frame cannot rebuild the backend every frame.
+fn retry_delay(stage: &str) -> std::time::Duration {
+    if stage == QUEUE_STAGE {
+        QUEUE_RETRY_AFTER
+    } else {
+        RETRY_AFTER
+    }
+}
+
+/// The queue stage failure: no captured queue can execute on the back buffer's
+/// device. Those queues belong to the device that is gone (or the table is full
+/// of them), so it is emptied before the error is returned: the new device's
+/// render queue needs one of the slots.
+fn queue_stage_failure() -> (&'static str, windows::core::Error) {
+    crate::hook::clear_queues();
+    at(QUEUE_STAGE, windows::core::Error::from(E_FAIL))
+}
+
 /// Which back buffer the next `Present` will flip to.
 ///
 /// `IDXGISwapChain3::GetCurrentBackBufferIndex` answers this directly. A
@@ -489,17 +566,38 @@ unsafe fn current_back_buffer(
     index
 }
 
-fn direct_queue_on(queue: &ID3D12CommandQueue, device: &ID3D12Device) -> bool {
+/// Whether a captured queue is a direct (render) queue.
+fn queue_is_direct(queue: &ID3D12CommandQueue) -> bool {
+    unsafe { queue.GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT }
+}
+
+/// Whether a queue answers `GetDevice` with the back buffer's device. `None`
+/// means the queue refused the query (a proxy queue); that is unknown, not a
+/// mismatch.
+fn queue_on_device(queue: &ID3D12CommandQueue, device: &ID3D12Device) -> Option<bool> {
     unsafe {
-        if queue.GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT {
-            return false;
-        }
         let mut owner: Option<ID3D12Device> = None;
         if queue.GetDevice(&mut owner).is_err() {
-            return false;
+            return None;
         }
-        owner.map(|owner| owner.as_raw() == device.as_raw()).unwrap_or(false)
+        owner.map(|owner| owner.as_raw() == device.as_raw())
     }
+}
+
+/// Which captured queue to draw on, from `(is_direct, same_device)` facts.
+/// The identity match wins; an unverified direct queue is the fallback (proxy
+/// queues do not answer `GetDevice`). A queue that answers with another device
+/// is never used: our command list belongs to the back buffer's device and a
+/// foreign queue cannot execute it.
+fn choose_queue(candidates: &[(bool, Option<bool>)]) -> Option<usize> {
+    candidates
+        .iter()
+        .position(|candidate| candidate.0 && candidate.1 == Some(true))
+        .or_else(|| {
+            candidates
+                .iter()
+                .position(|candidate| candidate.0 && candidate.1.is_none())
+        })
 }
 
 unsafe fn create_heap(
@@ -508,8 +606,6 @@ unsafe fn create_heap(
     count: u32,
     shader_visible: bool,
 ) -> windows::core::Result<ID3D12DescriptorHeap> {
-        let mut heap: Option<ID3D12DescriptorHeap> = None;
-        let _ = &mut heap;
         let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
             Type: kind,
             NumDescriptors: count,
@@ -603,8 +699,6 @@ unsafe fn create_pipeline(
         Quality: 0,
     };
 
-    let mut pipeline: Option<ID3D12PipelineState> = None;
-    let _ = &mut pipeline;
     let pipeline: ID3D12PipelineState = device.CreateGraphicsPipelineState(&desc)?;
     Ok(pipeline)
 }
@@ -691,9 +785,78 @@ mod tests {
     }
 
     #[test]
+    fn the_queue_policy_prefers_the_back_buffer_device() {
+        use super::choose_queue;
+        assert_eq!(choose_queue(&[]), None);
+        assert_eq!(
+            choose_queue(&[(true, Some(false)), (true, Some(true))]),
+            Some(1),
+            "the queue that answers GetDevice with the back buffer's device wins"
+        );
+        assert_eq!(
+            choose_queue(&[(false, Some(true)), (true, Some(true))]),
+            Some(1),
+            "a compute queue is never the render queue"
+        );
+        assert_eq!(
+            choose_queue(&[(true, None), (true, Some(false))]),
+            Some(0),
+            "an unverified direct queue beats one known to belong to another device"
+        );
+        assert_eq!(
+            choose_queue(&[(true, Some(false))]),
+            None,
+            "a queue known to belong to another device is never used"
+        );
+        assert_eq!(choose_queue(&[(false, Some(true))]), None);
+    }
+
+    #[test]
     fn the_toast_bitmap_is_premultiplied_bgra() {
         // `toast_image` paints a WIC bitmap as premultiplied BGRA and the pixel
         // shader samples it without a swizzle, so the texture format must match.
         assert_eq!(TOAST_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+
+    #[test]
+    fn only_the_queue_stage_retries_in_a_quarter_of_a_second() {
+        use super::{retry_delay, QUEUE_RETRY_AFTER, QUEUE_STAGE, RETRY_AFTER};
+        assert_eq!(QUEUE_RETRY_AFTER, std::time::Duration::from_millis(250));
+        assert_eq!(RETRY_AFTER, std::time::Duration::from_secs(10));
+        assert_eq!(
+            retry_delay(QUEUE_STAGE),
+            QUEUE_RETRY_AFTER,
+            "a device recreation must not leave the overlay dark for the long pause"
+        );
+        for stage in [
+            "allocator",
+            "root signature",
+            "vs",
+            "ps",
+            "pipeline",
+            "command list",
+            "fence",
+            "srv heap",
+            "rtv heap",
+        ] {
+            assert_eq!(
+                retry_delay(stage),
+                RETRY_AFTER,
+                "{stage} keeps the long pause"
+            );
+        }
+    }
+
+    #[test]
+    fn the_queue_stage_empties_the_table_and_comes_back_quickly() {
+        use super::{queue_stage_failure, retry_delay, QUEUE_RETRY_AFTER, QUEUE_STAGE};
+        // The failure reported when no captured queue belongs to the back
+        // buffer's device. The table is emptied before the error leaves, so the
+        // game's next submit can fill it with the new device's queue instead of
+        // finding every slot taken by a queue that is gone.
+        let (stage, _) = queue_stage_failure();
+        assert_eq!(stage, QUEUE_STAGE);
+        assert_eq!(retry_delay(stage), QUEUE_RETRY_AFTER);
+        assert!(crate::hook::dx12_queues().is_empty());
     }
 }

@@ -134,9 +134,51 @@ local function reason_for(status)
     return "http_error"
 end
 
+---The raw API key in a query string, nil for a public endpoint. Only the cache
+---key consumes the value; it is never logged and never stored.
+---@param path string
+---@return string|nil
+local function secret_value(path)
+    local value = string.match(path, "[?&]key=([^&]*)")
+    if value == nil then
+        value = string.match(path, "[?&]access_token=([^&]*)")
+    end
+    if value == nil or value == "" then
+        return nil
+    end
+    return value
+end
+
+---Non-reversible 64-bit fingerprint of a secret, rendered as 16 hex digits:
+---two independent 32-bit passes (djb2 and sdbm) so the cache partition cannot
+---be targeted through a known 32-bit value. Two accounts must not share a cache
+---entry, but the key itself must never appear in the table. The 16-bit quarters
+---keep string.format("%x") inside a C long.
+---@param value string
+---@return string
+local function fingerprint(value)
+    local first = 5381
+    local second = 0
+    for index = 1, #value do
+        local byte = string.byte(value, index)
+        first = (first * 33 + byte) % 4294967296
+        second = (second * 65599 + byte) % 4294967296
+    end
+    return string.format(
+        "%04x%04x%04x%04x",
+        math.floor(first / 65536),
+        first % 65536,
+        math.floor(second / 65536),
+        second % 65536
+    )
+end
+
 ---Cache key without the API key, so the secret never lands in logs or keys.
+---The fingerprint splits the cache per account without revealing either key.
 local function cache_key(host, path)
-    return host .. redact(path)
+    local secret = secret_value(path)
+    local suffix = secret and ("#" .. fingerprint(secret)) or ""
+    return host .. redact(path) .. suffix
 end
 
 local function cache_size()
@@ -358,6 +400,7 @@ end
 M.redact = redact
 M.ttl_for = ttl_for
 M.negative_ttl = negative_ttl
+M.fingerprint = fingerprint
 M.MAX_ENTRIES = MAX_ENTRIES
 M.MAX_FAILURE_BODY = MAX_FAILURE_BODY
 

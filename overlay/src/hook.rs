@@ -13,6 +13,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use windows::core::{w, Interface};
 use windows::Win32::Foundation::{E_FAIL, HMODULE, HWND};
 use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE};
@@ -71,10 +72,87 @@ static EXECUTE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 /// The command queues a D3D12 game submits on. `GetDevice` refuses the
 /// `ID3D12CommandQueue` IID, so they are learned from `ExecuteCommandLists` and
-/// only wrapped here, outside the queue call itself. Several are kept because a
-/// title submits on a compute or copy queue first and the renderer needs the
-/// direct one that owns the back buffer.
-static QUEUES: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
+/// the one reference is taken there, inside the queue's own call, while `this`
+/// is still alive. Several are kept because a title submits on a compute or copy
+/// queue first and the renderer needs the direct one that owns the back buffer.
+///
+/// Lifetime rule: every captured queue is owned, not borrowed. `insert` takes
+/// exactly one COM reference while the queue is alive inside its own call, and
+/// `clear_queues` drops every reference when the game replaces its device. The
+/// detour never calls `QueryInterface`, `GetDesc` or `GetDevice`, and the
+/// renderer never turns a stored raw address back into an interface, so a queue
+/// the game has already released cannot be used again.
+const MAX_QUEUES: usize = 8;
+
+/// Which raw addresses are captured, and in which slot. Kept apart from the COM
+/// references so capacity, dedupe and clearing are testable without a device.
+struct QueueSlots {
+    slots: [usize; MAX_QUEUES],
+}
+
+impl QueueSlots {
+    const fn new() -> Self {
+        Self {
+            slots: [0; MAX_QUEUES],
+        }
+    }
+
+    /// Reserve a slot for a queue address. `None` means the address is already
+    /// captured or the table is full; a duplicate must not add a second
+    /// reference.
+    fn reserve(&mut self, pointer: usize) -> Option<usize> {
+        if pointer == 0 || self.slots.contains(&pointer) {
+            return None;
+        }
+        let index = self.slots.iter().position(|slot| *slot == 0)?;
+        self.slots[index] = pointer;
+        Some(index)
+    }
+
+    fn clear(&mut self) {
+        self.slots = [0; MAX_QUEUES];
+    }
+}
+
+struct QueueTable {
+    slots: QueueSlots,
+    queues: [Option<ID3D12CommandQueue>; MAX_QUEUES],
+}
+
+impl QueueTable {
+    const fn new() -> Self {
+        Self {
+            slots: QueueSlots::new(),
+            queues: [const { None }; MAX_QUEUES],
+        }
+    }
+
+    /// Take the one reference the table owns on a queue seen inside its own
+    /// `ExecuteCommandLists` call. `clone` is an `AddRef` (an atomic increment),
+    /// not a driver call, and the pointer is the live `this` of the call we are
+    /// in, so the object cannot be gone yet.
+    fn insert(&mut self, pointer: *mut c_void) -> bool {
+        let Some(index) = self.slots.reserve(pointer as usize) else {
+            return false;
+        };
+        let borrowed = unsafe { ID3D12CommandQueue::from_raw(pointer) };
+        self.queues[index] = Some(borrowed.clone());
+        std::mem::forget(borrowed);
+        true
+    }
+
+    fn snapshot(&self) -> Vec<ID3D12CommandQueue> {
+        self.queues.iter().flatten().cloned().collect()
+    }
+
+    fn clear(&mut self) {
+        // Dropping the interfaces releases the references they own.
+        self.queues = [const { None }; MAX_QUEUES];
+        self.slots.clear();
+    }
+}
+
+static QUEUES: Mutex<QueueTable> = Mutex::new(QueueTable::new());
 
 thread_local! {
     static IN_PRESENT: Cell<bool> = Cell::new(false);
@@ -85,20 +163,23 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::SeqCst)
 }
 
-/// The D3D12 command queues seen so far. Each wrapper adds its own reference
-/// and the caller releases it normally.
+/// The D3D12 command queues seen so far. Each returned wrapper owns its own
+/// reference and the caller releases it normally.
 pub fn dx12_queues() -> Vec<ID3D12CommandQueue> {
-    let mut result = Vec::new();
-    for slot in QUEUES.iter() {
-        let raw = slot.load(Ordering::SeqCst) as *mut c_void;
-        if raw.is_null() {
-            continue;
-        }
-        let borrowed = unsafe { ID3D12CommandQueue::from_raw(raw) };
-        result.push(borrowed.clone());
-        std::mem::forget(borrowed);
+    match QUEUES.lock() {
+        Ok(table) => table.snapshot(),
+        Err(poisoned) => poisoned.into_inner().snapshot(),
     }
-    result
+}
+
+/// Forget every captured queue. Called when a rebuild cannot use any queue the
+/// table holds (the old queues belong to the device that is gone, and the new
+/// one's queue needs a free slot) and when a draw fails.
+pub fn clear_queues() {
+    match QUEUES.lock() {
+        Ok(mut table) => table.clear(),
+        Err(poisoned) => poisoned.into_inner().clear(),
+    }
 }
 
 /// Detour the `Present` of the legacy D3D11 swap chain class. Modern flip-model
@@ -437,23 +518,15 @@ unsafe extern "system" fn execute_command_lists_detour(
     count: u32,
     lists: *const *mut c_void,
 ) {
-    // Nothing but atomic stores: touching a queue object from inside its own
-    // call (a QueryInterface, for instance) is what crashed DD2.
+    // One `AddRef` under the table lock and nothing else: touching a queue
+    // object from inside its own call (a QueryInterface, for instance) is what
+    // crashed DD2. The lock is held only for the insert.
     if !this.is_null() {
-        let ptr = this as usize;
-        for slot in QUEUES.iter() {
-            let current = slot.load(Ordering::SeqCst);
-            if current == ptr {
-                break;
-            }
-            if current == 0
-                && slot
-                    .compare_exchange(0, ptr, Ordering::SeqCst, Ordering::SeqCst)
-                    .is_ok()
-            {
-                break;
-            }
-        }
+        let mut table = match QUEUES.lock() {
+            Ok(table) => table,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let _ = table.insert(this);
     }
     let original = EXECUTE_ORIGINAL.load(Ordering::SeqCst);
     if original == 0 {
@@ -492,12 +565,28 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_capture_keeps_a_bounded_number_of_queues() {
-        assert!(super::QUEUES.len() >= 2, "a game may submit on several queues");
+    fn the_queue_capture_is_bounded_and_deduplicated() {
+        use super::{QueueSlots, MAX_QUEUES};
+        let mut slots = QueueSlots::new();
         assert_eq!(
-            super::QUEUES.len(),
-            8,
+            MAX_QUEUES, 8,
             "a full table would silently drop the render queue"
+        );
+        assert_eq!(slots.reserve(1), Some(0));
+        assert_eq!(slots.reserve(1), None, "the same queue is captured once");
+        for pointer in 2..=MAX_QUEUES {
+            assert!(slots.reserve(pointer).is_some(), "slot for {pointer}");
+        }
+        assert_eq!(
+            slots.reserve(MAX_QUEUES + 1),
+            None,
+            "a full table must not overwrite"
+        );
+        slots.clear();
+        assert_eq!(
+            slots.reserve(MAX_QUEUES + 1),
+            Some(0),
+            "clear() frees a slot for the new device"
         );
     }
 }

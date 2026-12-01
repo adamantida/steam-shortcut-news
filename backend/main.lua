@@ -573,31 +573,42 @@ local function read_emulator_progress(appid)
     }
 end
 
----The emulator's steam_api64.dll (or steam_api.dll). It normally sits next to
----the executable, but some builds keep it in a sibling folder: KCD2's RUNE
----release puts steam_api64.dll in Bin\Win64Shared while the game runs from
----Bin\Win64MasterMasterSteamPGO. The DLL folder is also where that emulator
----reads steam_emu.ini and steam_settings, so the schema has to go there.
----@param exe_dir string
----@return string|nil
+---A folder proves emulator ownership only when it carries the emulator's own
+---config (steam_emu.ini) or its steam_settings store. A bare DLL can belong to
+---another library game, so it never answers on its own.
+---@param dir string|nil
+---@return boolean
+local function proves_ownership(dir)
+    if type(dir) ~= "string" or dir == "" then
+        return false
+    end
+    return path_exists(path_join(dir, "steam_emu.ini"))
+        or path_exists(path_join(dir, "steam_settings"))
+end
+
 ---Look for the emulator DLL in the layouts repacks actually use: Unity keeps
 ---it under <Game>_Data\Plugins\x86_64, Unreal under
 ---Engine\Binaries\ThirdParty\Steamworks\<version>\Win64. Both sit deeper than
 ---the sibling scan above. Bounded: only known folder names are tried and
 ---fs.list results are capped, so a huge library never turns into a full walk.
+---An answer counts only when the scanned ancestor, the DLL's own folder or the
+---exe's folder proves ownership; a deep exe must not resolve a DLL outside its
+---game folder.
 ---@param exe_dir string
 ---@return string|nil
 local function find_nested_emulator(exe_dir)
     local names = { "steam_api64.dll", "steam_api.dll" }
 
-    local function try(dir)
+    local function try(dir, ancestor)
         if type(dir) ~= "string" or dir == "" then
             return nil
         end
         for _, name in ipairs(names) do
             local candidate = path_join(dir, name)
             if path_exists(candidate) then
-                return candidate
+                if proves_ownership(dir) or proves_ownership(ancestor) or proves_ownership(exe_dir) then
+                    return candidate
+                end
             end
         end
         return nil
@@ -626,7 +637,7 @@ local function find_nested_emulator(exe_dir)
         local base = string.match(child, "([^\\/]+)$") or child
         if string.match(base, "_Data$") then
             for _, tail in ipairs({ "Plugins\\x86_64", "Plugins\\x86", "Plugins" }) do
-                local found = try(path_join(child, tail))
+                local found = try(path_join(child, tail), exe_dir)
                 if found then
                     return found
                 end
@@ -640,7 +651,7 @@ local function find_nested_emulator(exe_dir)
     for _ = 1, 3 do
         local engine = path_join(root, "Engine\\Binaries\\ThirdParty\\Steamworks")
         for _, child in ipairs(list_dirs(engine)) do
-            local found = try(path_join(child, "Win64")) or try(child)
+            local found = try(path_join(child, "Win64"), root) or try(child, root)
             if found then
                 return found
             end
@@ -654,6 +665,13 @@ local function find_nested_emulator(exe_dir)
     return nil
 end
 
+---The emulator's steam_api64.dll (or steam_api.dll). It normally sits next to
+---the executable, but some builds keep it in a sibling folder: KCD2's RUNE
+---release puts steam_api64.dll in Bin\Win64Shared while the game runs from
+---Bin\Win64MasterMasterSteamPGO. The DLL folder is also where that emulator
+---reads steam_emu.ini and steam_settings, so the schema has to go there.
+---@param exe_dir string
+---@return string|nil
 local function find_emulator_dll(exe_dir)
     if type(exe_dir) ~= "string" or exe_dir == "" then
         return nil
@@ -679,6 +697,8 @@ local function find_emulator_dll(exe_dir)
     -- can hold a whole library, so only a handful of candidate folders are
     -- probed. fs.list is used when the client exposes it; the fixed names cover
     -- the known layouts (Unreal Bin\Win64Shared, _storage_, plain bin folders).
+    -- Only a folder that proves ownership (steam_emu.ini or steam_settings) may
+    -- answer; a bare DLL can belong to a sibling game.
     local parent = path_dirname(exe_dir)
     if not parent then
         return nil
@@ -705,7 +725,6 @@ local function find_emulator_dll(exe_dir)
         end
     end
 
-    local fallback = nil
     local checked = 0
     for _, dir in ipairs(candidates) do
         checked = checked + 1
@@ -717,13 +736,11 @@ local function find_emulator_dll(exe_dir)
                 local candidate = path_join(dir, name)
                 if path_exists(candidate) then
                     -- A folder with steam_emu.ini or steam_settings is the one
-                    -- the emulator actually owns; prefer it over a stray copy.
-                    if path_exists(path_join(dir, "steam_emu.ini"))
-                        or path_exists(path_join(dir, "steam_settings")) then
+                    -- the emulator actually owns. A bare DLL in a sibling
+                    -- folder can belong to another library game, so it never
+                    -- wins: the schema write would land in that game.
+                    if proves_ownership(dir) then
                         return candidate
-                    end
-                    if not fallback and name == "steam_api64.dll" then
-                        fallback = candidate
                     end
                 end
             end
@@ -734,7 +751,7 @@ local function find_emulator_dll(exe_dir)
     if nested then
         return nested
     end
-    return fallback
+    return nil
 end
 
 ---Explain how a shortcut's game talks to the local emulator and what is missing
