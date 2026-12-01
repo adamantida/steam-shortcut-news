@@ -100,6 +100,8 @@ local function backend_files()
             "backend/steam.lua",
             "backend/emulator_formats.lua",
             "backend/emulators.lua",
+            "backend/base64.lua",
+            "backend/data.lua",
         }
     end
     return resolved

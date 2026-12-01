@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.8.1-e4a74a?style=flat-square" alt="Release 0.8.1"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.0-e4a74a?style=flat-square" alt="Release 0.9.0"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -72,12 +72,15 @@ The installer runs `pnpm install`, builds the bundle, copies the plugin into `mi
 | Hidden achievements | Show achievements Steam hides behind a spoiler. | off |
 | Read local emulator stores | Read progress from GSE, Goldberg, RUNE, CODEX and OnlineFix. Read-only. | on |
 | Achievement toasts | Show a client toast when a watched store earns something while the shortcut page is open. | on |
+| Sound in the Steam window | Play the notification sound with that toast, and in the overlay. **Choose WAV…** replaces the default sound everywhere the overlay is installed; **Restore default** brings it back. | on |
 | Clear cache | Drop the backend HTTP cache and the resolver's in-memory caches. | — |
 | Reset emulator fixes / game matches / settings | Forget the per-game decisions, the stored AppID mappings or every setting. | — |
 
 Per-game overrides live on the full page: any shortcut can be pointed at a Steam AppID by hand, with a warning when the AppID is a DLC or a non-game app.
 
 The API key is kept in the Steam client's local storage — the same place steam-easygrid keeps its SteamGridDB key — and is only ever sent to `api.steampowered.com` through the plugin's own Lua backend, which strips it from cache keys and log lines.
+
+The plugin keeps its own copies in `%APPDATA%\shcut-news`: the custom sound, a registry of installed games, and per-game copies of achievement progress, the icon manifest and art, and the overlay config. Settings → **Plugin data** shows the folder, the size and every game, and can clear the copies. Removing the overlay from a game never deletes them, and the panel falls back to the copy (marked "plugin copy") when the emulator store is empty; **Restore to Goldberg** writes it back.
 
 ## Limits
 
@@ -90,7 +93,9 @@ The API key is kept in the Steam client's local storage — the same place steam
 - Automatic matching treats a lone `X`, `V` or `I` as part of the title, not as a sequel number: "Mega Man X" will not auto-match "Mega Man 10".
 - The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll` or an emulator's own DLLs. Files it can create, each after an explicit confirmation, are `steam_settings\achievements.json`, the overlay files under `steam_settings\load_dlls`, and — only for emulators without `load_dlls` — a `dxgi.dll` proxy next to the game exe.
 - The `dxgi.dll` proxy is 64-bit only, never overwrites a foreign `dxgi.dll` (ReShade and similar) and keeps forwarding every system dxgi export. It is why RUNE, CODEX and the regular Goldberg build can load the overlay at all.
-- The in-game renderer draws D3D11 and D3D12. Vulkan titles keep the Steam-client toast; the implicit layer is planned for 0.9.0.
+- The in-game renderer draws D3D11 and D3D12. Vulkan titles keep the Steam-client toast; the implicit layer is planned for 0.10.0.
+- A custom notification sound must be a `.wav` of at most 2 MB (the overlay plays it through WinMM). The plugin does not scale the volume: the toast is either on or off.
+- The copies in `%APPDATA%\shcut-news` are a backup and a display source, never the file the emulator reads. If the game folder is deleted, the copy survives; if the emulator store is deleted, the panel shows the copy until you restore it.
 - A D3D12 title is hooked through the same `Present` detour: the overlay learns the game's own direct command queue and submits one small command list before the flip. It never creates a second device and never blocks the present thread.
 - HDR and 10-bit swap chains are drawn in the game's format, but the toast bitmap is plain BGRA, so on such a chain the card may look slightly different from the D3D11 path.
 - Store screenshots and trailers are not shown yet. If Steam changes the app-page layout, the block falls back to a floating card in the corner.

@@ -3,18 +3,42 @@
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
 release changed and why, followed by what is next.
 
-## Current: 0.8.1
+## Current: 0.9.0
 
-The plugin UI moved onto a neutral black palette: the surfaces carry no hue, the
-general accent is neutral white, and gold is reserved for achievements. The news
-page fills the window, text-only news posts fall back to the game's store header
-art, and the narrow plugin settings panel stacks its wide rows so nothing
-overflows. The emulator schema write now follows the emulator's DLL (KCD2's RUNE
-build keeps it in `Bin\Win64Shared`), which is where it used to fail. The
-in-game toast springs in over 420 ms, lives 6 s, and draws rotating gold rays and
-a pulsing ring for rare unlocks.
+The plugin keeps its own data in `%APPDATA%\shcut-news` instead of scattering it
+into game folders: a per-game copy of achievement progress, the icon manifest and
+art, a mirror of the overlay config, and a registry of installed games. The panel
+shows that copy (marked "plugin copy") when every emulator store is empty, and
+**Restore to Goldberg** writes it back with a backup. The notification sound can
+be replaced from the settings: the WAV is validated, stored once in the data
+root, and copied into every installed game, so the overlay picks it up without a
+restart and the Steam-window toast plays the same bytes.
 
 ## Release history
+
+### 0.9.0 — plugin data folder and custom notification sound
+
+- `backend/data.lua` owns `%APPDATA%\shcut-news`: `sound.wav`/`sound.json`,
+  `installs.json` and one folder per shortcut with `achievements.json`,
+  `meta.json`, `icons.json`, `icons\` and `overlay.json`. JSON writes are
+  atomic; binary files bypass the UTF-8 text helpers.
+- `read_emulator_achievements` mirrors every non-empty emulator read into the
+  copy and answers from it (`source: "plugin"`, `cached: true`) when all stores
+  are empty, so the panel keeps showing the last known progress.
+- `data_status` / `data_clear` / `data_restore` back the new **Plugin data**
+  settings card and the side panel's **Restore to Goldberg** action; removing the
+  overlay never deletes the copies.
+- `overlay_install` registers the install, mirrors `overlay.json` and restores
+  the icon manifest/art from the copy when `load_dlls` lost them;
+  `overlay_icons` mirrors what it writes.
+- `sound_set` / `sound_reset` / `sound_get` / `overlay_refresh` plus
+  `backend/base64.lua` replace the notification sound: `RIFF`/`WAVE` only, at
+  most 2 MB, name sanitised, copied byte for byte into every installed game.
+- Settings gains a **Sound** card (toggle, WAV picker, Play, Restore default,
+  status line) and a **Plugin data** card (root, size, per-game rows, clear).
+- The Steam-window toast plays the same sound (new `toastSound` setting).
+- Fixed a latent 32-bit Lua bug: AppIDs above 2³¹ were formatted with `%d` and
+  truncated, which broke realistic shortcut AppIDs.
 
 ### 0.8.1 — black UI, news thumbnails and a finished toast
 
@@ -234,7 +258,15 @@ a pulsing ring for rare unlocks.
 
 ## Next
 
-### Vulkan games (0.9.0)
+### Patch notes and versions (0.9.1)
+
+Issue #29. The Updates tab reads SteamDB's `PatchnotesRSS` (new whitelist entry,
+10-minute TTL) so build numbers show up even when the developer posts nothing to
+Steam news, and falls back to the Steam feed when SteamDB refuses. A version can
+be recorded per shortcut, manually or from the latest build, and a newer build
+raises a badge and one client toast.
+
+### Vulkan games (0.10.0)
 
 An implicit Vulkan layer registered under
 `HKEY_CURRENT_USER\SOFTWARE\Khronos\Vulkan\ImplicitLayers`, gated on

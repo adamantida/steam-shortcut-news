@@ -1,12 +1,22 @@
 import { DialogButton, Dropdown, Field, TextField, Toggle } from "@steambrew/client";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { clearApiCaches } from "../core/api";
 import { clearContextCache, getContext } from "../core/context";
 import { clearEmulatorFixes } from "../core/emulator-schema";
 import { openNewsPage } from "../core/navigation";
+import { overlayRefresh } from "../core/overlay";
+import { clearPluginData, pluginDataStatus, type PluginDataStatus } from "../core/plugin-data";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
+import {
+    playNotificationSound,
+    resetSound,
+    setCustomSound,
+    soundStatus,
+    type SoundStatusResult,
+} from "../core/sound";
 import { defaultConfig, saveConfig, saveMapping } from "../core/store";
-import { ACCENT, DANGER, MUTED, RADIUS_ICON, SPACE, SUCCESS, TYPE } from "../core/theme";
+import type { UiStrings } from "../core/strings";
+import { ACCENT, BORDER_SOFT, DANGER, FAINT, MUTED, RADIUS_ICON, SPACE, SUCCESS, TEXT, TYPE } from "../core/theme";
 import type { UnlockEvent } from "../core/unlocks";
 import { useClientLanguage, useUiStrings } from "../core/use-language";
 import { useConfig } from "../core/use-store";
@@ -57,6 +67,28 @@ const belowStackStyle: React.CSSProperties = {
 };
 
 type KeyTest = { kind: "idle" | "testing" | "ok" | "error"; message: string };
+
+type Notice = { error: boolean; text: string };
+
+/** Every reason the sound callables can answer with, in plain words. */
+function soundFailureText(ui: UiStrings, reason: string): string {
+    switch ((reason || "").trim().toLowerCase()) {
+        case "too-big":
+            return ui.soundTooBig;
+        case "not-wav":
+            return ui.soundNotWav;
+        case "read-failed":
+            return ui.soundReadFailed;
+        case "no-appdata":
+            return ui.soundNoAppData;
+        case "write-failed":
+            return ui.soundWriteFailed;
+        case "invalid-answer":
+            return ui.soundLoadFailed;
+        default:
+            return ui.soundUnavailable;
+    }
+}
 
 /** One settings card; rows are separated by the shared hairline divider. */
 function SettingsGroup(props: { children: React.ReactNode }): JSX.Element {
@@ -110,8 +142,15 @@ export function SettingsContent(): JSX.Element {
     const [keyDraft, setKeyDraft] = useState(config.apiKey);
     const [test, setTest] = useState<KeyTest>({ kind: "idle", message: "" });
     const [status, setStatus] = useState<string | null>(null);
-    const [confirm, setConfirm] = useState<"mapping" | "settings" | null>(null);
+    const [confirm, setConfirm] = useState<"mapping" | "settings" | "data" | null>(null);
     const [toastPreview, setToastPreview] = useState<UnlockEvent | null>(null);
+    const [sound, setSound] = useState<SoundStatusResult | null>(null);
+    const [soundBusy, setSoundBusy] = useState(false);
+    const [soundMessage, setSoundMessage] = useState<Notice | null>(null);
+    const [pluginData, setPluginData] = useState<PluginDataStatus | null>(null);
+    const [dataBusy, setDataBusy] = useState(false);
+    const [dataMessage, setDataMessage] = useState<Notice | null>(null);
+    const soundInput = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         setKeyDraft(config.apiKey);
@@ -128,10 +167,111 @@ export function SettingsContent(): JSX.Element {
         };
     }, [toastPreview]);
 
+    // The sound and the data root live in the backend; read both once the panel opens.
+    useEffect(() => {
+        let alive = true;
+        void soundStatus().then((result) => {
+            if (alive) {
+                setSound(result);
+            }
+        });
+        void pluginDataStatus().then((result) => {
+            if (alive) {
+                setPluginData(result);
+            }
+        });
+        return (): void => {
+            alive = false;
+        };
+    }, []);
+
     const update = (patch: Partial<typeof config>): void => {
         saveConfig({ ...config, ...patch });
         setStatus(null);
         setConfirm(null);
+    };
+
+    const refreshSound = async (): Promise<void> => {
+        setSound(await soundStatus());
+    };
+
+    const refreshData = async (): Promise<void> => {
+        setPluginData(await pluginDataStatus());
+    };
+
+    // The overlay copies the notification WAV into every game folder, so a sound
+    // change (and the on/off toggle) has to refresh those installs.
+    const syncOverlaySound = async (): Promise<void> => {
+        await overlayRefresh(config.toastSound);
+    };
+
+    const updateSoundToggle = (value: boolean): void => {
+        update({ toastSound: value });
+        void overlayRefresh(value);
+    };
+
+    const chooseSoundFile = (): void => {
+        soundInput.current?.click();
+    };
+
+    const onSoundFile = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
+        const file = event.currentTarget.files?.[0] ?? null;
+        // Let the same file be picked again after an error.
+        event.currentTarget.value = "";
+        if (!file) {
+            return;
+        }
+        setSoundBusy(true);
+        setSoundMessage(null);
+        const result = await setCustomSound(file);
+        setSoundBusy(false);
+        if (result.ok) {
+            setSound({
+                ok: true,
+                custom: result.custom,
+                name: result.name,
+                bytes: result.bytes,
+                installs: result.installs,
+                path: "",
+            });
+            setSoundMessage({ error: false, text: ui.soundSaved(result.installs) });
+            await syncOverlaySound();
+            await refreshData();
+        } else {
+            setSoundMessage({ error: true, text: soundFailureText(ui, result.reason ?? "") });
+        }
+    };
+
+    const playSound = (): void => {
+        void playNotificationSound();
+    };
+
+    const restoreDefaultSound = async (): Promise<void> => {
+        setSoundBusy(true);
+        setSoundMessage(null);
+        const result = await resetSound();
+        setSoundBusy(false);
+        if (result.ok) {
+            setSoundMessage({ error: false, text: ui.soundResetDone });
+            await refreshSound();
+            await syncOverlaySound();
+            await refreshData();
+        } else {
+            setSoundMessage({ error: true, text: soundFailureText(ui, result.reason ?? "") });
+        }
+    };
+
+    const clearCopies = async (): Promise<void> => {
+        setDataBusy(true);
+        const result = await clearPluginData();
+        setDataBusy(false);
+        setConfirm(null);
+        if (result.ok) {
+            setDataMessage({ error: false, text: ui.dataCleared(result.removed, ui.bytes(result.bytes)) });
+            await refreshData();
+        } else {
+            setDataMessage({ error: true, text: ui.dataClearFailed });
+        }
     };
 
     const saveAndTest = async (): Promise<void> => {
@@ -217,6 +357,15 @@ export function SettingsContent(): JSX.Element {
         lineHeight: 1.45,
     };
 
+    // Name · size · N games, or the reason the backend could not answer.
+    const soundDescriptionText = sound === null
+        ? ui.checking
+        : sound.ok === false
+          ? soundFailureText(ui, sound.reason ?? "")
+          : sound.custom
+            ? ui.soundStatusText(sound.name || ui.soundDefault, ui.bytes(sound.bytes), sound.installs)
+            : ui.soundDefault;
+
     return (
         <div style={stackStyle}>
             <SettingsGroup>
@@ -285,6 +434,160 @@ export function SettingsContent(): JSX.Element {
                     <DialogButton className="scn-button" onClick={showTestToast}>
                         {ui.showTestToast}
                     </DialogButton>
+                </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup>
+                <SettingRow label={ui.soundLabel} description={ui.soundDescription}>
+                    <Toggle value={config.toastSound} onChange={(value: boolean) => updateSoundToggle(value)} />
+                </SettingRow>
+                <SettingRow label={ui.soundCustomLabel} description={soundDescriptionText} layout="below">
+                    <div style={belowStackStyle}>
+                        <div style={actionsStyle}>
+                            <input
+                                ref={soundInput}
+                                type="file"
+                                accept=".wav,audio/wav"
+                                style={{ display: "none" }}
+                                onChange={(event) => void onSoundFile(event)}
+                            />
+                            <DialogButton className="scn-button" onClick={chooseSoundFile} disabled={soundBusy}>
+                                {ui.soundChoose}
+                            </DialogButton>
+                            <DialogButton className="scn-button" onClick={playSound} disabled={soundBusy}>
+                                {ui.soundPlay}
+                            </DialogButton>
+                            {sound !== null && sound.ok && sound.custom ? (
+                                <DialogButton
+                                    className="scn-button"
+                                    onClick={() => void restoreDefaultSound()}
+                                    disabled={soundBusy}
+                                >
+                                    {ui.soundReset}
+                                </DialogButton>
+                            ) : null}
+                        </div>
+                        {soundMessage ? (
+                            <div
+                                style={{
+                                    color: soundMessage.error ? DANGER : SUCCESS,
+                                    fontSize: TYPE.body,
+                                    lineHeight: 1.45,
+                                }}
+                            >
+                                {soundMessage.text}
+                            </div>
+                        ) : null}
+                    </div>
+                </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup>
+                <SettingRow label={ui.dataLabel} description={ui.dataDescription} layout="below">
+                    <div style={belowStackStyle}>
+                        {pluginData ? (
+                            <>
+                                <div
+                                    style={{
+                                        color: MUTED,
+                                        fontSize: TYPE.meta,
+                                        lineHeight: 1.4,
+                                        wordBreak: "break-all",
+                                    }}
+                                >
+                                    {ui.dataRoot(pluginData.root)}
+                                </div>
+                                <div style={{ color: TEXT, fontSize: TYPE.body }}>
+                                    {ui.dataTotal(ui.bytes(pluginData.total), pluginData.games.length)}
+                                </div>
+                                {pluginData.games.length > 0 ? (
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            flexDirection: "column",
+                                            gap: 2,
+                                            maxHeight: 220,
+                                            overflowY: "auto",
+                                            border: BORDER_SOFT,
+                                            borderRadius: RADIUS_ICON,
+                                            padding: SPACE.xs + "px " + SPACE.sm + "px",
+                                        }}
+                                    >
+                                        {pluginData.games.map((game) => (
+                                            <div
+                                                key={game.appid}
+                                                style={{
+                                                    display: "flex",
+                                                    alignItems: "baseline",
+                                                    gap: SPACE.sm,
+                                                    fontSize: TYPE.meta,
+                                                    color: TEXT,
+                                                }}
+                                            >
+                                                <span
+                                                    title={game.name || String(game.appid)}
+                                                    style={{
+                                                        flex: 1,
+                                                        minWidth: 0,
+                                                        overflow: "hidden",
+                                                        textOverflow: "ellipsis",
+                                                        whiteSpace: "nowrap",
+                                                    }}
+                                                >
+                                                    {game.name || String(game.appid)}
+                                                </span>
+                                                <span style={{ color: MUTED, whiteSpace: "nowrap" }}>
+                                                    {ui.bytes(game.bytes)}
+                                                </span>
+                                                <span style={{ color: FAINT, whiteSpace: "nowrap" }}>
+                                                    {game.updated > 0 ? ui.date(game.updated) : ""}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <div style={{ color: MUTED, fontSize: TYPE.meta }}>{ui.dataEmpty}</div>
+                                )}
+                            </>
+                        ) : (
+                            <div style={{ color: MUTED, fontSize: TYPE.meta }}>{ui.dataEmpty}</div>
+                        )}
+                        <div style={actionsStyle}>
+                            {confirm === "data" ? (
+                                <>
+                                    <DialogButton
+                                        className="scn-button"
+                                        onClick={() => void clearCopies()}
+                                        disabled={dataBusy}
+                                    >
+                                        {ui.dataConfirmClear}
+                                    </DialogButton>
+                                    <DialogButton className="scn-button" onClick={() => setConfirm(null)}>
+                                        {ui.cancel}
+                                    </DialogButton>
+                                </>
+                            ) : (
+                                <DialogButton
+                                    className="scn-button"
+                                    onClick={() => setConfirm("data")}
+                                    disabled={dataBusy || !pluginData || pluginData.games.length === 0}
+                                >
+                                    {ui.dataClear}
+                                </DialogButton>
+                            )}
+                        </div>
+                        {dataMessage ? (
+                            <div
+                                style={{
+                                    color: dataMessage.error ? DANGER : SUCCESS,
+                                    fontSize: TYPE.body,
+                                    lineHeight: 1.45,
+                                }}
+                            >
+                                {dataMessage.text}
+                            </div>
+                        ) : null}
+                    </div>
                 </SettingRow>
             </SettingsGroup>
 

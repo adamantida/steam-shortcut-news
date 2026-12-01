@@ -209,6 +209,32 @@ export type UiStrings = {
     readonly confirmResetSettings: string;
     readonly settingsReset: string;
 
+    // Notification sound and the plugin's own data folder (0.9.0, #27/#28)
+    readonly soundLabel: string;
+    readonly soundDescription: string;
+    readonly soundCustomLabel: string;
+    readonly soundDefault: string;
+    readonly soundChoose: string;
+    readonly soundPlay: string;
+    readonly soundReset: string;
+    readonly soundResetDone: string;
+    readonly soundTooBig: string;
+    readonly soundNotWav: string;
+    readonly soundReadFailed: string;
+    readonly soundWriteFailed: string;
+    readonly soundNoAppData: string;
+    readonly soundUnavailable: string;
+    readonly soundLoadFailed: string;
+    readonly dataLabel: string;
+    readonly dataDescription: string;
+    readonly dataEmpty: string;
+    readonly dataClear: string;
+    readonly dataConfirmClear: string;
+    readonly dataClearFailed: string;
+    readonly dataRestore: string;
+    readonly dataRestoreHint: string;
+    readonly pluginCopyBadge: string;
+
     // Language-bound helpers (#23 ownership text is source-aware)
     readonly failureText: (failure: FailureLike | null | undefined) => string;
     readonly ownedText: (owned: boolean | null, source?: ProgressSource | null) => string | null;
@@ -217,6 +243,15 @@ export type UiStrings = {
     readonly emulatorBadgeText: (source: string) => string;
     readonly date: (unixSeconds: number) => string;
     readonly plural: (count: number, one: string, few: string, many: string) => string;
+    readonly soundStatusText: (name: string, size: string, installs: number) => string;
+    readonly soundSaved: (installs: number) => string;
+    readonly dataRoot: (path: string) => string;
+    readonly dataTotal: (size: string, games: number) => string;
+    readonly dataCleared: (removed: number, size: string) => string;
+    readonly dataRestored: (entries: number) => string;
+    readonly dataRestoreFailed: (reason: string) => string;
+    readonly pluginCopyUpdated: (date: string) => string;
+    readonly bytes: (size: number) => string;
 };
 
 // ---------------------------------------------------------------------------
@@ -292,6 +327,24 @@ export function localizedDateTime(unixSeconds: number, language: string | null |
     }
 }
 
+const BYTE_UNITS_EN = ["B", "KB", "MB", "GB"];
+const BYTE_UNITS_RU = ["Б", "КБ", "МБ", "ГБ"];
+
+/** Human file size for the data panel: "1.5 MB" in EN, "1,5 МБ" in RU. */
+export function formatBytes(size: number, language: string | null | undefined): string {
+    const ru = isRussianLanguage(language);
+    const units = ru ? BYTE_UNITS_RU : BYTE_UNITS_EN;
+    let value = Number.isFinite(size) && size > 0 ? size : 0;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+        value /= 1024;
+        unit += 1;
+    }
+    const rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+    const text = String(rounded).replace(".", ru ? "," : ".");
+    return text + " " + units[unit];
+}
+
 // ---------------------------------------------------------------------------
 // Shared value formatters
 // ---------------------------------------------------------------------------
@@ -310,6 +363,9 @@ function sourceLabelIn(source: string, language: string | null | undefined): str
     const brand = SOURCE_BRANDS[key];
     if (brand) {
         return brand;
+    }
+    if (key === "plugin") {
+        return isRussianLanguage(language) ? "копия плагина" : "plugin copy";
     }
     const value = (source || "").trim();
     if (value) {
@@ -333,13 +389,19 @@ function progressSummaryIn(
         return "";
     }
     const done = Number.isFinite(unlocked) ? Math.max(0, Math.trunc(unlocked)) : 0;
-    if (source !== "steam" && source !== "emulator") {
+    if (source !== "steam" && source !== "emulator" && source !== "plugin") {
         return isRussianLanguage(language) ? "Только список достижений; личный прогресс недоступен." : "Achievement list only — personal progress is unavailable.";
     }
     if (isRussianLanguage(language)) {
+        if (source === "plugin") {
+            return done + " из " + String(total) + " открыто из копии плагина";
+        }
         return source === "emulator"
             ? done + " из " + String(total) + " открыто локально"
             : done + " из " + String(total) + " открыто";
+    }
+    if (source === "plugin") {
+        return done + " of " + String(total) + " unlocked from the plugin copy";
     }
     return source === "emulator"
         ? done + " of " + String(total) + " unlocked locally"
@@ -365,6 +427,11 @@ function ownedTextIn(
             ? "Плагин не смог проверить библиотеку Steam (возможно, она приватная), поэтому владение и личный прогресс неизвестны."
             : "The plugin could not check your Steam library (it may be private), so ownership and personal progress are unknown.";
     }
+    if (source === "plugin") {
+        return ru
+            ? "Игры нет в вашей библиотеке Steam — прогресса Steam для неё нет. Показанный прогресс взят из копии плагина."
+            : "Not in your Steam library — Steam has no progress for this game. The progress shown here comes from the plugin's own copy.";
+    }
     if (source === "emulator") {
         return ru
             ? "Игры нет в вашей библиотеке Steam — прогресса Steam для неё нет. Показанный прогресс получен из локального хранилища."
@@ -373,6 +440,24 @@ function ownedTextIn(
     return ru
         ? "Этой игры нет в вашей библиотеке Steam. Список достижений доступен, но прогресса для этого аккаунта нет."
         : "This game is not in your Steam library. The achievement list is still available, but this account has no progress for it.";
+}
+
+/** data_restore answers with a short code; the UI explains it instead of echoing it. */
+function restoreFailureText(reason: string, language: string | null | undefined): string {
+    const ru = isRussianLanguage(language);
+    const key = (reason || "").trim().toLowerCase();
+    if (key === "no-copy") {
+        return ru ? "У плагина нет копии для этой игры." : "The plugin has no copy for this game.";
+    }
+    if (key === "not-goldberg") {
+        return ru
+            ? "Игра работает не через Goldberg, поэтому восстанавливать некуда."
+            : "This game does not run through Goldberg, so there is nothing to restore into.";
+    }
+    if (key === "write-failed") {
+        return ru ? "Не удалось записать файл достижений Goldberg." : "The Goldberg achievement file could not be written.";
+    }
+    return ru ? "Не удалось восстановить прогресс." : "The progress could not be restored.";
 }
 
 const FAILURE_EN: Record<string, string> = {
@@ -619,6 +704,31 @@ const EN: UiStrings = {
     confirmResetSettings: "Confirm reset settings",
     settingsReset: "Settings restored to defaults.",
 
+    soundLabel: "Sound in the Steam window",
+    soundDescription: "Play a sound when an achievement toast appears. A custom WAV replaces the default sound in the Steam client and in every game the overlay is installed into.",
+    soundCustomLabel: "Custom notification sound",
+    soundDefault: "Default sound",
+    soundChoose: "Choose WAV…",
+    soundPlay: "Play",
+    soundReset: "Restore default",
+    soundResetDone: "Default sound restored.",
+    soundTooBig: "The file is larger than 2 MB. Choose a shorter sound.",
+    soundNotWav: "That file is not a WAV. Choose a .wav file.",
+    soundReadFailed: "The file could not be read.",
+    soundWriteFailed: "The sound could not be saved to the plugin folder.",
+    soundNoAppData: "The plugin data folder is unavailable, so the sound cannot be stored.",
+    soundUnavailable: "The plugin backend did not answer.",
+    soundLoadFailed: "The current sound could not be read.",
+    dataLabel: "Plugin data",
+    dataDescription: "The plugin keeps its own copies of achievement progress and the files it installed here. Clearing them never touches the emulator stores or the game folders.",
+    dataEmpty: "The plugin has no copies yet.",
+    dataClear: "Clear copies",
+    dataConfirmClear: "Confirm clearing",
+    dataClearFailed: "The copies could not be cleared.",
+    dataRestore: "Restore to Goldberg",
+    dataRestoreHint: "This progress is the plugin's own copy. Restoring writes it back to the Goldberg achievement store; the old file is backed up first.",
+    pluginCopyBadge: "plugin copy",
+
     failureText: (failure) => failureTextIn(failure, "english"),
     ownedText: (owned, source) => ownedTextIn(owned, source, "english"),
     progressSummary: (source, unlockedCount, total) => progressSummaryIn(source, unlockedCount, total, "english"),
@@ -626,6 +736,21 @@ const EN: UiStrings = {
     emulatorBadgeText: (source) => localStoreText(source, "english"),
     date: (unixSeconds) => localizedDate(unixSeconds, "english"),
     plural: (count, one, few, many) => plural(count, "english", one, few, many),
+    soundStatusText: (name, size, installs) =>
+        "Custom sound: " + name + " · " + size + " · " + String(installs) + " "
+        + plural(installs, "english", "game", "games", "games"),
+    soundSaved: (installs) =>
+        "Sound saved for " + String(installs) + " " + plural(installs, "english", "game", "games", "games") + ".",
+    dataRoot: (path) => "Folder: " + path,
+    dataTotal: (size, games) =>
+        "Total: " + size + " in " + String(games) + " " + plural(games, "english", "game", "games", "games"),
+    dataCleared: (removed, size) =>
+        "Removed " + String(removed) + " " + plural(removed, "english", "copy", "copies", "copies") + " (" + size + ").",
+    dataRestored: (entries) =>
+        "Restored " + String(entries) + " " + plural(entries, "english", "achievement", "achievements", "achievements") + " to Goldberg.",
+    dataRestoreFailed: (reason) => restoreFailureText(reason, "english"),
+    pluginCopyUpdated: (date) => "saved " + date,
+    bytes: (size) => formatBytes(size, "english"),
 };
 
 // ---------------------------------------------------------------------------
@@ -826,6 +951,31 @@ const RU: UiStrings = {
     confirmResetSettings: "Подтвердить сброс настроек",
     settingsReset: "Настройки восстановлены по умолчанию.",
 
+    soundLabel: "Звук в окне Steam",
+    soundDescription: "Играть звук при появлении уведомления о достижении. Свой WAV заменяет стандартный звук и в клиенте Steam, и в каждой игре, куда установлен оверлей.",
+    soundCustomLabel: "Свой звук уведомления",
+    soundDefault: "Стандартный звук",
+    soundChoose: "Выбрать WAV…",
+    soundPlay: "Прослушать",
+    soundReset: "Вернуть стандартный",
+    soundResetDone: "Стандартный звук восстановлен.",
+    soundTooBig: "Файл больше 2 МБ. Выберите звук покороче.",
+    soundNotWav: "Это не WAV-файл. Выберите файл .wav.",
+    soundReadFailed: "Не удалось прочитать файл.",
+    soundWriteFailed: "Не удалось сохранить звук в папку плагина.",
+    soundNoAppData: "Папка данных плагина недоступна, поэтому звук не сохранить.",
+    soundUnavailable: "Бэкенд плагина не ответил.",
+    soundLoadFailed: "Не удалось прочитать текущий звук.",
+    dataLabel: "Данные плагина",
+    dataDescription: "Плагин хранит здесь свои копии прогресса достижений и установленных файлов. Их удаление не затрагивает хранилища эмуляторов и папки игр.",
+    dataEmpty: "Копий плагина пока нет.",
+    dataClear: "Очистить копии",
+    dataConfirmClear: "Подтвердить очистку",
+    dataClearFailed: "Не удалось очистить копии.",
+    dataRestore: "Восстановить в Goldberg",
+    dataRestoreHint: "Это копия плагина. Восстановление запишет прогресс обратно в хранилище достижений Goldberg; старый файл сначала сохраняется в резервную копию.",
+    pluginCopyBadge: "копия плагина",
+
     failureText: (failure) => failureTextIn(failure, "russian"),
     ownedText: (owned, source) => ownedTextIn(owned, source, "russian"),
     progressSummary: (source, unlockedCount, total) => progressSummaryIn(source, unlockedCount, total, "russian"),
@@ -833,6 +983,19 @@ const RU: UiStrings = {
     emulatorBadgeText: (source) => localStoreText(source, "russian"),
     date: (unixSeconds) => localizedDate(unixSeconds, "russian"),
     plural: (count, one, few, many) => plural(count, "russian", one, few, many),
+    soundStatusText: (name, size, installs) =>
+        "Свой звук: " + name + " · " + size + " · " + String(installs) + " "
+        + plural(installs, "russian", "игра", "игры", "игр"),
+    soundSaved: (installs) =>
+        "Звук сохранён для " + String(installs) + " " + plural(installs, "russian", "игры", "игр", "игр") + ".",
+    dataRoot: (path) => "Папка: " + path,
+    dataTotal: (size, games) =>
+        "Всего: " + size + " в " + String(games) + " " + plural(games, "russian", "игре", "играх", "играх"),
+    dataCleared: (removed, size) => "Удалено копий: " + String(removed) + " (" + size + ").",
+    dataRestored: (entries) => "Восстановлено достижений в Goldberg: " + String(entries) + ".",
+    dataRestoreFailed: (reason) => restoreFailureText(reason, "russian"),
+    pluginCopyUpdated: (date) => "сохранено " + date,
+    bytes: (size) => formatBytes(size, "russian"),
 };
 
 // ---------------------------------------------------------------------------

@@ -10,15 +10,19 @@ local MAX_ENTRIES = 256
 local MAX_FAILURE_BODY = 2048
 ---Seconds http.get may spend on one request.
 local HTTP_TIMEOUT = 15
-local USER_AGENT = "SteamShortcutNews/0.8.1 (+https://github.com/adamantida/steam-shortcut-news)"
+local USER_AGENT = "SteamShortcutNews/0.9.0 (+https://github.com/adamantida/steam-shortcut-news)"
 
----Only these Steam endpoints may be reached through the backend.
+---Only these endpoints may be reached through the backend.
 local ALLOWED = {
     { host = "api.steampowered.com", prefix = "/ISteamNews/" },
     { host = "api.steampowered.com", prefix = "/ISteamUserStats/" },
     { host = "api.steampowered.com", prefix = "/IPlayerService/" },
     { host = "store.steampowered.com", prefix = "/api/storesearch/" },
     { host = "store.steampowered.com", prefix = "/api/appdetails" },
+    -- SteamDB publishes build numbers as RSS. Its edge answers a browser user
+    -- agent with 403, so the request keeps the plugin's own UA (see
+    -- request_options). Only the RSS path is allowed, never the HTML site.
+    { host = "steamdb.info", prefix = "/api/PatchnotesRSS/" },
 }
 
 ---Cache lifetime in seconds, matched against the request path.
@@ -30,6 +34,9 @@ local TTL = {
     { prefix = "/IPlayerService/GetOwnedGames", ttl = 60 * 60 },
     { prefix = "/api/storesearch/", ttl = 24 * 60 * 60 },
     { prefix = "/api/appdetails", ttl = 24 * 60 * 60 },
+    -- SteamDB republishes a build within an hour; ten minutes keeps the tab
+    -- fresh without hammering a third-party service.
+    { prefix = "/api/PatchnotesRSS/", ttl = 10 * 60 },
 }
 
 ---How long a failed response is remembered, so a bad key or a rate limit is not

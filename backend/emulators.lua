@@ -91,10 +91,11 @@ end
 ---@return string|nil canonical decimal string
 local function normalize_appid(appid)
     if type(appid) == "number" then
-        if appid ~= math.floor(appid) or appid <= 0 then
+        if appid ~= math.floor(appid) or appid <= 0 or appid > 4294967295 then
             return nil
         end
-        return string.format("%d", appid)
+        -- %.0f, not %d: a 32-bit Lua 5.1 build truncates shortcut AppIDs.
+        return string.format("%.0f", appid)
     end
     if type(appid) ~= "string" then
         return nil
@@ -104,11 +105,12 @@ local function normalize_appid(appid)
     if not string.match(text, "^%d+$") then
         return nil
     end
-    local number = tonumber(text)
-    if not number or number <= 0 then
+    text = string.gsub(text, "^0+", "")
+    local number = text ~= "" and tonumber(text) or nil
+    if not number or number <= 0 or number > 4294967295 then
         return nil
     end
-    return string.format("%d", number)
+    return text
 end
 
 ---Environment value for one variable. `utils.getenv` is UTF-8-aware and is
@@ -630,6 +632,88 @@ function M.migrate_saves(appid, from, target)
     }
 end
 
+---Merge one earned map into another without losing locked rows. Existing
+---entries keep their fields; an earned copy entry always wins and its unlock
+---time replaces the old one. Returns the merged map and how many names changed
+---from locked or missing to earned.
+---@param existing table|nil Goldberg-shaped map (name -> { earned, earned_time })
+---@param earned table|nil map from M.read (name -> { earned, time })
+---@return table merged, number migrated
+function M.merge_earned(existing, earned)
+    local merged = {}
+    if type(existing) == "table" then
+        for name, entry in pairs(existing) do
+            if type(name) == "string" and type(entry) == "table" then
+                merged[name] = {
+                    earned = entry.earned == true,
+                    earned_time = tonumber(entry.earned_time or entry.time) or 0,
+                }
+            end
+        end
+    end
+
+    local migrated = 0
+    if type(earned) == "table" then
+        for name, entry in pairs(earned) do
+            if type(name) == "string" and type(entry) == "table" and entry.earned == true then
+                local current = merged[name]
+                if not current or current.earned ~= true then
+                    migrated = migrated + 1
+                end
+                merged[name] = {
+                    earned = true,
+                    earned_time = tonumber(entry.earned_time or entry.time) or 0,
+                }
+            end
+        end
+    end
+    return merged, migrated
+end
+
+---Write a Goldberg-shaped achievements map. Used by the migration and by
+---data_restore; JSON is text, but it is still written as bytes so no UTF-8
+---helper can change the payload.
+---@param path string
+---@param map table
+---@return boolean
+function M.write_earned(path, map)
+    if type(path) ~= "string" or path == "" or type(map) ~= "table" then
+        return false
+    end
+    local encoded_ok, encoded = pcall(json.encode, map)
+    if not encoded_ok or type(encoded) ~= "string" then
+        return false
+    end
+    local output = io.open(path, "wb")
+    if not output then
+        return false
+    end
+    local wrote = output:write(encoded)
+    output:close()
+    return wrote ~= nil
+end
+
+---Path of the achievements file for one writable store (gse or goldberg).
+---The INI stores are read-only, so they answer nil.
+---@param store_key string
+---@param appid any
+---@return string|nil
+function M.achievements_path(store_key, appid)
+    local identifier = normalize_appid(appid)
+    if not identifier then
+        return nil
+    end
+    for _, store in ipairs(STORES) do
+        if store.key == store_key then
+            if store.format ~= "gse" then
+                return nil
+            end
+            return store_path(store, identifier)
+        end
+    end
+    return nil
+end
+
 ---Merge the unlocked entries of one emulator store into another (default
 ---Goldberg). Existing target entries are kept and backed up; the source file is
 ---never changed. DD2 uses numeric API names ("1", "2", ...), so the RUNE INI
@@ -672,32 +756,13 @@ function M.migrate_achievements(appid, from, target)
         return { ok = false, reason = "no-path" }
     end
 
-    local merged = {}
     local existing = read_file(target_path)
+    local decoded = nil
     if existing and existing ~= "" then
-        local decoded = decode_json(existing)
-        if type(decoded) == "table" then
-            for name, entry in pairs(decoded) do
-                if type(name) == "string" and type(entry) == "table" then
-                    merged[name] = {
-                        earned = entry.earned == true,
-                        earned_time = tonumber(entry.earned_time or entry.time) or 0,
-                    }
-                end
-            end
-        end
+        decoded = decode_json(existing)
     end
 
-    local migrated = 0
-    for name, entry in pairs(source.earned) do
-        if entry.earned == true then
-            local current = merged[name]
-            if not current or current.earned ~= true then
-                migrated = migrated + 1
-            end
-            merged[name] = { earned = true, earned_time = tonumber(entry.time) or 0 }
-        end
-    end
+    local merged, migrated = M.merge_earned(decoded, source.earned)
 
     if migrated == 0 then
         return {
@@ -720,17 +785,7 @@ function M.migrate_achievements(appid, from, target)
         pcall(fs.create_directories, parent)
     end
 
-    local encoded_ok, encoded = pcall(json.encode, merged)
-    if not encoded_ok or type(encoded) ~= "string" then
-        return { ok = false, reason = "encode-failed" }
-    end
-    local output = io.open(target_path, "wb")
-    if not output then
-        return { ok = false, reason = "write-failed", path = target_path }
-    end
-    local wrote = output:write(encoded)
-    output:close()
-    if wrote == nil then
+    if not M.write_earned(target_path, merged) then
         return { ok = false, reason = "write-failed", path = target_path }
     end
 

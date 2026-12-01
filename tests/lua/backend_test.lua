@@ -24,6 +24,8 @@ local MODULES = {
     "main",
     "steam",
     "emulators",
+    "base64",
+    "data",
     "fs",
     "json",
     "logger",
@@ -92,6 +94,178 @@ local function quiet_logger(sink)
         sink[#sink + 1] = table.concat(parts, " ")
     end
     return { info = push, error = push, warn = push, debug = push }
+end
+
+---Minimal JSON decoder for the plugin-data tests. Production uses
+---Millennium's json module; this parser only needs the shapes the backend and
+---the tests write (objects, arrays, strings, numbers, booleans, null).
+local function json_decode(text)
+    if type(text) ~= "string" then
+        return nil
+    end
+    local position = 1
+    local length = #text
+
+    local function skip_space()
+        while position <= length do
+            local char = string.sub(text, position, position)
+            if char == " " or char == "\t" or char == "\r" or char == "\n" then
+                position = position + 1
+            else
+                return
+            end
+        end
+    end
+
+    local parse_value
+
+    local function parse_string()
+        position = position + 1
+        local out = {}
+        while position <= length do
+            local char = string.sub(text, position, position)
+            if char == '"' then
+                position = position + 1
+                return table.concat(out)
+            end
+            if char == "\\" then
+                local escaped = string.sub(text, position + 1, position + 1)
+                local map = {
+                    ['"'] = '"',
+                    ["\\"] = "\\",
+                    ["/"] = "/",
+                    b = "\b",
+                    f = "\f",
+                    n = "\n",
+                    r = "\r",
+                    t = "\t",
+                }
+                if map[escaped] then
+                    out[#out + 1] = map[escaped]
+                    position = position + 2
+                elseif escaped == "u" then
+                    local code = tonumber(string.sub(text, position + 2, position + 5), 16) or 0
+                    out[#out + 1] = string.char(code % 256)
+                    position = position + 6
+                else
+                    return nil
+                end
+            else
+                out[#out + 1] = char
+                position = position + 1
+            end
+        end
+        return nil
+    end
+
+    local function parse_number()
+        local start = position
+        while position <= length do
+            local char = string.sub(text, position, position)
+            if string.find(char, "[-+0-9.eE]") then
+                position = position + 1
+            else
+                break
+            end
+        end
+        return tonumber(string.sub(text, start, position - 1))
+    end
+
+    local function parse_object()
+        position = position + 1
+        local object = {}
+        skip_space()
+        if string.sub(text, position, position) == "}" then
+            position = position + 1
+            return object
+        end
+        while position <= length do
+            skip_space()
+            if string.sub(text, position, position) ~= '"' then
+                return nil
+            end
+            local key = parse_string()
+            if not key then
+                return nil
+            end
+            skip_space()
+            if string.sub(text, position, position) ~= ":" then
+                return nil
+            end
+            position = position + 1
+            local value = parse_value()
+            object[key] = value
+            skip_space()
+            local char = string.sub(text, position, position)
+            if char == "," then
+                position = position + 1
+            elseif char == "}" then
+                position = position + 1
+                return object
+            else
+                return nil
+            end
+        end
+        return nil
+    end
+
+    local function parse_array()
+        position = position + 1
+        local array = {}
+        skip_space()
+        if string.sub(text, position, position) == "]" then
+            position = position + 1
+            return array
+        end
+        while position <= length do
+            local value = parse_value()
+            array[#array + 1] = value
+            skip_space()
+            local char = string.sub(text, position, position)
+            if char == "," then
+                position = position + 1
+            elseif char == "]" then
+                position = position + 1
+                return array
+            else
+                return nil
+            end
+        end
+        return nil
+    end
+
+    parse_value = function()
+        skip_space()
+        local char = string.sub(text, position, position)
+        if char == "{" then
+            return parse_object()
+        elseif char == "[" then
+            return parse_array()
+        elseif char == '"' then
+            return parse_string()
+        elseif char == "t" and string.sub(text, position, position + 3) == "true" then
+            position = position + 4
+            return true
+        elseif char == "f" and string.sub(text, position, position + 4) == "false" then
+            position = position + 5
+            return false
+        elseif char == "n" and string.sub(text, position, position + 3) == "null" then
+            position = position + 4
+            return nil
+        else
+            return parse_number()
+        end
+    end
+
+    local ok, value = pcall(parse_value)
+    if not ok then
+        return nil
+    end
+    skip_space()
+    if position <= length then
+        return nil
+    end
+    return value
 end
 
 ---Small JSON encoder so wire-shape assertions read real JSON text. Only the
@@ -1971,6 +2145,720 @@ local function test_overlay_icons(report)
     end
 end
 
+---2.z Base64 (#28): the custom sound crosses Millennium's JSON bridge as
+---text, so the codec must be strict about garbage and keep every byte.
+local function test_base64(report)
+    local saved = world({})
+    local loaded, codec = pcall(require, "base64")
+    restore(saved)
+    if not loaded or type(codec) ~= "table" then
+        report("loads: backend/base64.lua", false, loaded and "no table" or codec)
+        return
+    end
+
+    local bytes = "Man" .. string.char(0, 255, 128)
+    local encoded = codec.encode(bytes)
+    report("base64 round-trips binary bytes", codec.decode(encoded) == bytes, tostring(encoded))
+    report("base64 uses the standard alphabet", encoded == "TWFuAP+A", tostring(encoded))
+    report("base64 ignores CRLF and spaces", codec.decode("TW\r\nFu AP+A") == bytes)
+    report("base64 rejects a bad alphabet", codec.decode("TWFu!!!!") == nil)
+    report("base64 rejects a broken length", codec.decode("TWF") == nil)
+    report(
+        "base64 rejects broken padding",
+        codec.decode("TQ=") == nil and codec.decode("TQ===") == nil and codec.decode("TQ==x") == nil
+    )
+    report("base64 rejects non-canonical tail bits", codec.decode("TR==") == nil)
+    report("base64 decodes an empty string", codec.decode("") == "")
+    report("base64 decoded_length matches the payload", codec.decoded_length("TWFu") == 3)
+    report("base64 rejects a non-string", codec.decode(nil) == nil and codec.encode(nil) == nil)
+end
+
+---2.aa Plugin data root (#27) and custom sound (#28): the mirror under
+---%APPDATA%\shcut-news, the installs registry, the cached progress fallback
+---and the sound callables. The whole filesystem is virtual, so no user folder
+---or game folder is touched.
+local function test_plugin_data(report, support)
+    local SEP = string.char(92)
+    local function join(...)
+        return table.concat({ ... }, SEP)
+    end
+
+    local APPDATA = join("C:", "AppData")
+    local PUBLIC = join("C:", "Public")
+    local ROOT = join(APPDATA, "shcut-news")
+    local PLUGIN_ROOT = join("C:", "Plugins", "steam-shortcut-news")
+    local BACKEND = join(PLUGIN_ROOT, "backend")
+    local OVERLAY_SRC = join(PLUGIN_ROOT, "overlay")
+
+    local game_a_dir = join("C:", "Games", "DataGame")
+    local game_a_exe = join(game_a_dir, "DataGame.exe")
+    local game_a_settings = join(game_a_dir, "steam_settings")
+    local game_a_load = join(game_a_settings, "load_dlls")
+
+    local game_b_dir = join("C:", "Games", "InstallGame")
+    local game_b_exe = join(game_b_dir, "InstallGame.exe")
+    local game_b_settings = join(game_b_dir, "steam_settings")
+    local game_b_load = join(game_b_settings, "load_dlls")
+
+    local appid = "3221911840"
+    local steam_appid = "3204330"
+    local b_appid = "3221911841"
+    local b_steam_appid = "3204331"
+    local game_dir = join(ROOT, appid)
+    local b_dir = join(ROOT, b_appid)
+    local store_path = join(APPDATA, "Goldberg SteamEmu Saves", appid, "achievements.json")
+
+    local BUNDLED_WAV = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(9), 32)
+
+    local files = {
+        [game_a_exe] = "MZ",
+        [join(game_a_dir, "steam_api64.dll")] = "MZ genuine emulator dll",
+        [game_b_exe] = "MZ",
+        [join(game_b_dir, "steam_api64.dll")] = "MZ emulator with load_dlls hook",
+        [join(OVERLAY_SRC, "shortcut_news_overlay.dll")] = "MZ overlay dll",
+        [join(OVERLAY_SRC, "notification.wav")] = BUNDLED_WAV,
+        [join(OVERLAY_SRC, "dxgi.dll")] = "MZ loader",
+    }
+    local dirs = {}
+
+    local function mark_dir(path)
+        local normalized = string.gsub(path, "/", SEP)
+        local prefix = normalized
+        dirs[prefix] = true
+        while true do
+            local cut = nil
+            for index = #prefix, 1, -1 do
+                if string.sub(prefix, index, index) == SEP then
+                    cut = index
+                    break
+                end
+            end
+            if not cut or cut <= 1 then
+                return
+            end
+            prefix = string.sub(prefix, 1, cut - 1)
+            if string.match(prefix, "^[A-Za-z]:$") then
+                dirs[prefix] = true
+                return
+            end
+            dirs[prefix] = true
+        end
+    end
+
+    mark_dir(APPDATA)
+    mark_dir(PUBLIC)
+    mark_dir(game_a_dir)
+    mark_dir(game_a_settings)
+    mark_dir(game_a_load)
+    mark_dir(game_b_dir)
+    mark_dir(game_b_settings)
+    mark_dir(game_b_load)
+    mark_dir(OVERLAY_SRC)
+    mark_dir(BACKEND)
+
+    local function list_recursive(root)
+        local entries = {}
+        local prefix = root .. SEP
+        local function add(path, is_file)
+            if string.sub(path, 1, #prefix) == prefix then
+                entries[#entries + 1] = { path = path, is_file = is_file }
+            end
+        end
+        for path in pairs(files) do
+            add(path, true)
+        end
+        for path in pairs(dirs) do
+            add(path, false)
+        end
+        table.sort(entries, function(left, right)
+            return left.path < right.path
+        end)
+        return entries
+    end
+
+    local virtual_fs = fs_stub({
+        exists = function(path)
+            return files[path] ~= nil or dirs[path] == true
+        end,
+        is_directory = function(path)
+            return dirs[path] == true
+        end,
+        create_directories = function(path)
+            mark_dir(path)
+            return true
+        end,
+        create_directory = function(path)
+            mark_dir(path)
+            return true
+        end,
+        remove = function(path)
+            if files[path] ~= nil then
+                files[path] = nil
+                return true
+            end
+            if dirs[path] then
+                dirs[path] = nil
+                return true
+            end
+            return false
+        end,
+        list_recursive = list_recursive,
+    })
+
+    local utils = utils_stub({
+        getenv = env_stub(APPDATA, PUBLIC),
+        read_file = function(path)
+            return files[path]
+        end,
+        write_file = function(path, contents)
+            files[path] = contents
+            return true
+        end,
+    })
+    utils.get_backend_path = function()
+        return BACKEND
+    end
+
+    local json_module = json_stub({ decode = json_decode })
+    local function encoded(value)
+        return json_module.encode(value)
+    end
+    local function answer(text)
+        local value = json_decode(text)
+        return type(value) == "table" and value or {}
+    end
+
+    local saved = world({
+        fs = virtual_fs,
+        json = json_module,
+        logger = quiet_logger(),
+        millennium = { ready = function() end, steam_path = function() return "" end },
+        steam = {
+            request = function()
+                return { status = 200, body = "" }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        utils = utils,
+    })
+
+    local saved_io_open = io.open
+    io.open = function(path, mode)
+        if mode == "rb" then
+            local contents = files[path]
+            if contents == nil then
+                return nil
+            end
+            local position = 1
+            return {
+                read = function(_, format)
+                    if format == "*a" then
+                        local rest = string.sub(contents, position)
+                        position = #contents + 1
+                        return rest
+                    end
+                    local count = tonumber(format)
+                    if not count or position > #contents then
+                        return nil
+                    end
+                    local chunk = string.sub(contents, position, position + count - 1)
+                    position = position + #chunk
+                    return chunk
+                end,
+                seek = function(_, whence)
+                    if whence == "end" then
+                        position = #contents + 1
+                        return #contents
+                    end
+                    return position - 1
+                end,
+                close = function()
+                    return true
+                end,
+            }
+        end
+        if mode == "wb" then
+            local chunks = {}
+            return {
+                write = function(_, value)
+                    chunks[#chunks + 1] = value
+                    return true
+                end,
+                close = function()
+                    files[path] = table.concat(chunks)
+                    return true
+                end,
+            }
+        end
+        return nil
+    end
+
+    local saved_rename = os.rename
+    local saved_remove = os.remove
+    os.rename = function(source, destination)
+        if files[source] == nil then
+            return nil, "missing"
+        end
+        files[destination] = files[source]
+        files[source] = nil
+        return true
+    end
+    os.remove = function(path)
+        if files[path] ~= nil then
+            files[path] = nil
+            return true
+        end
+        if dirs[path] then
+            dirs[path] = nil
+            return true
+        end
+        return nil
+    end
+    support.use_clock(1700000000)
+
+    local ok, problem = pcall(function()
+        local data_loaded, data_module = pcall(require, "data")
+        if not data_loaded or type(data_module) ~= "table" then
+            report("loads: backend/data.lua", false, data_loaded and "no table" or data_module)
+            return
+        end
+        local b64 = require("base64")
+        local emulators_module = require("emulators")
+
+        report("data.root uses utils.getenv", data_module.root() == ROOT, tostring(data_module.root()))
+        local saved_utils_getenv = utils.getenv
+        local saved_os_getenv = os.getenv
+        utils.getenv = function()
+            return nil
+        end
+        os.getenv = function(name)
+            if name == "APPDATA" then
+                return "D:\\Fallback"
+            end
+            return nil
+        end
+        report("data.root falls back to os.getenv", data_module.root() == join("D:", "Fallback", "shcut-news"))
+        os.getenv = function()
+            return nil
+        end
+        report("data.root is nil without APPDATA", data_module.root() == nil)
+        utils.getenv = saved_utils_getenv
+        os.getenv = saved_os_getenv
+
+        report("data.game_dir accepts a decimal AppID", data_module.game_dir(123) == join(ROOT, "123"))
+        report("data.game_dir rejects a non-numeric AppID", data_module.game_dir("12ab") == nil)
+
+        local binary = "RIFF" .. string.char(0, 1, 0, 2) .. "WAVE" .. string.char(0, 255, 128)
+        local probe = join(ROOT, "probe.bin")
+        report("data.write_binary accepts bytes", data_module.write_binary(probe, binary) == true)
+        report("data.write_binary keeps NUL bytes", files[probe] == binary, files[probe])
+        report("data.size reports the byte count", data_module.size(probe) == #binary)
+        report(
+            "data.write_json round-trips",
+            data_module.write_json(join(ROOT, "probe.json"), { value = 7 })
+                and (data_module.read_json(join(ROOT, "probe.json")) or {}).value == 7
+        )
+
+        report(
+            "registry remembers an install",
+            data_module.remember_install(appid, game_a_exe, game_a_load)
+                and type(data_module.installs()[appid]) == "table"
+                and data_module.installs()[appid].loadDir == game_a_load
+        )
+        dirs[game_a_load] = nil
+        report(
+            "registry prunes a dead install",
+            data_module.prune_installs() == 1 and next(data_module.installs()) == nil
+        )
+        mark_dir(game_a_load)
+        data_module.remember_install(appid, game_a_exe, game_a_load)
+        report(
+            "registry forgets one install",
+            data_module.forget_install(appid) == true and next(data_module.installs()) == nil
+        )
+        data_module.remember_install(appid, game_a_exe, game_a_load)
+
+        local loaded, main = pcall(require, "main")
+        if not loaded or type(main) ~= "table" then
+            report("loads: backend/main.lua for the data root", false, loaded and "no table" or main)
+            return
+        end
+
+        for _, name in ipairs({
+            "overlay_refresh",
+            "sound_status",
+            "sound_set",
+            "sound_reset",
+            "sound_get",
+            "data_status",
+            "data_clear",
+            "data_restore",
+        }) do
+            report("main exports " .. name, type(main[name]) == "function")
+        end
+
+        local saved_status_getenv = utils.getenv
+        local saved_status_os_getenv = os.getenv
+        utils.getenv = function()
+            return nil
+        end
+        os.getenv = function()
+            return nil
+        end
+        local no_root = answer(main.sound_status("{}"))
+        utils.getenv = saved_status_getenv
+        os.getenv = saved_status_os_getenv
+        report(
+            "sound_status reports a missing data root",
+            no_root.ok == false and no_root.reason == "no-appdata",
+            encoded(no_root)
+        )
+
+        local status = answer(main.sound_status("{}"))
+        report(
+            "sound_status starts without a custom sound",
+            status.ok == true and status.custom == false and status.installs == 1,
+            encoded(status)
+        )
+
+        local wav = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(1), 64)
+        local wav_base64 = b64.encode(wav)
+        local set = answer(main.sound_set(encoded({
+            data = wav_base64,
+            name = join("C:", "Music", "Custom Sound.wav"),
+        })))
+        report(
+            "sound_set accepts a WAV",
+            set.ok == true and set.custom == true and set.bytes == #wav and set.installs == 1,
+            encoded(set)
+        )
+        report("sound_set stores the exact bytes", files[join(ROOT, "sound.wav")] == wav)
+        report("sound_set copies into the install", files[join(game_a_load, "notification.wav")] == wav)
+        report("sound_set keeps the basename", set.name == "Custom Sound.wav", tostring(set.name))
+
+        local got = answer(main.sound_get("{}"))
+        report(
+            "sound_get returns the custom sound",
+            got.ok == true and got.custom == true and got.data == wav_base64 and got.bytes == #wav,
+            encoded(got)
+        )
+
+        local status2 = answer(main.sound_status("{}"))
+        report(
+            "sound_status reports the custom sound",
+            status2.custom == true and status2.name == "Custom Sound.wav" and status2.bytes == #wav,
+            encoded(status2)
+        )
+
+        local png = string.char(137) .. "PNG" .. string.rep(string.char(0), 32)
+        local not_wav = answer(main.sound_set(encoded({ data = b64.encode(png), name = "x.png" })))
+        report("sound_set rejects a PNG", not_wav.ok == false and not_wav.reason == "not-wav", encoded(not_wav))
+        local broken = answer(main.sound_set(encoded({ data = "!!!!", name = "x.wav" })))
+        report(
+            "sound_set rejects broken base64",
+            broken.ok == false and broken.reason == "bad-base64",
+            encoded(broken)
+        )
+        local big = answer(main.sound_set(encoded({ data = string.rep("AAAA", 700000), name = "big.wav" })))
+        report("sound_set rejects a sound over 2 MB", big.ok == false and big.reason == "too-big", encoded(big))
+        local long_name = answer(main.sound_set(encoded({ data = wav_base64, name = string.rep("a", 121) })))
+        report(
+            "sound_set rejects a long name",
+            long_name.ok == false and long_name.reason == "invalid-request",
+            encoded(long_name)
+        )
+        report("rejected sounds leave the stored one alone", files[join(ROOT, "sound.wav")] == wav)
+
+        local reset = answer(main.sound_reset("{}"))
+        report(
+            "sound_reset removes the custom sound",
+            reset.ok == true and reset.custom == false
+                and files[join(ROOT, "sound.wav")] == nil
+                and files[join(ROOT, "sound.json")] == nil,
+            encoded(reset)
+        )
+        report(
+            "sound_reset restores the bundled sound",
+            files[join(game_a_load, "notification.wav")] == BUNDLED_WAV
+        )
+        local bundled = answer(main.sound_get("{}"))
+        report(
+            "sound_get falls back to the bundled sound",
+            bundled.ok == true and bundled.custom == false and bundled.bytes == #BUNDLED_WAV
+                and bundled.data == b64.encode(BUNDLED_WAV),
+            encoded(bundled)
+        )
+        files[join(OVERLAY_SRC, "notification.wav")] = nil
+        local missing = answer(main.sound_get("{}"))
+        report(
+            "sound_get answers empty when no sound exists",
+            missing.ok == true and missing.custom == false and missing.bytes == 0 and missing.data == "",
+            encoded(missing)
+        )
+        files[join(OVERLAY_SRC, "notification.wav")] = BUNDLED_WAV
+
+        local config_path = join(game_a_load, "overlay.json")
+        files[config_path] = encoded({ enabled = true, sound = true, gameName = "Data Game", volume = 0.5, testSeq = 3 })
+        local refreshed = answer(main.overlay_refresh(encoded({ sound = false })))
+        local config = json_decode(files[config_path]) or {}
+        report(
+            "overlay_refresh rewrites the sound flag",
+            refreshed.ok == true and refreshed.updated == 1 and config.sound == false,
+            encoded(refreshed)
+        )
+        report(
+            "overlay_refresh keeps every other field",
+            config.enabled == true and config.gameName == "Data Game" and config.volume == 0.5 and config.testSeq == 3,
+            files[config_path]
+        )
+
+        data_module.write_json(join(game_dir, "achievements.json"), {
+            a = { earned = true, earned_time = 11 },
+            b = { earned = false, earned_time = 0 },
+            c = { earned = true, earned_time = 12 },
+        })
+        data_module.update_meta(appid, {
+            name = "Data Game",
+            steamAppId = steam_appid,
+            entries = 3,
+            updated = support.clock.now,
+        })
+        local data_state = answer(main.data_status("{}"))
+        local listed = data_state.games and data_state.games[1] or {}
+        report(
+            "data_status lists the game",
+            data_state.ok == true and listed.appid == tonumber(appid) and listed.name == "Data Game"
+                and listed.entries == 3,
+            encoded(data_state)
+        )
+        report(
+            "data_status totals the bytes",
+            type(data_state.total) == "number" and listed.bytes > 0 and data_state.total >= listed.bytes,
+            encoded(data_state)
+        )
+
+        local cleared = answer(main.data_clear(encoded({ appid = appid })))
+        report(
+            "data_clear removes the game copy",
+            cleared.ok == true and cleared.removed >= 2 and cleared.bytes > 0
+                and files[join(game_dir, "achievements.json")] == nil,
+            encoded(cleared)
+        )
+        report("data_clear keeps the install registry", data_module.installs()[appid] ~= nil)
+
+        data_module.write_json(join(game_dir, "achievements.json"), {
+            a = { earned = true, earned_time = 11 },
+            b = { earned = false, earned_time = 0 },
+            c = { earned = true, earned_time = 12 },
+        })
+        data_module.update_meta(appid, {
+            name = "Data Game",
+            steamAppId = steam_appid,
+            entries = 3,
+            updated = support.clock.now,
+        })
+        emulators_module.clear_cache()
+        local fallback = answer(main.read_emulator_achievements({ appid = appid }))
+        report(
+            "read falls back to the plugin copy",
+            fallback.source == "plugin" and fallback.cached == true and fallback.entries == 3
+                and fallback.updated == support.clock.now,
+            encoded(fallback)
+        )
+        report(
+            "the cached answer keeps the earned map",
+            type(fallback.earned) == "table"
+                and fallback.earned.a and fallback.earned.a.earned == true
+                and fallback.earned.b and fallback.earned.b.earned == false,
+            encoded(fallback)
+        )
+        local fallback_real = answer(main.read_emulator_achievements({ appid = steam_appid }))
+        report(
+            "the fallback resolves the real AppID",
+            fallback_real.source == "plugin" and fallback_real.entries == 3,
+            encoded(fallback_real)
+        )
+
+        files[store_path] = encoded({
+            m1 = { earned = true, earned_time = 21 },
+            m2 = { earned = false, earned_time = 0 },
+        })
+        emulators_module.clear_cache()
+        local mirrored = answer(main.read_emulator_achievements({ appid = appid }))
+        report(
+            "a real store wins over the copy",
+            mirrored.source == "goldberg" and mirrored.entries == 2,
+            encoded(mirrored)
+        )
+        local mirrored_copy = data_module.read_json(join(game_dir, "achievements.json")) or {}
+        report(
+            "a real read refreshes the plugin copy",
+            mirrored_copy.m1 and mirrored_copy.m1.earned == true
+                and mirrored_copy.m2 and mirrored_copy.m2.earned == false,
+            encoded(mirrored_copy)
+        )
+        report("a real read refreshes meta.entries", data_module.meta(appid).entries == 2)
+
+        files[store_path] = encoded({
+            m1 = { earned = true, earned_time = 1 },
+            old_locked = { earned = false, earned_time = 0 },
+        })
+        data_module.write_json(join(game_dir, "achievements.json"), {
+            m1 = { earned = true, earned_time = 31 },
+            m2 = { earned = true, earned_time = 22 },
+            old_locked = { earned = true, earned_time = 23 },
+        })
+        data_module.update_meta(appid, { entries = 3, updated = support.clock.now })
+        local restored = answer(main.data_restore(encoded({ appid = appid, steamAppId = steam_appid })))
+        report(
+            "data_restore writes the Goldberg store",
+            restored.ok == true and restored.entries == 2 and restored.path == store_path,
+            encoded(restored)
+        )
+        report(
+            "data_restore backs up the old store",
+            type(restored.backup) == "string" and files[restored.backup] ~= nil,
+            tostring(restored.backup)
+        )
+        local merged = data_module.read_json(store_path) or {}
+        report(
+            "data_restore keeps the existing unlock time",
+            merged.m1 and merged.m1.earned == true and merged.m1.earned_time == 31,
+            encoded(merged)
+        )
+        report(
+            "data_restore adds the missing unlocks",
+            merged.m2 and merged.m2.earned == true and merged.old_locked and merged.old_locked.earned == true,
+            encoded(merged)
+        )
+
+        local no_copy = answer(main.data_restore(encoded({ appid = "3999999999" })))
+        report(
+            "data_restore refuses without a copy",
+            no_copy.ok == false and no_copy.reason == "no-copy",
+            encoded(no_copy)
+        )
+
+        local rune_appid = "3221911842"
+        local rune_dir = join("C:", "Games", "RuneGame")
+        local rune_load = join(rune_dir, "steam_settings", "load_dlls")
+        mark_dir(rune_dir)
+        mark_dir(join(rune_dir, "Steam"))
+        mark_dir(join(rune_dir, "steam_settings"))
+        mark_dir(rune_load)
+        files[join(rune_dir, "RuneGame.exe")] = "MZ"
+        files[join(rune_dir, "Steam", "steam_emu.ini")] = "[Settings]" .. string.char(10) .. "AppId=1"
+        files[join(rune_dir, "Steam", "steamclient64.dll")] = "MZ"
+        data_module.remember_install(rune_appid, join(rune_dir, "RuneGame.exe"), rune_load)
+        data_module.write_json(join(ROOT, rune_appid, "achievements.json"), {
+            x = { earned = true, earned_time = 1 },
+        })
+        local rune_result = answer(main.data_restore(encoded({ appid = rune_appid })))
+        report(
+            "data_restore refuses a RUNE game",
+            rune_result.ok == false and rune_result.reason == "not-goldberg",
+            encoded(rune_result)
+        )
+
+        emulators_module.clear_cache()
+        local schema = answer(main.emulator_write_schema(encoded({
+            exePath = game_a_exe,
+            achievements = {
+                { name = "a", displayName = "A", description = "d", hidden = "0" },
+            },
+        })))
+        report(
+            "emulator_write_schema writes the schema",
+            schema.ok == true and schema.wrote == true
+                and files[join(game_a_settings, "achievements.json")] ~= nil,
+            encoded(schema)
+        )
+        report("emulator_write_schema mirrors meta.json", data_module.meta(appid).entries == 3)
+        report(
+            "emulator_write_schema mirrors achievements.json",
+            data_module.read_json(join(game_dir, "achievements.json")) ~= nil
+        )
+
+        data_module.write_json(join(b_dir, "icons.json"), { icons = {} })
+        data_module.write_binary(join(b_dir, "icons", "a.png"), "png-bytes")
+        local installed = answer(main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        })))
+        report(
+            "overlay_install registers the game",
+            installed.ok == true and data_module.installs()[b_appid] ~= nil,
+            encoded(installed)
+        )
+        report(
+            "overlay_install mirrors overlay.json",
+            data_module.read_json(join(b_dir, "overlay.json")) ~= nil
+        )
+        report(
+            "overlay_install restores the icon copy",
+            files[join(game_b_load, "icons.json")] ~= nil and files[join(game_b_load, "icons", "a.png")] == "png-bytes"
+        )
+        report("overlay_install reports the bundled sound", installed.soundCustom == false, encoded(installed))
+
+        main.sound_set(encoded({ data = wav_base64, name = "Custom.wav" }))
+        local installed_custom = answer(main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        })))
+        report(
+            "overlay_install copies the custom sound",
+            installed_custom.soundCustom == true and files[join(game_b_load, "notification.wav")] == wav,
+            encoded(installed_custom)
+        )
+
+        files[join(game_b_load, "icons", "b.jpg")] = "jpg-bytes"
+        local icons = answer(main.overlay_icons(encoded({
+            exePath = game_b_exe,
+            steamAppId = b_steam_appid,
+            icons = {
+                { name = "b", icon = "https://shared.fastly.steamstatic.com/b.jpg" },
+            },
+        })))
+        report("overlay_icons writes the manifest", icons.ok == true, encoded(icons))
+        report("overlay_icons mirrors the manifest", files[join(b_dir, "icons.json")] ~= nil)
+        report("overlay_icons mirrors the cached art", files[join(b_dir, "icons", "b.jpg")] == "jpg-bytes")
+
+        local removed = answer(main.overlay_remove(encoded({ exePath = game_b_exe })))
+        report(
+            "overlay_remove forgets the install",
+            removed.ok == true and data_module.installs()[b_appid] == nil,
+            encoded(removed)
+        )
+        report("overlay_remove keeps the data mirror", files[join(b_dir, "overlay.json")] ~= nil)
+
+        local cleared_all = answer(main.data_clear("{}"))
+        report(
+            "data_clear can remove every game",
+            cleared_all.ok == true and cleared_all.removed >= 1,
+            encoded(cleared_all)
+        )
+        report("data_clear leaves the install registry", next(data_module.installs()) ~= nil)
+        report("data_clear leaves the custom sound", files[join(ROOT, "sound.wav")] == wav)
+    end)
+
+    io.open = saved_io_open
+    os.rename = saved_rename
+    os.remove = saved_remove
+    restore(saved)
+    support.restore_clock()
+    if not ok then
+        error(problem)
+    end
+end
+
 function M.make_support()
     local support = {
         clock = { now = 1700000000 },
@@ -2006,6 +2894,8 @@ function M.run(report, support)
         { name = "overlay migration", body = test_overlay_migration },
         { name = "overlay loader", body = test_overlay_loader },
         { name = "overlay icons", body = test_overlay_icons },
+        { name = "base64 codec", body = test_base64 },
+        { name = "plugin data root and sound", body = test_plugin_data },
         { name = "utils/io fallback", body = test_io_fallback },
     }
 

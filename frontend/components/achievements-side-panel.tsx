@@ -10,6 +10,7 @@ import {
 } from "../core/emulator-fix";
 import { getAppName, getShortcutExe, isShortcut } from "../core/library";
 import { GOLDBERG_URL, openAchievementsPage, openExternal } from "../core/navigation";
+import { restoreToGoldberg } from "../core/plugin-data";
 import { loadAchievementsFor, resolveShortcut } from "../core/resolve";
 import type { AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
@@ -379,6 +380,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [achievementsMessage, setAchievementsMessage] = useState("");
     const [achievementsMessageError, setAchievementsMessageError] = useState(false);
     const [fixDismissed, setFixDismissed] = useState(false);
+    // #27: the plugin's own copy can be written back to the Goldberg store.
+    const [restoreBusy, setRestoreBusy] = useState(false);
+    const [restoreMessage, setRestoreMessage] = useState("");
+    const [restoreMessageError, setRestoreMessageError] = useState(false);
     const fixStageRef = useRef(fixStage);
     fixStageRef.current = fixStage;
     const [probeTick, setProbeTick] = useState(0);
@@ -489,7 +494,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
             steamAppId,
             gameName: getAppName(appid),
             language,
-            sound: true,
+            sound: config.toastSound,
         });
         setOverlayBusy(false);
         if (result.ok) {
@@ -568,6 +573,25 @@ export function AchievementsSidePanel(): JSX.Element | null {
         }
     };
 
+    const restoreProgress = async (): Promise<void> => {
+        if (appid === null) {
+            return;
+        }
+        setRestoreBusy(true);
+        setRestoreMessage("");
+        const result = await restoreToGoldberg(appid, steamAppId);
+        setRestoreBusy(false);
+        if (result.ok) {
+            setRestoreMessageError(false);
+            setRestoreMessage(ui.dataRestored(result.entries));
+            // Re-read the store so the panel stops claiming a plugin copy.
+            setRefresh((value) => value + 1);
+        } else {
+            setRestoreMessageError(true);
+            setRestoreMessage(ui.dataRestoreFailed(result.reason));
+        }
+    };
+
     const confirmFix = async (): Promise<void> => {
         if (!fixProbe?.exePath || !view || appid === null) {
             return;
@@ -614,6 +638,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setAchievementsMessage("");
         setAchievementsMessageError(false);
         setFixDismissed(false);
+        setRestoreBusy(false);
+        setRestoreMessage("");
+        setRestoreMessageError(false);
         fixProbedRef.current = "";
     }, [appid]);
 
@@ -793,6 +820,8 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const locked = view.achievements.filter((achievement) => !achievement.unlocked);
     const source = view.progressSource;
     const listOnly = source === null;
+    // #27: progress read from the plugin's own copy instead of the emulator file.
+    const pluginCopy = source === "plugin" ? view.localStore : null;
     const percent = Math.max(0, Math.min(100, Math.round((unlocked.length / total) * 100)));
     const rare = unlocked.filter(
         (achievement) => achievement.globalPercent !== undefined && achievement.globalPercent <= RARE_PERCENT,
@@ -909,6 +938,24 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                 {strings.local(ui.sourceLabel(view.localStore.source))}
                             </div>
                         ) : null}
+                        {source === "plugin" ? (
+                            <div
+                                style={{
+                                    display: "flex",
+                                    alignItems: "baseline",
+                                    gap: SPACE.xs,
+                                    flexWrap: "wrap",
+                                    marginTop: SPACE.xs,
+                                }}
+                            >
+                                <span className="scn-chip scn-chip--gold">{ui.pluginCopyBadge}</span>
+                                {view.localStore?.updated ? (
+                                    <span style={{ color: MUTED, fontSize: TYPE.caption }}>
+                                        {ui.pluginCopyUpdated(ui.date(view.localStore.updated))}
+                                    </span>
+                                ) : null}
+                            </div>
+                        ) : null}
                         {unlocked.length === total ? (
                             <div style={{ color: GOLD, fontSize: TYPE.caption, marginTop: SPACE.xs }}>
                                 {strings.allUnlocked(total)}
@@ -916,6 +963,41 @@ export function AchievementsSidePanel(): JSX.Element | null {
                         ) : null}
                     </div>
                 )}
+
+                {pluginCopy ? (
+                    <div
+                        style={{
+                            border: BORDER_SOFT,
+                            borderLeft: "3px solid " + GOLD,
+                            background: SURFACE_GLASS,
+                            borderRadius: RADIUS_CARD,
+                            padding: SPACE.sm,
+                            marginBottom: SPACE.sm,
+                        }}
+                    >
+                        <div style={{ color: GOLD, fontSize: TYPE.meta, lineHeight: "15px" }}>{ui.dataRestoreHint}</div>
+                        <div
+                            style={{
+                                display: "flex",
+                                gap: SPACE.sm,
+                                alignItems: "center",
+                                marginTop: SPACE.xs,
+                                flexWrap: "wrap",
+                            }}
+                        >
+                            {restoreBusy ? (
+                                <Spinner style={{ width: 14, height: 14 }} />
+                            ) : (
+                                <PanelAction label={ui.dataRestore} onActivate={() => void restoreProgress()} />
+                            )}
+                        </div>
+                        {restoreMessage ? (
+                            <div style={{ color: restoreMessageError ? DANGER : SUCCESS, marginTop: SPACE.xs }}>
+                                {restoreMessage}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
 
                 {overlayExe && overlayCardHidden ? (
                     <div

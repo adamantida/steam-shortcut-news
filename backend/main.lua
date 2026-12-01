@@ -5,6 +5,8 @@ local json = require("json")
 
 local steam = require("steam")
 local emulators = require("emulators")
+local base64 = require("base64")
+local data = require("data")
 
 ---Millennium's UTF-8-aware helpers (newer builds). Every call is guarded, so an
 ---older Millennium without a `utils` module still runs on the CRT fallback.
@@ -41,6 +43,17 @@ local function unwrap(value, field)
         return value[field]
     end
     return value
+end
+
+---@param dir string
+---@param name string
+---@return string
+local function path_join(dir, name)
+    local last = string.sub(dir, -1)
+    if last == "\\" or last == "/" then
+        return dir .. name
+    end
+    return dir .. "\\" .. name
 end
 
 ---Log a message coming from the frontend into Millennium's plugin backend log.
@@ -129,24 +142,116 @@ local function request_appid(request)
         if appid ~= math.floor(appid) or appid <= 0 or appid > 4294967295 then
             return nil
         end
-        return string.format("%d", appid)
+        -- %.0f, not %d: a 32-bit Lua 5.1 build truncates shortcut AppIDs,
+        -- which are above 2^31.
+        return string.format("%.0f", appid)
     end
 
     if type(appid) == "string" then
         local text = string.gsub(appid, "^%s*(.-)%s*$", "%1")
-        local numeric = string.match(text, "^%d+$") and tonumber(text) or nil
+        if not string.match(text, "^%d+$") then
+            return nil
+        end
+        text = string.gsub(text, "^0+", "")
+        local numeric = text ~= "" and tonumber(text) or nil
         if not numeric or numeric <= 0 or numeric > 4294967295 then
             return nil
         end
-        return string.format("%d", numeric)
+        return text
     end
 
     return nil
 end
 
+---The plugin's cached earned map for one game, resolved by the shortcut or the
+---real AppID. Nil when no usable copy exists.
+---@param appid string
+---@return table|nil EmulatorProgress with source="plugin"
+local function plugin_progress(appid)
+    local key = data.find_game(appid)
+    if not key then
+        return nil
+    end
+    local dir = data.game_dir(key)
+    if not dir then
+        return nil
+    end
+    local copy = data.read_json(path_join(dir, "achievements.json"))
+    if type(copy) ~= "table" then
+        return nil
+    end
+
+    local earned = {}
+    local entries = 0
+    for name, entry in pairs(copy) do
+        if type(name) == "string" and type(entry) == "table" then
+            earned[name] = {
+                earned = entry.earned == true,
+                time = tonumber(entry.earned_time or entry.time) or 0,
+            }
+            entries = entries + 1
+        end
+    end
+    if entries == 0 then
+        return nil
+    end
+
+    local meta = data.meta(key)
+    return {
+        source = "plugin",
+        entries = entries,
+        earned = earned,
+        sources = { "plugin" },
+        cached = true,
+        updated = tonumber(meta.updated) or 0,
+    }
+end
+
+---Keep the plugin copy in step with a real emulator read. Only a non-empty
+---result is mirrored: an empty store must never overwrite good cached data.
+---@param appid string
+---@param progress table
+local function mirror_progress(appid, progress)
+    if type(progress) ~= "table" or (tonumber(progress.entries) or 0) == 0 then
+        return
+    end
+    if progress.source == "plugin" or type(progress.earned) ~= "table" then
+        return
+    end
+    local key = data.find_game(appid)
+    if not key then
+        return
+    end
+    local dir = data.game_dir(key)
+    if not dir then
+        return
+    end
+
+    local map = {}
+    for name, entry in pairs(progress.earned) do
+        if type(name) == "string" and type(entry) == "table" then
+            map[name] = {
+                earned = entry.earned == true,
+                earned_time = tonumber(entry.time) or 0,
+            }
+        end
+    end
+    if next(map) == nil then
+        return
+    end
+
+    data.write_json(path_join(dir, "achievements.json"), map)
+    data.update_meta(key, {
+        entries = tonumber(progress.entries) or 0,
+        updated = os.time(),
+    })
+end
+
 ---Achievement progress from a local emulator store for one real store AppID.
 ---Accepts a bare number/string or the table the frontend callable sends
----({ appid = ... }) and always answers with JSON, never an error.
+---({ appid = ... }) and always answers with JSON, never an error. When every
+---store is empty but the plugin has a copy, the copy is returned with
+---source="plugin" and cached=true.
 ---@param request number|string|{ appid: number|string }
 ---@return string JSON EmulatorProgress
 function read_emulator_achievements(request)
@@ -161,6 +266,14 @@ function read_emulator_achievements(request)
     if not called or type(response) ~= "table" then
         logger:error("[shortcut-news] read_emulator_achievements failed")
         return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
+    end
+
+    mirror_progress(appid, response)
+    if (tonumber(response.entries) or 0) == 0 then
+        local cached = plugin_progress(appid)
+        if cached then
+            response = cached
+        end
     end
 
     local encoded_ok, encoded = pcall(json.encode, response)
@@ -263,17 +376,6 @@ local function path_dirname(path)
     return dir
 end
 
----@param dir string
----@param name string
----@return string
-local function path_join(dir, name)
-    local last = string.sub(dir, -1)
-    if last == "\\" or last == "/" then
-        return dir .. name
-    end
-    return dir .. "\\" .. name
-end
-
 ---Read a whole file, nil when it cannot be read. The UTF-8-aware
 ---`utils.read_file` is preferred; CRT `io.open` is the fallback for old builds
 ---and for paths the `utils` layer refuses.
@@ -316,6 +418,37 @@ local function decode_payload(payload)
         return decoded
     end
     return nil
+end
+
+---Requests without fields arrive as nil or an empty payload; both mean {}.
+local function optional_payload(payload)
+    if payload == nil or payload == "" then
+        return {}
+    end
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return nil
+    end
+    return request
+end
+
+---Run a callable body so a Lua error becomes a JSON answer instead of an
+---exception in Millennium's bridge. Every new callable uses this wrapper.
+---@param name string
+---@param body fun(payload: any): string
+---@param payload any
+---@return string
+local function safe_call(name, body, payload)
+    local called, result = pcall(body, payload)
+    if not called then
+        logger:error("[shortcut-news] " .. name .. " failed: " .. redact(result))
+        return json.encode({ ok = false, reason = "internal" })
+    end
+    if type(result) ~= "string" then
+        logger:error("[shortcut-news] " .. name .. " returned no JSON")
+        return json.encode({ ok = false, reason = "internal" })
+    end
+    return result
 end
 
 ---Read one value from an INI text without external parsers.
@@ -648,10 +781,40 @@ function emulator_probe(payload)
     })
 end
 
+---Remember the game a schema write belongs to and snapshot the progress the
+---emulator already has. The install registry supplies the shortcut AppID; a
+---caller may also pass appid/steamAppId/gameName in the payload.
+---@param exe_path string
+---@param request table
+local function snapshot_schema_game(exe_path, request)
+    local appid = request_appid({ appid = request.appid })
+    if not appid then
+        appid = data.install_for_path(exe_path, nil)
+    end
+    if not appid then
+        appid = request_appid({ appid = request.steamAppId })
+    end
+    if not appid then
+        return
+    end
+
+    data.update_meta(appid, {
+        name = type(request.gameName) == "string" and request.gameName ~= "" and request.gameName or nil,
+        steamAppId = request.steamAppId ~= nil and tostring(request.steamAppId) or nil,
+        updated = os.time(),
+    })
+    local called, progress = pcall(emulators.read, appid)
+    if called and type(progress) == "table" then
+        mirror_progress(appid, progress)
+    end
+end
+
 ---Write the Steam achievement schema next to the emulator's DLL so it can answer
 ---GetAchievement. Creates only steam_settings/achievements.json and never
----overwrites an existing schema.
----@param payload string JSON { exePath: string, achievements: table[] }
+---overwrites an existing schema. The plugin data copy (meta.json plus the
+---earned map, when the store already has one) is written alongside, never
+---instead of it.
+---@param payload string JSON { exePath: string, achievements: table[], appid?, steamAppId?, gameName? }
 ---@return string JSON
 function emulator_write_schema(payload)
     local request = decode_payload(payload)
@@ -699,6 +862,7 @@ function emulator_write_schema(payload)
     local settings_dir = path_join(dll_dir, "steam_settings")
     local schema_path = path_join(settings_dir, "achievements.json")
     if path_exists(schema_path) then
+        snapshot_schema_game(exe_path, request)
         return json.encode({ ok = true, wrote = false, reason = "exists", path = schema_path, count = #normalized })
     end
 
@@ -725,6 +889,7 @@ function emulator_write_schema(payload)
         return json.encode({ ok = false, reason = "write-failed", path = schema_path })
     end
 
+    snapshot_schema_game(exe_path, request)
     return json.encode({ ok = true, wrote = true, path = schema_path, count = #normalized })
 end
 
@@ -1181,16 +1346,205 @@ local function count_icon_files(dir)
     return count
 end
 
+---Where the plugin's bundled notification sound lives.
+---@return string|nil
+local function bundled_sound_path()
+    local source = overlay_source_dir()
+    if not source then
+        return nil
+    end
+    return path_join(source, "notification.wav")
+end
+
+---The custom sound and its metadata live at the root of the data folder.
+---@return string|nil
+local function custom_sound_path()
+    local root = data.root()
+    if not root then
+        return nil
+    end
+    return path_join(root, "sound.wav")
+end
+
+---The overlay only needs the container header; the WAV body is opaque.
+---@param bytes any
+---@return boolean
+local function wav_header_ok(bytes)
+    return type(bytes) == "string"
+        and #bytes >= 12
+        and string.sub(bytes, 1, 4) == "RIFF"
+        and string.sub(bytes, 9, 12) == "WAVE"
+end
+
+local SOUND_NAME_LIMIT = 120
+local MAX_SOUND_BYTES = 2 * 1024 * 1024
+
+---Sanitised display name for a custom sound: basename only, no controls.
+---@param value any
+---@return string|nil
+local function normalize_sound_name(value)
+    local text = "sound.wav"
+    if type(value) == "string" then
+        text = string.gsub(value, "^%s*(.-)%s*$", "%1")
+    elseif value ~= nil then
+        return nil
+    end
+    if text == "" then
+        return "sound.wav"
+    end
+    local name = string.match(text, "([^\\/]+)$") or text
+    if name == "" or name == "." or name == ".." or #name > SOUND_NAME_LIMIT then
+        return nil
+    end
+    if string.find(name, "%c") then
+        return nil
+    end
+    return name
+end
+
+---Live installs as a stable list, so the sound copies and refreshes do not
+---depend on pairs() order.
+---@return table[]
+local function live_install_entries()
+    local result = {}
+    for appid, entry in pairs(data.live_installs()) do
+        result[#result + 1] = { appid = appid, entry = entry }
+    end
+    table.sort(result, function(left, right)
+        return left.appid < right.appid
+    end)
+    return result
+end
+
+---Copy one sound file into every live install's load_dlls folder.
+---@param source string|nil
+---@return number copied
+local function push_sound(source)
+    if type(source) ~= "string" or not path_exists(source) then
+        return 0
+    end
+    local copied = 0
+    for _, item in ipairs(live_install_entries()) do
+        local load_dir = type(item.entry) == "table" and item.entry.loadDir or nil
+        if type(load_dir) == "string" and load_dir ~= "" then
+            if copy_binary_file(source, path_join(load_dir, "notification.wav")) then
+                copied = copied + 1
+            end
+        end
+    end
+    return copied
+end
+
+---Mirror the icon manifest and every cached icon into the plugin data folder.
+---@param appid string|nil
+---@param load_dir string|nil
+local function mirror_icons(appid, load_dir)
+    if not appid or type(load_dir) ~= "string" or load_dir == "" then
+        return
+    end
+    local dir = data.game_dir(appid)
+    if not dir then
+        return
+    end
+
+    local manifest = overlay_icons_manifest_path(load_dir)
+    if path_exists(manifest) then
+        data.copy_file(manifest, path_join(dir, "icons.json"))
+    end
+
+    local icons_dir = overlay_icons_dir(load_dir)
+    if type(fs.list_recursive) ~= "function" then
+        return
+    end
+    local called, entries = pcall(fs.list_recursive, icons_dir)
+    if not called or type(entries) ~= "table" then
+        return
+    end
+    for _, entry in ipairs(entries) do
+        local path = type(entry) == "table" and entry.path or entry
+        local is_file = type(entry) ~= "table" or entry.is_file ~= false
+        if is_file and type(path) == "string" and path ~= "" then
+            local name = path_basename(path)
+            if name ~= "" then
+                data.copy_file(path, path_join(path_join(dir, "icons"), name))
+            end
+        end
+    end
+end
+
+---Put the icon manifest and art back when load_dlls lost them.
+---@param appid string|nil
+---@param load_dir string|nil
+local function restore_icons(appid, load_dir)
+    if not appid or type(load_dir) ~= "string" or load_dir == "" then
+        return
+    end
+    local dir = data.game_dir(appid)
+    if not dir then
+        return
+    end
+    local target = overlay_icons_manifest_path(load_dir)
+    local mirror = path_join(dir, "icons.json")
+    if path_exists(target) or not path_exists(mirror) then
+        return
+    end
+
+    local icons_target = overlay_icons_dir(load_dir)
+    ensure_directory(icons_target)
+    data.copy_file(mirror, target)
+
+    if type(fs.list_recursive) ~= "function" then
+        return
+    end
+    local called, entries = pcall(fs.list_recursive, path_join(dir, "icons"))
+    if not called or type(entries) ~= "table" then
+        return
+    end
+    for _, entry in ipairs(entries) do
+        local path = type(entry) == "table" and entry.path or entry
+        local is_file = type(entry) ~= "table" or entry.is_file ~= false
+        if is_file and type(path) == "string" and path ~= "" then
+            local name = path_basename(path)
+            if name ~= "" then
+                data.copy_file(path, path_join(icons_target, name))
+            end
+        end
+    end
+end
+
+---Remember the install and mirror its overlay.json and meta.json.
+---@param appid string|nil
+---@param exe_path string
+---@param load_dir string
+---@param config table
+---@param steam_appid any
+local function remember_overlay_install(appid, exe_path, load_dir, config, steam_appid)
+    if not appid then
+        return
+    end
+    data.remember_install(appid, exe_path, load_dir)
+    local dir = data.game_dir(appid)
+    if not dir then
+        return
+    end
+    data.write_json(path_join(dir, "overlay.json"), config)
+    data.update_meta(appid, {
+        name = type(config.gameName) == "string" and config.gameName ~= "" and config.gameName or nil,
+        steamAppId = steam_appid ~= nil and tostring(steam_appid) or nil,
+        updated = os.time(),
+    })
+end
+
 ---Save the achievement icon URLs for the overlay. The overlay downloads and
 ---caches the images itself (binary-safe); this only writes the manifest.
----@param payload string JSON { exePath, steamAppId, icons = [{ name, icon, icongray, percent }] }
+---@param payload string JSON { exePath, steamAppId, appid?, icons = [{ name, icon, icongray, percent }] }
 ---@return string JSON
 function overlay_icons(payload)
     local request = decode_payload(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    local _, _, load_dir, reason = overlay_target(request)
+    local exe_path, _, load_dir, reason = overlay_target(request)
     if not load_dir then
         return json.encode({ ok = false, reason = reason })
     end
@@ -1234,6 +1588,14 @@ function overlay_icons(payload)
     if not write_text(manifest_path, json.encode(manifest)) then
         return json.encode({ ok = false, reason = "write-failed", path = manifest_path })
     end
+
+    -- Keep a copy outside the game folder so a reinstall can restore the art.
+    local appid = request_appid({ appid = request.appid })
+    if not appid then
+        appid = data.install_for_path(exe_path, load_dir)
+    end
+    mirror_icons(appid, load_dir)
+
     return json.encode({ ok = true, count = count, path = manifest_path })
 end
 
@@ -1318,7 +1680,17 @@ function overlay_install(payload)
     if not copy_file(source_dll, destination_dll) then
         return json.encode({ ok = false, reason = "copy-failed", path = destination_dll })
     end
-    if not copy_file(source_wav, destination_wav) then
+
+    -- A custom sound is shared by every install; without one the bundled WAV
+    -- is copied exactly as before.
+    local custom_sound = custom_sound_path()
+    local sound_source = source_wav
+    local sound_custom = false
+    if custom_sound and path_exists(custom_sound) then
+        sound_source = custom_sound
+        sound_custom = true
+    end
+    if not copy_binary_file(sound_source, destination_wav) then
         return json.encode({ ok = false, reason = "copy-failed", path = destination_wav })
     end
 
@@ -1352,6 +1724,15 @@ function overlay_install(payload)
         return json.encode({ ok = false, reason = "write-failed", path = config_path })
     end
 
+    local appid = request_appid({ appid = request.appid })
+    if not appid then
+        appid = data.install_for_path(exe_path, load_dir)
+    end
+    if appid then
+        remember_overlay_install(appid, exe_path, load_dir, config, request.steamAppId)
+        restore_icons(appid, load_dir)
+    end
+
     -- The old GSE overlay must not appear next to the new one.
     local old_ini = path_join(path_join(exe_dir, "steam_settings"), "configs.overlay.ini")
     if path_exists(old_ini) then
@@ -1370,6 +1751,7 @@ function overlay_install(payload)
         config = config_path,
         gseExperimental = gse_has_load_dlls(exe_dir),
         renderer = overlay_renderer(exe_dir),
+        soundCustom = sound_custom,
     })
 end
 
@@ -1381,10 +1763,17 @@ function overlay_remove(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    local _, exe_dir, load_dir, reason = overlay_target(request)
+    local exe_path, exe_dir, load_dir, reason = overlay_target(request)
     if not load_dir then
         return json.encode({ ok = false, reason = reason })
     end
+
+    -- The plugin data mirror stays: it is the backup a reinstall restores from.
+    local install_appid = data.install_for_path(exe_path, load_dir)
+    if install_appid then
+        data.forget_install(install_appid)
+    end
+
     local loader_removed = false
     local loader_state = overlay_loader_state(exe_dir)
     if loader_state.ours then
@@ -1509,6 +1898,381 @@ function overlay_migrate_achievements(payload)
     -- 10 s cache so the Goldberg store wins immediately.
     pcall(emulators.clear_cache)
     return json.encode(result)
+end
+
+---Status of the custom notification sound and how many installs are live.
+---@param payload string|nil JSON {}
+---@return string JSON { ok, custom, name, bytes, installs, path }
+local function sound_status_body(payload)
+    local request = optional_payload(payload)
+    if not request then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    local wav = path_join(root, "sound.wav")
+    local meta = data.read_json(path_join(root, "sound.json")) or {}
+    local custom = path_exists(wav)
+    local name = ""
+    if custom then
+        name = type(meta.name) == "string" and meta.name ~= "" and meta.name or "sound.wav"
+    end
+
+    data.prune_installs()
+    local installs = 0
+    for _ in pairs(data.live_installs()) do
+        installs = installs + 1
+    end
+    return json.encode({
+        ok = true,
+        custom = custom,
+        name = name,
+        bytes = custom and file_size(wav) or 0,
+        installs = installs,
+        path = wav,
+    })
+end
+
+---Store a custom WAV (base64 in the payload) and push it into every install.
+---@param payload string JSON { data = string, name = string }
+---@return string JSON { ok, custom, name, bytes, installs } or { ok=false, reason }
+local function sound_set_body(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" or type(request.data) ~= "string" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local name = normalize_sound_name(request.name)
+    if not name then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    -- Validate before decoding the whole body: a 3 MB string must not be
+    -- decoded just to learn that it is over the limit.
+    local size = base64.decoded_length(request.data)
+    if not size then
+        return json.encode({ ok = false, reason = "bad-base64" })
+    end
+    if size > MAX_SOUND_BYTES then
+        return json.encode({ ok = false, reason = "too-big" })
+    end
+    local bytes = base64.decode(request.data)
+    if not bytes then
+        return json.encode({ ok = false, reason = "bad-base64" })
+    end
+    if not wav_header_ok(bytes) then
+        return json.encode({ ok = false, reason = "not-wav" })
+    end
+
+    local wav = path_join(root, "sound.wav")
+    if not data.write_binary(wav, bytes) then
+        return json.encode({ ok = false, reason = "write-failed" })
+    end
+    if not data.write_json(path_join(root, "sound.json"), {
+        name = name,
+        bytes = #bytes,
+        updated = os.time(),
+    }) then
+        return json.encode({ ok = false, reason = "write-failed" })
+    end
+
+    return json.encode({
+        ok = true,
+        custom = true,
+        name = name,
+        bytes = #bytes,
+        installs = push_sound(wav),
+    })
+end
+
+---Forget the custom sound and put the bundled WAV back into every install.
+---@param payload string|nil JSON {}
+---@return string JSON { ok, custom=false, installs }
+local function sound_reset_body(payload)
+    local request = optional_payload(payload)
+    if not request then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    delete_file(path_join(root, "sound.wav"))
+    delete_file(path_join(root, "sound.json"))
+    data.prune_installs()
+    return json.encode({
+        ok = true,
+        custom = false,
+        installs = push_sound(bundled_sound_path()),
+    })
+end
+
+---The effective sound as base64: the custom WAV when present, otherwise the
+---bundled overlay/notification.wav. The client toast plays this data, so a
+---missing bundled file answers empty strings instead of an error.
+---@param payload string|nil JSON {}
+---@return string JSON { ok, custom, name, bytes, data }
+local function sound_get_body(payload)
+    local request = optional_payload(payload)
+    if not request then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    local wav = path_join(root, "sound.wav")
+    local custom = path_exists(wav)
+    local name = ""
+    local raw = nil
+    if custom then
+        raw = data.read_binary(wav)
+        if type(raw) ~= "string" then
+            return json.encode({ ok = false, reason = "read-failed" })
+        end
+        local meta = data.read_json(path_join(root, "sound.json")) or {}
+        name = type(meta.name) == "string" and meta.name ~= "" and meta.name or "sound.wav"
+    else
+        local bundled = bundled_sound_path()
+        if bundled and path_exists(bundled) then
+            raw = data.read_binary(bundled)
+            if type(raw) ~= "string" then
+                raw = nil
+            end
+        end
+    end
+
+    return json.encode({
+        ok = true,
+        custom = custom,
+        name = name,
+        bytes = raw and #raw or 0,
+        data = raw and (base64.encode(raw) or "") or "",
+    })
+end
+
+---Rewrite sound in every installed overlay.json, leaving every other field.
+---@param payload string JSON { sound = boolean }
+---@return string JSON { ok, updated }
+local function overlay_refresh_body(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" or type(request.sound) ~= "boolean" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    data.prune_installs()
+    local updated = 0
+    for _, item in ipairs(live_install_entries()) do
+        local load_dir = type(item.entry) == "table" and item.entry.loadDir or nil
+        if type(load_dir) == "string" and load_dir ~= "" then
+            local config_path = path_join(load_dir, "overlay.json")
+            local config = data.read_json(config_path)
+            if type(config) == "table" then
+                config.sound = request.sound
+                if data.write_json(config_path, config) then
+                    updated = updated + 1
+                end
+            end
+        end
+    end
+    return json.encode({ ok = true, updated = updated })
+end
+
+---What the plugin data folder holds.
+---@param payload string|nil JSON {}
+---@return string JSON { ok, root, games, total }
+local function data_status_body(payload)
+    local request = optional_payload(payload)
+    if not request then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    local games = data.games()
+    local total = 0
+    for _, game in ipairs(games) do
+        total = total + game.bytes
+    end
+    return json.encode({ ok = true, root = root, games = games, total = total })
+end
+
+---Delete one game's mirror, or every game mirror. Sound and installs stay.
+---@param payload string|nil JSON { appid? }
+---@return string JSON { ok, removed, bytes }
+local function data_clear_body(payload)
+    local request = optional_payload(payload)
+    if not request then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    local removed = 0
+    local bytes = 0
+    if request.appid ~= nil then
+        local appid = request_appid({ appid = request.appid })
+        if not appid then
+            return json.encode({ ok = false, reason = "invalid-appid" })
+        end
+        removed, bytes = data.clear_game(appid)
+    else
+        for _, appid in ipairs(data.game_ids()) do
+            local game_removed, game_bytes = data.clear_game(appid)
+            removed = removed + game_removed
+            bytes = bytes + game_bytes
+        end
+    end
+    return json.encode({ ok = true, removed = removed, bytes = bytes })
+end
+
+---Write the plugin's earned-map copy back into the emulator store.
+---@param payload string JSON { appid, steamAppId? }
+---@return string JSON { ok, entries, path, backup } or { ok=false, reason }
+local function data_restore_body(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local appid = request_appid({ appid = request.appid })
+    if not appid then
+        return json.encode({ ok = false, reason = "invalid-appid" })
+    end
+    local steam_appid = request_appid({ appid = request.steamAppId })
+
+    local key = data.find_game(appid, steam_appid)
+    if not key then
+        return json.encode({ ok = false, reason = "no-copy" })
+    end
+    local dir = data.game_dir(key)
+    local copy = dir and data.read_json(path_join(dir, "achievements.json")) or nil
+    if type(copy) ~= "table" then
+        return json.encode({ ok = false, reason = "no-copy" })
+    end
+
+    -- The store is only writable when the game still runs GSE or Goldberg.
+    local installs = data.installs()
+    local install = installs[appid] or installs[key]
+    local exe_path = type(install) == "table" and install.exePath or nil
+    local exe_dir = type(exe_path) == "string" and path_dirname(exe_path) or nil
+    local emulator = emulator_info(exe_dir)
+    if emulator.kind ~= "gse" and emulator.kind ~= "goldberg" then
+        return json.encode({ ok = false, reason = "not-goldberg", emulator = emulator.kind })
+    end
+
+    -- The game process saw the shortcut AppID; an existing real-AppID store is
+    -- still preferred when that is where the progress lives.
+    local target_path = nil
+    local candidates = { key }
+    if steam_appid and steam_appid ~= key then
+        candidates[#candidates + 1] = steam_appid
+    end
+    for _, candidate in ipairs(candidates) do
+        local path = emulators.achievements_path(emulator.kind, candidate)
+        if path and path_exists(path) then
+            target_path = path
+            break
+        end
+    end
+    if not target_path then
+        target_path = emulators.achievements_path(emulator.kind, key)
+    end
+    if not target_path then
+        return json.encode({ ok = false, reason = "write-failed" })
+    end
+    local parent = path_dirname(target_path)
+    if parent then
+        ensure_directory(parent)
+    end
+
+    local existing_text = read_text(target_path)
+    local existing = nil
+    if existing_text and existing_text ~= "" then
+        local decoded_ok, decoded = pcall(json.decode, existing_text)
+        if decoded_ok and type(decoded) == "table" then
+            existing = decoded
+        end
+    end
+    local merged, migrated = emulators.merge_earned(existing, copy)
+    if migrated == 0 then
+        return json.encode({ ok = true, entries = 0, path = target_path, backup = "" })
+    end
+
+    local backup = ""
+    if existing_text and existing_text ~= "" then
+        backup = target_path .. ".bak-" .. tostring(os.time())
+        if not copy_binary_file(target_path, backup) then
+            return json.encode({ ok = false, reason = "write-failed" })
+        end
+    end
+    if not emulators.write_earned(target_path, merged) then
+        return json.encode({ ok = false, reason = "write-failed" })
+    end
+    return json.encode({ ok = true, entries = migrated, path = target_path, backup = backup })
+end
+
+---@param payload string|nil
+---@return string
+function sound_status(payload)
+    return safe_call("sound_status", sound_status_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function sound_set(payload)
+    return safe_call("sound_set", sound_set_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function sound_reset(payload)
+    return safe_call("sound_reset", sound_reset_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function sound_get(payload)
+    return safe_call("sound_get", sound_get_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function overlay_refresh(payload)
+    return safe_call("overlay_refresh", overlay_refresh_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function data_status(payload)
+    return safe_call("data_status", data_status_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function data_clear(payload)
+    return safe_call("data_clear", data_clear_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function data_restore(payload)
+    return safe_call("data_restore", data_restore_body, payload)
 end
 
 ---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.
@@ -1714,6 +2478,14 @@ return {
     overlay_icons = overlay_icons,
     overlay_migrate_saves = overlay_migrate_saves,
     overlay_migrate_achievements = overlay_migrate_achievements,
+    overlay_refresh = overlay_refresh,
+    sound_status = sound_status,
+    sound_set = sound_set,
+    sound_reset = sound_reset,
+    sound_get = sound_get,
+    data_status = data_status,
+    data_clear = data_clear,
+    data_restore = data_restore,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,

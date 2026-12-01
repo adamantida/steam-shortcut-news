@@ -25,3 +25,15 @@ export const overlay_test = callable<[{ payload: string }], string>("overlay_tes
 export const overlay_icons = callable<[{ payload: string }], string>("overlay_icons");
 export const overlay_migrate_saves = callable<[{ payload: string }], string>("overlay_migrate_saves");
 export const overlay_migrate_achievements = callable<[{ payload: string }], string>("overlay_migrate_achievements");
+export const overlay_refresh = callable<[{ payload: string }], string>("overlay_refresh");
+
+/** 0.9.0: the custom notification sound, shared by the client toast and the overlay. */
+export const sound_status = callable<[{ payload: string }], string>("sound_status");
+export const sound_set = callable<[{ payload: string }], string>("sound_set");
+export const sound_reset = callable<[{ payload: string }], string>("sound_reset");
+export const sound_get = callable<[{ payload: string }], string>("sound_get");
+
+/** 0.9.0: the plugin's own data root (%APPDATA%\shcut-news) and its install registry. */
+export const data_status = callable<[{ payload: string }], string>("data_status");
+export const data_clear = callable<[{ payload: string }], string>("data_clear");
+export const data_restore = callable<[{ payload: string }], string>("data_restore");

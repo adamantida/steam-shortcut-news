@@ -29,8 +29,11 @@ export type Achievement = {
     globalPercent?: number;
 };
 
-/** Where personal progress came from. List-only is represented by null. */
-export type ProgressSource = "steam" | "emulator";
+/**
+ * Where personal progress came from. List-only is represented by null;
+ * "plugin" is the plugin's own copy of an emulator store (#27), not the store itself.
+ */
+export type ProgressSource = "steam" | "emulator" | "plugin";
 
 export type MappingSource = "manual" | "owned" | "store";
 
@@ -92,6 +95,10 @@ export type EmulatorProgress = {
     earned: Record<string, EmulatorAchievement>;
     /** Other stores that had data, newest first (debug/UI note). */
     sources?: string[];
+    /** True when the entries came from the plugin's own copy, not the emulator file. */
+    cached?: boolean;
+    /** Unix seconds of that copy, when the backend knows it. */
+    updated?: number;
 };
 
 const DECORATIONS = /[\u00ae\u2122\u00a9]/g;

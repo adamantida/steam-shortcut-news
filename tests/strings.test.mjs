@@ -59,6 +59,15 @@ const SAMPLES = {
     emulatorBadgeText: ["gse"],
     date: [1700000000],
     plural: [3, "one", "few", "many"],
+    soundStatusText: ["notification.wav", "1.5 KB", 3],
+    soundSaved: [3],
+    dataRoot: ["C:/Users/x/AppData/Roaming/shcut-news"],
+    dataTotal: ["1.5 MB", 3],
+    dataCleared: [2, "1.5 MB"],
+    dataRestored: [7],
+    dataRestoreFailed: ["no-copy"],
+    pluginCopyUpdated: ["2024-01-02"],
+    bytes: [1536],
 };
 
 function staticKeys(table) {
@@ -236,6 +245,51 @@ test("progressSummary never invents progress", () => {
     assert.equal(RU.progressSummary("emulator", 3, 10), "3 из 10 открыто локально");
     assert.match(RU.progressSummary("emulator", 3, 10), /локально/);
     assert.doesNotMatch(EN.progressSummary("steam", 3, 10), /locally/);
+});
+
+test("a plugin copy is labelled as a copy, never as the emulator store", () => {
+    assert.equal(EN.progressSummary("plugin", 3, 10), "3 of 10 unlocked from the plugin copy");
+    assert.match(RU.progressSummary("plugin", 3, 10), /копии плагина/);
+    assert.notEqual(
+        EN.progressSummary("plugin", 3, 10),
+        EN.progressSummary("emulator", 3, 10),
+        "a copy must not read like the store itself",
+    );
+
+    const enOwned = EN.ownedText(false, "plugin");
+    assert.match(enOwned, /plugin's own copy/i);
+    assert.doesNotMatch(enOwned, /local store/i, "a copy is not a local store");
+    assert.match(RU.ownedText(false, "plugin"), /копии плагина/);
+
+    assert.equal(EN.sourceLabel("plugin"), "plugin copy");
+    assert.equal(RU.sourceLabel("plugin"), "копия плагина");
+    assert.notEqual(EN.pluginCopyBadge, RU.pluginCopyBadge);
+    assert.equal(EN.pluginCopyUpdated("2024-01-02"), "saved 2024-01-02");
+    assert.match(RU.pluginCopyUpdated("2024-01-02"), /^сохранено /);
+});
+
+test("byte sizes follow the language", () => {
+    assert.equal(EN.bytes(0), "0 B");
+    assert.equal(EN.bytes(1536), "1.5 KB");
+    assert.equal(EN.bytes(2 * 1024 * 1024), "2 MB");
+    assert.equal(RU.bytes(1536), "1,5 КБ", "RU uses a comma and Cyrillic units");
+    assert.equal(RU.bytes(2 * 1024 * 1024), "2 МБ");
+    assert.equal(EN.bytes(Number.NaN), "0 B", "an unusable size is not invented");
+    assert.equal(strings.formatBytes(1536, "russian"), RU.bytes(1536));
+    assert.equal(strings.formatBytes(1536, "english"), EN.bytes(1536));
+});
+
+test("restore failures are explained, never echoed as backend codes", () => {
+    for (const reason of ["no-copy", "not-goldberg", "write-failed", "something-new"]) {
+        const enText = EN.dataRestoreFailed(reason);
+        const ruText = RU.dataRestoreFailed(reason);
+        assert.ok(enText.length > 0, "EN text for " + reason);
+        assert.ok(ruText.length > 0, "RU text for " + reason);
+        assert.notEqual(ruText, enText, "restore failures must be localized: " + reason);
+        assert.doesNotMatch(enText, /no-copy|not-goldberg|write-failed/, "no raw reason words: " + reason);
+    }
+    assert.match(EN.dataRestoreFailed("no-copy"), /copy/i);
+    assert.match(RU.dataRestoreFailed("no-copy"), /копи/i);
 });
 
 test("plural implements Russian 1 / 2-4 / 5+ and English singular/plural", () => {

@@ -329,6 +329,32 @@ icon also kicks a refresh for the next one. `overlay.log` records
 `icons: manifest=N cached=N downloaded=N failed=N`. Without a key or offline the
 toast keeps the gray placeholder.
 
+### Plugin data folder and the custom sound
+
+`backend/data.lua` owns `%APPDATA%\shcut-news` (see
+`docs/ARCHITECTURE.md` §9). Two rules matter when changing it:
+
+- Binary files (the WAV, icons) go through `data.write_binary`, which opens
+  `io.open(..., "wb")`. `utils.write_file` is UTF-8 aware and would corrupt
+  them; never route a WAV or an icon through `write_text`.
+- JSON writes are atomic (a `.tmp` next to the target, then `os.rename`, with
+  the Windows remove-then-rename fallback). A half-written `installs.json` or
+  `achievements.json` must never be possible.
+
+`sound_set` receives base64 because Millennium's bridge carries JSON, not
+binary. `backend/base64.lua` validates the alphabet, the group length, the
+padding position and the unused tail bits; `decoded_length` rejects an oversized
+body before it is decoded. The stored WAV must start with `RIFF` and name
+`WAVE`, is capped at 2 MB, and is copied into every `load_dlls` folder from
+`installs.json`, so the overlay picks it up without a restart (it reads
+`notification.wav` on every toast). `sound_get` answers with the effective
+sound — the custom WAV, otherwise the bundled one — because the Steam-window
+toast plays the same bytes.
+
+Tests: `tests/lua/backend_test.lua` covers base64, the data root, the registry,
+the sound validation and the restore path on stubbed modules;
+`tests/sound.test.mjs` covers the frontend validation and the backend answers.
+
 ## Emulator stores and migration
 
 | Emulator | Saves and achievements |

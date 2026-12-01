@@ -158,6 +158,8 @@ Everything outside this list is refused before a request is made:
 - `api.steampowered.com/IPlayerService/`
 - `store.steampowered.com/api/storesearch/`
 - `store.steampowered.com/api/appdetails` (`filters=basic`)
+- `steamdb.info/api/PatchnotesRSS/` (build numbers; the RSS path only, never
+  the HTML site)
 
 The API key is redacted from cache keys, log lines and error strings.
 
@@ -173,6 +175,7 @@ Backend, keyed by host plus path with the key stripped:
 | Player progress (`GetPlayerAchievements`) | 5 minutes |
 | Owned games (`GetOwnedGames`) | 1 hour |
 | Store search | 24 hours |
+| SteamDB patch notes | 10 minutes |
 | App details | 24 hours |
 | Emulator stores (one answer per AppID) | 10 seconds |
 
@@ -406,6 +409,32 @@ Both stores are sanitised on read: unknown fields are dropped, wrong types fall
 back to defaults, and mapping entries without a usable AppID are discarded. Old
 0.1.0 mappings stay valid and read as unverified.
 
+### Plugin data folder
+
+`backend/data.lua` owns `%APPDATA%\shcut-news` — data that must survive a
+game reinstall and must not live inside the game folder:
+
+```text
+%APPDATA%\shcut-news\
+├─ sound.wav              custom notification sound; absent means the bundled one
+├─ sound.json             { name, bytes, updated } for the settings panel
+├─ installs.json          appid -> { exePath, loadDir, updated }
+└─ <appid>\
+   ├─ achievements.json   earned map in Goldberg's format (backup and display)
+   ├─ meta.json           { name, appid, steamAppId, updated, entries }
+   ├─ icons.json          copy of the manifest last written to load_dlls
+   ├─ icons\<apiname>.<ext>
+   └─ overlay.json        mirror of the per-game overlay config
+```
+
+The folder is a mirror and a backup, never the file an emulator reads: the
+schema the game needs stays in `steam_settings\achievements.json` and the
+overlay still reads `load_dlls\overlay.json`. When every emulator store is
+empty, `read_emulator_achievements` answers from `achievements.json` with
+`source: "plugin"` and `cached: true`, so the panel can show the last known
+progress and `data_restore` can write it back into the Goldberg store.
+Removing the overlay never deletes this folder.
+
 ## 10. Security and privacy
 
 - The API key lives in the Steam client's localStorage and is only sent to
@@ -417,4 +446,8 @@ back to defaults, and mapping entries without a usable AppID are discarded. Old
 - The plugin never writes into Steam's database and never ships or replaces
   `steam_api64.dll` or an emulator's DLLs. The only files it may create are
   `steam_settings\achievements.json`, files under `steam_settings\load_dlls`,
-  and one `dxgi.dll` next to a game exe — each after an explicit confirmation.
+  one `dxgi.dll` next to a game exe (only when the emulator has no `load_dlls`)
+  and its own `%APPDATA%\shcut-news\` — each after an explicit confirmation.
+- The custom sound is validated before it is stored: `RIFF`/`WAVE` header, at
+  most 2 MB, and the original name is sanitised. It is copied byte for byte,
+  never through the UTF-8 text helpers.

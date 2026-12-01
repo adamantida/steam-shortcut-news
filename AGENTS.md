@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.8.1 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.0 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -45,10 +45,12 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 
 | Path | What lives there |
 | --- | --- |
-| `backend/main.lua` | Plugin lifecycle, every frontend callable (18 entries in the returned table), file helpers, SteamID lookup |
+| `backend/main.lua` | Plugin lifecycle, every frontend callable (26 entries in the returned table), file helpers, SteamID lookup |
 | `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
 | `backend/emulators.lua` | Five fixed store paths, newest-file choice, 10 s cache, `stamp` (file times only) |
 | `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
+| `backend/base64.lua` | Base64 encode/decode for the custom notification sound — pure, no I/O |
+| `backend/data.lua` | The plugin's own data root (`%APPDATA%\shcut-news`), atomic JSON/binary writes, installs registry |
 | `frontend/index.tsx` | Plugin entry: route, panel, window hooks, the single placement watcher |
 | `frontend/components/page.tsx` | `/shortcut-news` full page: shortcut list, selection, News/Updates/Achievements tabs |
 | `frontend/components/app-card.tsx` | The block inside the game page: inline in the placeholder or floating fallback |
@@ -98,11 +100,13 @@ from that table is unreachable from the frontend — this bug shipped once
 log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
-overlay_migrate_saves  overlay_migrate_achievements
+overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
+sound_status  sound_set  sound_reset  sound_get
+data_status  data_clear  data_restore
 on_frontend_loaded  on_load  on_unload   (Millennium lifecycle, not frontend callables)
 ```
 
-`frontend/core/backend.ts` mirrors the first fifteen; `overlay.ts`,
+`frontend/core/backend.ts` mirrors the first twenty-three; `overlay.ts`,
 `emulator-fix.ts`, `context.ts`, `api.ts` and `resolve.ts` are their only
 callers. Adding a callable means: Lua function → table entry → `backend.ts`
 binding → caller → test.
@@ -208,9 +212,10 @@ When reviewing (yours or a subagent's) diff:
 - **Files are written byte-exactly.** DLLs, WAVs and images go through a
   size-checked/binary-safe helper; never `read_text`/`write_text` a binary.
 - **No writes outside the plugin's storage.** The allowed targets are
-  `steam_settings\achievements.json`, `steam_settings\load_dlls\*` and, for
-  emulators without `load_dlls`, one `dxgi.dll` in the game root. Never touch
-  `steam_api64.dll`, emulator DLLs, saves or Steam's database.
+  `steam_settings\achievements.json`, `steam_settings\load_dlls\*`, one
+  `dxgi.dll` in the game root (only for emulators without `load_dlls`) and the
+  plugin's own `%APPDATA%\shcut-news\*`. Never touch `steam_api64.dll`,
+  emulator DLLs, saves or Steam's database.
 - **No secrets in logs.** The backend redacts `key`, `access_token` and `token`.
 - **Strings stay in sync** and the RU table is a translation, not a copy.
 - **Version bumps touch all three files** and match the release tag.
@@ -224,7 +229,7 @@ When reviewing (yours or a subagent's) diff:
 **Overlay / D3D12**
 
 - The overlay draws D3D11 and D3D12. Vulkan games still keep the Steam-client
-  toast until the 0.9.0 layer lands.
+  toast until the 0.10.0 layer lands.
 - Never rewrite a swap chain vtable (DD2 treated that as tampering), never
   create a second `ID3D12Device` or queue (DD2 removed the device), and never
   block the game's present thread on a fence — the D3D12 path submits one
@@ -257,6 +262,10 @@ When reviewing (yours or a subagent's) diff:
 - RUNE saves are tied to the emulator/account that wrote them; copying them into
   the Goldberg store does not work (verified on DD2). The migration buttons are
   only offered when Goldberg/GSE is the running emulator.
+- `data_restore` writes the plugin's copy back into the Goldberg/GSE store with
+  a `.bak-<time>` backup and refuses when the running emulator is neither. It
+  is the only path that writes an achievement store, and it is always a button
+  the player presses.
 
 **Toast icon pipeline**
 

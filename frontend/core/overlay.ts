@@ -3,6 +3,7 @@ import {
     overlay_install,
     overlay_migrate_achievements,
     overlay_migrate_saves,
+    overlay_refresh,
     overlay_remove,
     overlay_status,
     overlay_test,
@@ -112,6 +113,12 @@ export type OverlayInstallRequest = {
     language: string;
     sound?: boolean;
     position?: "bottom-right" | "bottom-left" | "top-right" | "top-left";
+};
+
+export type OverlayRefreshResult = {
+    ok: boolean;
+    /** Game folders whose overlay files (and sound) were rewritten. */
+    updated: number;
 };
 
 export type OverlayInstallResult = {
@@ -272,6 +279,25 @@ export async function installOverlay(request: OverlayInstallRequest): Promise<Ov
         };
     } catch {
         return { ok: false, gseExperimental: false, reason: "call-failed" };
+    }
+}
+
+/**
+ * Re-copy the installed overlay files into the game folders. The custom
+ * notification sound is one of them, so this runs after the sound changes.
+ */
+export async function overlayRefresh(sound: boolean): Promise<OverlayRefreshResult> {
+    try {
+        const answer = parse(await Promise.resolve(overlay_refresh({ payload: JSON.stringify({ sound }) })));
+        if (!answer) {
+            return { ok: false, updated: 0 };
+        }
+        return {
+            ok: answer.ok === true,
+            updated: typeof answer.updated === "number" && Number.isFinite(answer.updated) ? answer.updated : 0,
+        };
+    } catch {
+        return { ok: false, updated: 0 };
     }
 }
 

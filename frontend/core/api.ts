@@ -614,9 +614,19 @@ function normalizeEmulator(value: unknown): EmulatorProgress | null {
         ? payload.sources.filter((item): item is string => typeof item === "string")
         : undefined;
 
-    return sources && sources.length > 0
-        ? { source, entries, earned, sources }
-        : { source, entries, earned };
+    const progress: EmulatorProgress = { source, entries, earned };
+    if (sources && sources.length > 0) {
+        progress.sources = sources;
+    }
+    // 0.9.0: a copy in the plugin data root answers with source "plugin" plus
+    // cached/updated, so the UI can say "plugin copy" instead of "local store".
+    if (payload.cached === true) {
+        progress.cached = true;
+    }
+    if (typeof payload.updated === "number" && Number.isSafeInteger(payload.updated) && payload.updated > 0) {
+        progress.updated = payload.updated;
+    }
+    return progress;
 }
 
 export type EmulatorStamp = {

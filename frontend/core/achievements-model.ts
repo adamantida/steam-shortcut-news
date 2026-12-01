@@ -110,7 +110,13 @@ export function buildAchievements(
     const steam = steamProgress(player);
     const local = steam ? null : emulatorProgress(emulator, definitions);
     const progress = steam ?? local;
-    const progressSource: ProgressSource | null = steam ? "steam" : local ? "emulator" : null;
+    // #27: the plugin's own copy is a separate source, not the emulator store.
+    const fromCopy = emulator?.source === "plugin" || emulator?.cached === true;
+    const progressSource: ProgressSource | null = steam
+        ? "steam"
+        : local
+          ? (fromCopy ? "plugin" : "emulator")
+          : null;
 
     const percentages = new Map<string, number>();
     for (const entry of global?.achievementpercentages?.achievements ?? []) {

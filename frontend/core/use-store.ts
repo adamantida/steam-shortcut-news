@@ -15,7 +15,8 @@ export function configsEqual(left: Config, right: Config): boolean {
         && left.autoResolve === right.autoResolve
         && left.showHiddenAchievements === right.showHiddenAchievements
         && left.readEmulatorStores === right.readEmulatorStores
-        && left.showUnlockToasts === right.showUnlockToasts;
+        && left.showUnlockToasts === right.showUnlockToasts
+        && left.toastSound === right.toastSound;
 }
 
 function sameMapping(left: Mapping | undefined, right: Mapping | undefined): boolean {

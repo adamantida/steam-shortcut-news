@@ -37,6 +37,7 @@ const resolver = await load("../frontend/core/resolve.ts");
 const contextModule = await load("../frontend/core/context.ts");
 const libraryModule = await load("../frontend/core/library.ts");
 const useStoreModule = await load("../frontend/core/use-store.ts");
+const pluginData = await load("../frontend/core/plugin-data.ts");
 
 /** Assert a module loaded and exports a function, then return it. */
 function exported(module, name) {
@@ -2151,4 +2152,154 @@ test("steamHeaderImage builds a CDN url only for real AppIDs", () => {
     assert.equal(steam.steamHeaderImage(1.5), "");
     assert.equal(steam.steamHeaderImage(null), "");
     assert.equal(steam.steamHeaderImage(undefined), "");
+});
+
+/* ------------------------------------------------------------------ */
+/* plugin data root and copied progress (#27)                          */
+/* ------------------------------------------------------------------ */
+
+test("data_status normalises the plugin data root", async () => {
+    resetCallables();
+    setCallable("data_status", (args) => {
+        assert.deepEqual(args, { payload: "{}" }, "the callable takes a JSON payload string");
+        return JSON.stringify({
+            ok: true,
+            root: "C:/Users/x/AppData/Roaming/shcut-news",
+            games: [
+                { appid: 123, name: "Game A", bytes: 2048, updated: 1700000000, entries: 7 },
+                { appid: 0, name: "broken", bytes: 99 },
+                { appid: 456, name: "Game B", bytes: 1024 },
+            ],
+            total: 3072,
+        });
+    });
+    const status = await exported(pluginData, "pluginDataStatus")();
+    assert.equal(status.root, "C:/Users/x/AppData/Roaming/shcut-news");
+    assert.equal(status.games.length, 2, "a row without a usable AppID is dropped");
+    assert.deepEqual(status.games[0], { appid: 123, name: "Game A", bytes: 2048, updated: 1700000000, entries: 7 });
+    assert.equal(status.games[1].updated, 0, "a missing date is 0, never today");
+    assert.equal(status.total, 3072);
+});
+
+test("data_status sums the copies when the backend sends no total", async () => {
+    resetCallables();
+    setCallable("data_status", () =>
+        JSON.stringify({
+            ok: true,
+            root: "C:/root",
+            games: [
+                { appid: 1, name: "A", bytes: 100 },
+                { appid: 2, name: "B", bytes: 200 },
+            ],
+        }),
+    );
+    const status = await exported(pluginData, "pluginDataStatus")();
+    assert.equal(status.total, 300);
+    assert.equal(status.games[1].name, "B");
+
+    resetCallables();
+    assert.equal(
+        await exported(pluginData, "pluginDataStatus")(),
+        null,
+        "a missing backend is null, not an empty root",
+    );
+});
+
+test("data_clear and data_restore parse the backend answers", async () => {
+    const clear = exported(pluginData, "clearPluginData");
+    const restore = exported(pluginData, "restoreToGoldberg");
+    resetCallables();
+    let seen = null;
+    setCallable("data_clear", (args) => {
+        seen = JSON.parse(args.payload);
+        return JSON.stringify({ ok: true, removed: 2, bytes: 4096 });
+    });
+    const cleared = await clear();
+    assert.deepEqual(seen, {}, "clearing everything sends an empty payload");
+    assert.equal(cleared.ok, true);
+    assert.equal(cleared.removed, 2);
+    assert.equal(cleared.bytes, 4096);
+    await clear(123);
+    assert.deepEqual(seen, { appid: 123 }, "one shortcut sends its AppID");
+
+    setCallable("data_restore", (args) => {
+        seen = JSON.parse(args.payload);
+        return JSON.stringify({ ok: false, reason: "not-goldberg" });
+    });
+    const refused = await restore(123, 456);
+    assert.deepEqual(seen, { appid: 123, steamAppId: 456 });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.reason, "not-goldberg");
+
+    setCallable("data_restore", (args) => {
+        seen = JSON.parse(args.payload);
+        return JSON.stringify({
+            ok: true,
+            entries: 7,
+            path: "C:/x/achievements.json",
+            backup: "C:/x/achievements.json.bak",
+        });
+    });
+    const restored = await restore(123, 123);
+    assert.deepEqual(seen, { appid: 123 }, "the same AppID twice is not sent twice");
+    assert.equal(restored.ok, true);
+    assert.equal(restored.entries, 7);
+    assert.match(restored.backup, /\.bak$/);
+});
+
+test("a plugin copy is its own progress source", () => {
+    const build = exported(model, "buildAchievements");
+    const schema = {
+        game: {
+            availableGameStats: {
+                achievements: [
+                    { name: "A", displayName: "A" },
+                    { name: "B", displayName: "B" },
+                ],
+            },
+        },
+    };
+    const copy = {
+        source: "plugin",
+        entries: 2,
+        earned: { A: { earned: true, time: 1700000000 } },
+        cached: true,
+        updated: 1700000100,
+    };
+    const fromCopy = build(schema, null, null, copy);
+    assert.equal(fromCopy.progressSource, "plugin");
+    assert.equal(fromCopy.achievements.find((row) => row.apiname === "A").unlocked, true);
+    assert.equal(fromCopy.achievements.find((row) => row.apiname === "B").unlocked, false);
+
+    const fromStore = build(schema, null, null, { ...copy, source: "goldberg", cached: false });
+    assert.equal(fromStore.progressSource, "emulator", "the real store keeps the emulator label");
+    // cached=true alone marks a copy, even when the backend forgets the name.
+    assert.equal(build(schema, null, null, { ...copy, source: "gse" }).progressSource, "plugin");
+});
+
+test("emulator progress keeps the plugin-copy metadata", async () => {
+    resetCallables();
+    setCallable("read_emulator_achievements", () =>
+        JSON.stringify({
+            source: "plugin",
+            entries: 1,
+            earned: { A: { earned: true, time: 1700000000 } },
+            cached: true,
+            updated: 1700000100,
+        }),
+    );
+    const result = await api.fetchEmulatorAchievements(123);
+    assert.equal(result.error, null);
+    assert.equal(result.data.source, "plugin");
+    assert.equal(result.data.cached, true);
+    assert.equal(result.data.updated, 1700000100);
+    assert.equal(result.data.entries, 1);
+
+    resetCallables();
+    setCallable("read_emulator_achievements", () =>
+        JSON.stringify({ source: "goldberg", entries: 1, earned: { A: { earned: true, time: 1 } } }),
+    );
+    const plain = await api.fetchEmulatorAchievements(123);
+    assert.equal(plain.data.cached, undefined, "a real store is not a copy");
+    assert.equal(plain.data.updated, undefined);
 });

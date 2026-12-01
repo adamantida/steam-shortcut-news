@@ -20,8 +20,10 @@ import {
     SURFACE_RAISED,
     TYPE,
 } from "../core/theme";
+import { playNotificationSound } from "../core/sound";
 import { subscribeToUnlocks, type UnlockEvent } from "../core/unlocks";
 import { useAchievementPanelStrings, useUiStrings } from "../core/use-language";
+import { useConfig } from "../core/use-store";
 
 type ToastItem = {
     id: number;
@@ -188,6 +190,7 @@ export function AchievementToastCard(props: {
  * shared .scn-toast animation.
  */
 export function UnlockToastHost(): JSX.Element | null {
+    const config = useConfig();
     const [items, setItems] = useState<ToastItem[]>([]);
     const [current, setCurrent] = useState<ToastItem | null>(null);
     // The exit class is only added for the last 500ms of a toast's life.
@@ -210,6 +213,10 @@ export function UnlockToastHost(): JSX.Element | null {
     useEffect(() => {
         if (!current) {
             return (): void => undefined;
+        }
+        // #28: the same sound the overlay plays, unless the player turned it off.
+        if (config.toastSound) {
+            void playNotificationSound();
         }
         setExiting(false);
         const hideTimer = setTimeout(() => setExiting(true), TOAST_VISIBLE_MS);
