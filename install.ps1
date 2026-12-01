@@ -350,6 +350,14 @@ function Restore-InterruptedRun {
 function Restore-PreviousInstall {
     param([string]$Reason)
 
+    # Nothing in this function may run during a dry run: it is only reachable
+    # from a failure path, and a dry run never fails a real install. If a future
+    # path does reach it, print the intent instead of touching the live folder.
+    if ($script:DryRunMode) {
+        Write-Planned "restore the previous install ($Reason)"
+        return
+    }
+
     Remove-WorkingCopy -Path $stageDir -Label 'staged copy'
     Remove-WorkingCopy -Path $swapDir -Label 'swap copy'
 
