@@ -1567,6 +1567,44 @@ test("invalidating owned games drops a stale in-flight answer (#12)", async () =
     }
 });
 
+test("a positive game_count without a games list is unknown ownership (#52)", async () => {
+    installStorage();
+    const fetchOwnedGames = exported(api, "fetchOwnedGames");
+    const getOwnedGames = exported(resolver, "getOwnedGames");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    const invalidateOwnedGames = exported(resolver, "invalidateOwnedGames");
+    clearContextCache();
+    invalidateOwnedGames();
+    resetCallables();
+
+    try {
+        setCallable("api_get", async () => okEnvelope({ response: { game_count: 150 } }));
+        const withheld = await fetchOwnedGames("KEY", "76561198000000104");
+        assert.equal(withheld.error, null);
+        assert.deepEqual(withheld.data, { games: [], visible: false }, "a withheld list is not an empty library");
+
+        setCallable("get_context", async () => contextPayload("76561198000000104"));
+        const owned = await getOwnedGames(baseConfig({ apiKey: "KEY" }));
+        assert.deepEqual(owned, { games: null, visible: false, error: null }, "ownership stays unknown, not 'not owned'");
+
+        setCallable("api_get", async () => okEnvelope({ response: {} }));
+        const privateProfile = await fetchOwnedGames("KEY", "76561198000000104");
+        assert.deepEqual(
+            privateProfile.data,
+            { games: [], visible: false },
+            "a bare response (private profile) is withheld, not an empty library",
+        );
+
+        setCallable("api_get", async () => okEnvelope({ response: { game_count: 0 } }));
+        const empty = await fetchOwnedGames("KEY", "76561198000000104");
+        assert.deepEqual(empty.data, { games: [], visible: true }, "an explicit zero count is a visible empty library");
+    } finally {
+        resetCallables();
+        clearContextCache();
+        invalidateOwnedGames();
+    }
+});
+
 test("getOwnedGames keeps ownership unknown for an unproven account (#13)", async () => {
     installStorage();
     const getOwnedGames = exported(resolver, "getOwnedGames");
@@ -1937,6 +1975,124 @@ test("getContext refuses an in-flight answer for a previous account (#13)", asyn
     }
 });
 
+test("getContext retries a failed lookup after a short backoff (#33)", async () => {
+    installStorage();
+    const getContext = exported(contextModule, "getContext");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    resetCallables();
+    clearContextCache();
+
+    let calls = 0;
+    setCallable("get_context", async () => {
+        calls += 1;
+        if (calls === 1) {
+            throw new Error("the Steam path is not ready yet");
+        }
+        return contextPayload("76561198000000210", true);
+    });
+
+    const realNow = Date.now;
+    let now = 1000000000;
+    Date.now = () => now;
+    try {
+        assert.equal(await getContext(), null, "a failed lookup is not a context");
+        assert.equal(await getContext(), null, "the failure is reused during the backoff");
+        assert.equal(calls, 1, "a failed lookup must not be hammered");
+
+        now += contextModule.CONTEXT_RETRY_MS;
+        const recovered = await getContext();
+        assert.ok(recovered, "the retry returns the proven account");
+        assert.equal(recovered.steamid64, "76561198000000210");
+        assert.equal(calls, 2, "the next call after the backoff retries");
+
+        assert.equal((await getContext()).steamid64, "76561198000000210");
+        assert.equal(calls, 2, "a proven account is cached for the session");
+    } finally {
+        Date.now = realNow;
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("getContext retries an unknown account and caches it once proven (#33)", async () => {
+    installStorage();
+    const getContext = exported(contextModule, "getContext");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    resetCallables();
+    clearContextCache();
+
+    let calls = 0;
+    setCallable("get_context", async () => {
+        calls += 1;
+        return calls === 1 ? contextPayload("", false) : contextPayload("76561198000000211", true);
+    });
+
+    const realNow = Date.now;
+    let now = 1000000000;
+    Date.now = () => now;
+    try {
+        const unknown = await getContext();
+        assert.equal(unknown.steamidKnown, false);
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+            const again = await getContext();
+            assert.equal(again.steamidKnown, false, "the unknown answer is reused during the backoff");
+        }
+        assert.equal(calls, 1, "an unknown account is not re-asked on every call");
+
+        now += contextModule.CONTEXT_RETRY_MS;
+        const known = await getContext();
+        assert.ok(known, "the retry returns the proven account");
+        assert.equal(known.steamid64, "76561198000000211");
+        assert.equal(known.steamidKnown, true);
+        assert.equal(calls, 2);
+
+        await getContext();
+        assert.equal(calls, 2, "the proven account is cached");
+    } finally {
+        Date.now = realNow;
+        resetCallables();
+        clearContextCache();
+    }
+});
+
+test("getContext drops a cached unknown once Steam starts answering (#33)", async () => {
+    installStorage();
+    const getContext = exported(contextModule, "getContext");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    resetCallables();
+    clearContextCache();
+
+    let calls = 0;
+    setCallable("get_context", async () => {
+        calls += 1;
+        return contextPayload("", false);
+    });
+
+    try {
+        const unknown = await getContext();
+        assert.equal(unknown.steamidKnown, false);
+        assert.equal(calls, 1);
+
+        globalThis.SteamClient = {
+            User: {
+                GetCurrentUser: () => ({ steamid: "76561198000000212" }),
+            },
+        };
+        setCallable("get_context", async () => {
+            calls += 1;
+            return contextPayload("76561198000000212", true);
+        });
+        const known = await getContext();
+        assert.ok(known, "a live GetCurrentUser() bypasses the backoff");
+        assert.equal(known.steamid64, "76561198000000212");
+        assert.equal(calls, 2, "the cached unknown is dropped when Steam starts answering");
+    } finally {
+        delete globalThis.SteamClient;
+        resetCallables();
+        clearContextCache();
+    }
+});
+
 test("loadAchievementsFor never asks player stats for an unproven account (#13)", async () => {
     installStorage();
     const loadAchievementsFor = exported(resolver, "loadAchievementsFor");
@@ -1982,6 +2138,81 @@ test("loadAchievementsFor never asks player stats for an unproven account (#13)"
         assert.equal(view.progressError.kind, "no-context");
         assert.equal(view.achievements.length, 1);
         assert.ok(urls.some((url) => url.includes("GetSchemaForGame")), "the list is still loaded");
+    } finally {
+        resetCallables();
+        clearContextCache();
+        invalidateOwnedGames();
+    }
+});
+
+test("concurrent achievement loads share one request set (#53)", async () => {
+    installStorage();
+    const loadAchievementsFor = exported(resolver, "loadAchievementsFor");
+    const clearContextCache = exported(contextModule, "clearContextCache");
+    const invalidateOwnedGames = exported(resolver, "invalidateOwnedGames");
+    clearContextCache();
+    invalidateOwnedGames();
+    resetCallables();
+
+    const urls = [];
+    let emulatorCalls = 0;
+    let schemaStarted = false;
+    let releaseSchema;
+    const schemaGate = new Promise((resolveGate) => {
+        releaseSchema = resolveGate;
+    });
+    setCallable("get_context", async () => contextPayload("76561198000000220"));
+    setCallable("read_emulator_achievements", () => {
+        emulatorCalls += 1;
+        return JSON.stringify({
+            source: "goldberg",
+            entries: 1,
+            earned: { first: { earned: true, time: 1 } },
+        });
+    });
+    setCallable("api_get", async (args) => {
+        const url = requestedUrl(args);
+        urls.push(url);
+        if (url.includes("GetOwnedGames")) {
+            return okEnvelope({ response: { game_count: 1, games: [{ appid: 730, name: "CS2" }] } });
+        }
+        if (url.includes("GetSchemaForGame")) {
+            schemaStarted = true;
+            await schemaGate;
+            return okEnvelope({
+                game: {
+                    availableGameStats: {
+                        achievements: [
+                            { name: "first", displayName: "First", description: "", icon: "", icongray: "" },
+                        ],
+                    },
+                },
+            });
+        }
+        if (url.includes("GetGlobalAchievementPercentagesForApp")) {
+            return okEnvelope({ achievementpercentages: { achievements: [{ name: "first", percent: "50.0" }] } });
+        }
+        if (url.includes("GetPlayerAchievements")) {
+            return okEnvelope({ playerstats: { success: true, achievements: [] } });
+        }
+        throw new Error("unexpected url " + url);
+    });
+
+    try {
+        const first = loadAchievementsFor(730, baseConfig({ apiKey: "KEY" }));
+        await waitFor(() => schemaStarted, "the first schema request");
+        const second = loadAchievementsFor(730, baseConfig({ apiKey: "KEY" }));
+        releaseSchema();
+
+        const [a, b] = await Promise.all([first, second]);
+        assert.deepEqual(a, b, "both callers get the same achievement view");
+
+        const count = (fragment) => urls.filter((url) => url.includes(fragment)).length;
+        assert.equal(count("GetOwnedGames"), 1, "the library is requested once");
+        assert.equal(count("GetSchemaForGame"), 1, "the schema is requested once");
+        assert.equal(count("GetGlobalAchievementPercentagesForApp"), 1, "global rarity is requested once");
+        assert.equal(count("GetPlayerAchievements"), 1, "player progress is requested once");
+        assert.equal(emulatorCalls, 1, "the emulator store is read once");
     } finally {
         resetCallables();
         clearContextCache();

@@ -60,6 +60,8 @@ let ownedInFlight: { key: string; promise: Promise<OwnedGamesResult> } | null = 
  * its caller but must not repopulate the cache after the user asked for a fresh read.
  */
 let ownedGeneration = 0;
+/** Identical achievement loads share one request set while the first one is in flight. */
+const achievementsInFlight = new Map<string, Promise<AchievementView>>();
 
 /**
  * Games in the account's library, cached for an hour per key + account.
@@ -256,10 +258,29 @@ function safeAppId(value: number, fallback: number): number {
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
+/** Everything that changes an achievement view: two different keys never share one answer. */
+function achievementsKey(
+    steamAppId: number,
+    config: Config,
+    shortcutAppId: number | null | undefined,
+    steamid: string,
+): string {
+    return [
+        steamAppId,
+        (config.apiKey || "").trim(),
+        config.language,
+        config.readEmulatorStores === false ? "0" : "1",
+        shortcutAppId ?? 0,
+        steamid,
+    ].join("|");
+}
+
 /**
  * Achievement list, personal progress and worldwide rarity for one game.
  * Ownership is fetched first so GetPlayerAchievements is never asked for a game
  * the library does not contain; the owned flag stays tri-state.
+ * Concurrent identical loads (e.g. the page and the side panel mounting together)
+ * share one request set; the entry is dropped as soon as that set settles.
  */
 export async function loadAchievementsFor(
     steamAppId: number,
@@ -289,59 +310,84 @@ export async function loadAchievementsFor(
     const steamidKnown = context !== null && context.steamidKnown && context.steamid64.length > 0;
     const askPlayer = owned !== false && steamidKnown;
 
-    const emulatorTask: Promise<ApiResult<EmulatorProgress | null>> =
-        config.readEmulatorStores === false
-            ? Promise.resolve(ok(null))
-            : fetchEmulatorProgress(steamAppId, shortcutAppId);
-    const playerTask: Promise<ApiResult<PlayerPayload> | null> = askPlayer
-        ? fetchPlayerStats(config.apiKey, steamAppId, context ? context.steamid64 : "", config.language)
-        : Promise.resolve(null);
-
-    const [schemaResult, globalResult, emulatorResult, playerResult] = await Promise.all([
-        fetchSchema(config.apiKey, steamAppId, config.language),
-        fetchGlobalPercentages(steamAppId),
-        emulatorTask,
-        playerTask,
-    ]);
-
-    const emulator = emulatorResult.error ? null : emulatorResult.data;
-    const model = buildAchievements(
-        schemaResult.error ? null : schemaResult.data,
-        playerResult && !playerResult.error ? playerResult.data : null,
-        globalResult.error ? null : globalResult.data,
-        emulator,
+    // Concurrent identical loads share one request set: the page and the side panel
+    // can mount for the same game in the same tick and must not ask Steam twice.
+    const key = achievementsKey(
+        steamAppId,
+        config,
+        shortcutAppId,
+        context && context.steamidKnown ? context.steamid64 : "",
     );
-
-    let progressError: ApiFailure | null = null;
-    if (playerResult) {
-        if (playerResult.error) {
-            progressError = playerResult.error;
-        } else {
-            const stats = playerResult.data?.playerstats;
-            const payloadFailure = classifyPlayerPayload(stats?.error);
-            if (payloadFailure) {
-                progressError = payloadFailure;
-            } else if (stats?.success === false || (stats?.success !== true && !Array.isArray(stats?.achievements))) {
-                progressError = {
-                    kind: "http",
-                    status: 200,
-                    message: "Steam did not return achievement progress for this game",
-                };
-            }
-        }
-    } else if (!askPlayer) {
-        // "not in library" is explained by owned=false; a missing or unproven account
-        // is reported honestly instead of showing fake progress.
-        progressError = owned === false ? null : noContextFailure();
+    const existing = achievementsInFlight.get(key);
+    if (existing) {
+        return existing;
     }
 
-    return {
-        achievements: model.achievements,
-        owned,
-        hasApiKey,
-        progressSource: model.progressSource,
-        progressError,
-        listError: schemaResult.error,
-        localStore: emulator,
-    };
+    const promise = (async (): Promise<AchievementView> => {
+        const emulatorTask: Promise<ApiResult<EmulatorProgress | null>> =
+            config.readEmulatorStores === false
+                ? Promise.resolve(ok(null))
+                : fetchEmulatorProgress(steamAppId, shortcutAppId);
+        const playerTask: Promise<ApiResult<PlayerPayload> | null> = askPlayer
+            ? fetchPlayerStats(config.apiKey, steamAppId, context ? context.steamid64 : "", config.language)
+            : Promise.resolve(null);
+
+        const [schemaResult, globalResult, emulatorResult, playerResult] = await Promise.all([
+            fetchSchema(config.apiKey, steamAppId, config.language),
+            fetchGlobalPercentages(steamAppId),
+            emulatorTask,
+            playerTask,
+        ]);
+
+        const emulator = emulatorResult.error ? null : emulatorResult.data;
+        const model = buildAchievements(
+            schemaResult.error ? null : schemaResult.data,
+            playerResult && !playerResult.error ? playerResult.data : null,
+            globalResult.error ? null : globalResult.data,
+            emulator,
+        );
+
+        let progressError: ApiFailure | null = null;
+        if (playerResult) {
+            if (playerResult.error) {
+                progressError = playerResult.error;
+            } else {
+                const stats = playerResult.data?.playerstats;
+                const payloadFailure = classifyPlayerPayload(stats?.error);
+                if (payloadFailure) {
+                    progressError = payloadFailure;
+                } else if (stats?.success === false || (stats?.success !== true && !Array.isArray(stats?.achievements))) {
+                    progressError = {
+                        kind: "http",
+                        status: 200,
+                        message: "Steam did not return achievement progress for this game",
+                    };
+                }
+            }
+        } else if (!askPlayer) {
+            // "not in library" is explained by owned=false; a missing or unproven account
+            // is reported honestly instead of showing fake progress.
+            progressError = owned === false ? null : noContextFailure();
+        }
+
+        return {
+            achievements: model.achievements,
+            owned,
+            hasApiKey,
+            progressSource: model.progressSource,
+            progressError,
+            listError: schemaResult.error,
+            localStore: emulator,
+        };
+    })();
+
+    achievementsInFlight.set(key, promise);
+    try {
+        return await promise;
+    } finally {
+        // A newer request may already have replaced this entry.
+        if (achievementsInFlight.get(key) === promise) {
+            achievementsInFlight.delete(key);
+        }
+    }
 }
