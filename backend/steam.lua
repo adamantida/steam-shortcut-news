@@ -149,17 +149,28 @@ local function secret_value(path)
     return value
 end
 
----Non-reversible 32-bit fingerprint (djb2) of a secret, rendered as hex. Two
----accounts must not share a cache entry, but the key itself must never appear in
----the table. The two 16-bit halves keep string.format("%x") inside a C long.
+---Non-reversible 64-bit fingerprint of a secret, rendered as 16 hex digits:
+---two independent 32-bit passes (djb2 and sdbm) so the cache partition cannot
+---be targeted through a known 32-bit value. Two accounts must not share a cache
+---entry, but the key itself must never appear in the table. The 16-bit quarters
+---keep string.format("%x") inside a C long.
 ---@param value string
 ---@return string
 local function fingerprint(value)
-    local hash = 5381
+    local first = 5381
+    local second = 0
     for index = 1, #value do
-        hash = (hash * 33 + string.byte(value, index)) % 4294967296
+        local byte = string.byte(value, index)
+        first = (first * 33 + byte) % 4294967296
+        second = (second * 65599 + byte) % 4294967296
     end
-    return string.format("%04x%04x", math.floor(hash / 65536), hash % 65536)
+    return string.format(
+        "%04x%04x%04x%04x",
+        math.floor(first / 65536),
+        first % 65536,
+        math.floor(second / 65536),
+        second % 65536
+    )
 end
 
 ---Cache key without the API key, so the secret never lands in logs or keys.
@@ -389,6 +400,7 @@ end
 M.redact = redact
 M.ttl_for = ttl_for
 M.negative_ttl = negative_ttl
+M.fingerprint = fingerprint
 M.MAX_ENTRIES = MAX_ENTRIES
 M.MAX_FAILURE_BODY = MAX_FAILURE_BODY
 

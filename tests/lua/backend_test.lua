@@ -3,14 +3,16 @@
 ---Every check runs on stubbed modules, so no Steam install or user folder is
 ---touched. Covered here:
 ---* steam.lua: negative TTL for 401 (60 s, no HTTP call inside it), per-key
----  cache entries with ?key= redaction in logs/failure bodies, eviction at
----  MAX_ENTRIES and the cache-generation guard from #11.
+---  cache entries with ?key= redaction in logs/failure bodies, the 64-bit
+---  cache fingerprint, eviction at MAX_ENTRIES and the cache-generation guard
+---  from #11.
 ---* emulators.lua: newest store wins, priority tie-break, unknown file times
 ---  (missing fs.last_write_time, errors, zero/negative), paths with mtimeKnown
 ---  and the change stamp (#15, #17, #19).
 ---* main.lua: get_context only reports a proven account (#16), emulator_probe
----  names a store only from parsed entries (#17), and the utils/io layer keeps
----  non-ASCII paths working with an old-Millennium fallback (#15).
+---  names a store only from parsed entries (#17), the utils/io layer keeps
+---  non-ASCII paths working with an old-Millennium fallback (#15), and the
+---  nested Unity/Unreal layouts only answer when a folder proves ownership.
 ---
 ---Run through the main suite:   lua tests/lua/run.lua
 ---Run alone from the repo root: lua tests/lua/backend_test.lua
@@ -535,6 +537,48 @@ local function test_steam_negative_ttl(report, support)
 
     restore(saved)
     support.restore_clock()
+end
+
+-- 1a. The per-key cache fingerprint is 64 bits from two 32-bit passes, stable
+-- and hex-only; the raw key never reaches the cache key.
+local function test_cache_fingerprint(report)
+    local saved = world({ http = new_http_stub(), json = json_stub(), logger = quiet_logger() })
+    local loaded, steam = pcall(require, "steam")
+    if not loaded then
+        restore(saved)
+        report("loads: backend/steam.lua for the fingerprint test", false, steam)
+        return
+    end
+
+    local fingerprint = steam.fingerprint
+    report(
+        "the cache fingerprint is exposed for the partition tests",
+        type(fingerprint) == "function",
+        type(fingerprint)
+    )
+    if type(fingerprint) == "function" then
+        local first = fingerprint("KEYA")
+        local second = fingerprint("KEYB")
+        report(
+            "the fingerprint is 64 bits (16 lowercase hex digits)",
+            type(first) == "string" and #first == 16 and string.match(first, "^[0-9a-f]+$") ~= nil,
+            tostring(first)
+        )
+        report(
+            "the fingerprint stays stable for the same key",
+            fingerprint("KEYA") == first and first == "7c87612fc3d26be2",
+            tostring(fingerprint("KEYA"))
+        )
+        report(
+            "different keys change both 32-bit halves",
+            first ~= second
+                and string.sub(first, 1, 8) ~= string.sub(second, 1, 8)
+                and string.sub(first, 9, 16) ~= string.sub(second, 9, 16),
+            tostring(first) .. " vs " .. tostring(second)
+        )
+    end
+
+    restore(saved)
 end
 
 -- 2. Eviction: at most MAX_ENTRIES cached answers, oldest insertion leaves first.
@@ -1520,6 +1564,244 @@ local function test_emulator_dll_ownership(report)
     )
 
     restore(saved)
+end
+
+-- 9a. Nested Unity and Unreal layouts answer only when the scanned ancestor,
+-- the DLL's own folder or the exe's folder proves ownership (steam_emu.ini or
+-- steam_settings). A deep exe must not resolve a DLL outside its game folder,
+-- where the schema write would land in another game.
+local function test_emulator_nested_layouts(report)
+    local STEAM_ID = "1771300"
+    local SHORTCUT_ID = "999003"
+
+    ---Load main.lua against one nested-layout scenario.
+    ---@param scenario table { exists, dirs, writes, created }
+    ---@return table|nil main
+    ---@return table|nil saved
+    local function load_main(scenario)
+        local saved = world({
+            fs = fs_stub({
+                exists = function(path)
+                    return scenario.exists[path] == true
+                end,
+                list = function(dir)
+                    return scenario.dirs[dir] or {}
+                end,
+                create_directories = function(path)
+                    scenario.created[#scenario.created + 1] = path
+                    scenario.exists[path] = true
+                    return true
+                end,
+            }),
+            json = json_stub(),
+            logger = quiet_logger(),
+            millennium = {
+                ready = function() end,
+                steam_path = function()
+                    return "C:/Steam"
+                end,
+            },
+            steam = {
+                request = function()
+                    return {}
+                end,
+                clear_cache = function()
+                    return 0
+                end,
+            },
+            emulators = {
+                read = function()
+                    return { source = "", entries = 0, earned = {}, sources = {} }
+                end,
+                paths = function()
+                    return {}
+                end,
+                stamp = function()
+                    return { mtime = 0, source = "", sources = {} }
+                end,
+                clear_cache = function()
+                    return 0
+                end,
+            },
+            utils = utils_stub({
+                getenv = env_stub("C:/App", "C:/Pub"),
+                read_file = function()
+                    return nil
+                end,
+                write_file = function(path, contents)
+                    scenario.writes[#scenario.writes + 1] = { path = path, contents = contents }
+                    scenario.exists[path] = true
+                    return true
+                end,
+            }),
+        })
+        local loaded, main = pcall(require, "main")
+        if not loaded then
+            restore(saved)
+            return nil
+        end
+        return main, saved
+    end
+
+    -- Unity: <Game>\<Name>_Data\Plugins\x86_64\steam_api64.dll with
+    -- steam_settings in the game root.
+    local UNITY_ROOT = "C:\\Games\\UnityGame"
+    local UNITY_EXE = UNITY_ROOT .. "\\UnityGame.exe"
+    local UNITY_DATA = UNITY_ROOT .. "\\UnityGame_Data"
+    local UNITY_PLUGINS = UNITY_DATA .. "\\Plugins\\x86_64"
+    local UNITY_DLL = UNITY_PLUGINS .. "\\steam_api64.dll"
+    local UNITY_ROOT_SETTINGS = UNITY_ROOT .. "\\steam_settings"
+    local UNITY_SETTINGS = UNITY_PLUGINS .. "\\steam_settings"
+    local UNITY_SCHEMA = UNITY_SETTINGS .. "\\achievements.json"
+    local unity = {
+        exists = { [UNITY_EXE] = true, [UNITY_DLL] = true, [UNITY_ROOT_SETTINGS] = true },
+        dirs = { [UNITY_ROOT] = { { path = UNITY_DATA, is_directory = true } } },
+        writes = {},
+        created = {},
+    }
+
+    local unity_main, unity_saved = load_main(unity)
+    if not unity_main then
+        report("loads: backend/main.lua for the Unity nested layout", false, "unity")
+        return
+    end
+
+    local unity_probe = unity_main.emulator_probe({
+        shortcutAppId = SHORTCUT_ID,
+        steamAppId = STEAM_ID,
+        exePath = UNITY_EXE,
+    })
+    report(
+        "the Unity _Data\\Plugins layout is found when the game root owns it",
+        contains(unity_probe, '"dllExists":true') and contains(unity_probe, "UnityGame_Data"),
+        unity_probe
+    )
+    report(
+        "the Unity schema target is the DLL's own steam_settings",
+        contains(unity_probe, "Plugins") and contains(unity_probe, "steam_settings"),
+        unity_probe
+    )
+
+    local unity_write = unity_main.emulator_write_schema({
+        exePath = UNITY_EXE,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "the Unity schema is written next to the DLL",
+        contains(unity_write, '"ok":true')
+            and #unity.writes == 1
+            and unity.writes[1].path == UNITY_SCHEMA,
+        tostring(unity_write) .. " writes=" .. tostring(#unity.writes)
+    )
+    report(
+        "the Unity steam_settings folder is created next to the DLL",
+        #unity.created == 1 and unity.created[1] == UNITY_SETTINGS,
+        table.concat(unity.created, ",")
+    )
+    restore(unity_saved)
+
+    -- Unreal: <Game>\Engine\Binaries\ThirdParty\Steamworks\<version>\Win64 with
+    -- steam_emu.ini in the game root.
+    local UNREAL_ROOT = "C:\\Games\\UnrealGame"
+    local UNREAL_EXE = UNREAL_ROOT .. "\\Binaries\\Win64\\UnrealGame.exe"
+    local UNREAL_ENGINE = UNREAL_ROOT .. "\\Engine\\Binaries\\ThirdParty\\Steamworks"
+    local UNREAL_VERSION = UNREAL_ENGINE .. "\\Steamv157"
+    local UNREAL_DLL_DIR = UNREAL_VERSION .. "\\Win64"
+    local UNREAL_DLL = UNREAL_DLL_DIR .. "\\steam_api64.dll"
+    local UNREAL_ROOT_INI = UNREAL_ROOT .. "\\steam_emu.ini"
+    local UNREAL_SETTINGS = UNREAL_DLL_DIR .. "\\steam_settings"
+    local UNREAL_SCHEMA = UNREAL_SETTINGS .. "\\achievements.json"
+    local unreal = {
+        exists = { [UNREAL_EXE] = true, [UNREAL_DLL] = true, [UNREAL_ROOT_INI] = true },
+        dirs = { [UNREAL_ENGINE] = { { path = UNREAL_VERSION, is_directory = true } } },
+        writes = {},
+        created = {},
+    }
+
+    local unreal_main, unreal_saved = load_main(unreal)
+    if not unreal_main then
+        report("loads: backend/main.lua for the Unreal nested layout", false, "unreal")
+        return
+    end
+
+    local unreal_probe = unreal_main.emulator_probe({
+        shortcutAppId = SHORTCUT_ID,
+        steamAppId = STEAM_ID,
+        exePath = UNREAL_EXE,
+    })
+    report(
+        "the Unreal Engine Steamworks layout is found when the game root owns it",
+        contains(unreal_probe, '"dllExists":true') and contains(unreal_probe, "Steamv157"),
+        unreal_probe
+    )
+    report(
+        "the Unreal schema target is the DLL's own steam_settings",
+        contains(unreal_probe, "Steamv157") and contains(unreal_probe, "steam_settings"),
+        unreal_probe
+    )
+
+    local unreal_write = unreal_main.emulator_write_schema({
+        exePath = UNREAL_EXE,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "the Unreal schema is written next to the DLL",
+        contains(unreal_write, '"ok":true')
+            and #unreal.writes == 1
+            and unreal.writes[1].path == UNREAL_SCHEMA,
+        tostring(unreal_write) .. " writes=" .. tostring(#unreal.writes)
+    )
+    report(
+        "the Unreal steam_settings folder is created next to the DLL",
+        #unreal.created == 1 and unreal.created[1] == UNREAL_SETTINGS,
+        table.concat(unreal.created, ",")
+    )
+    restore(unreal_saved)
+
+    -- Negative: the only DLL sits under a library-level Engine folder, outside
+    -- the game folder, and no folder in the chain proves ownership.
+    local LIBRARY = "C:\\Library"
+    local LIBRARY_ROOT = LIBRARY .. "\\MyGame"
+    local LIBRARY_EXE = LIBRARY_ROOT .. "\\Win64\\Game.exe"
+    local LIBRARY_ENGINE = LIBRARY .. "\\Engine\\Binaries\\ThirdParty\\Steamworks"
+    local LIBRARY_VERSION = LIBRARY_ENGINE .. "\\Steamv157"
+    local LIBRARY_DLL = LIBRARY_VERSION .. "\\Win64\\steam_api64.dll"
+    local negative = {
+        exists = { [LIBRARY_EXE] = true, [LIBRARY_DLL] = true },
+        dirs = { [LIBRARY_ENGINE] = { { path = LIBRARY_VERSION, is_directory = true } } },
+        writes = {},
+        created = {},
+    }
+
+    local negative_main, negative_saved = load_main(negative)
+    if not negative_main then
+        report("loads: backend/main.lua for the nested ownership test", false, "negative")
+        return
+    end
+
+    local refused_probe = negative_main.emulator_probe({
+        shortcutAppId = SHORTCUT_ID,
+        steamAppId = STEAM_ID,
+        exePath = LIBRARY_EXE,
+    })
+    report(
+        "a nested DLL outside the game folder needs ownership proof",
+        contains(refused_probe, '"dllExists":false') and not contains(refused_probe, "Engine"),
+        refused_probe
+    )
+
+    local refused_write = negative_main.emulator_write_schema({
+        exePath = LIBRARY_EXE,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "the repair refuses a nested DLL with no ownership proof",
+        contains(refused_write, '"reason":"no-emulator"')
+            and #negative.writes == 0
+            and #negative.created == 0,
+        tostring(refused_write) .. " writes=" .. tostring(#negative.writes) .. " created=" .. tostring(#negative.created)
+    )
+    restore(negative_saved)
 end
 
 -- 10. #15: utils first, CRT io/os fallback for old builds and non-ASCII paths.
@@ -3338,6 +3620,7 @@ function M.run(report, support)
     support = support or M.make_support()
     local cases = {
         { name = "steam negative cache", body = test_steam_negative_ttl },
+        { name = "steam cache fingerprint", body = test_cache_fingerprint },
         { name = "steam cache eviction", body = test_steam_eviction },
         { name = "steam cache generation", body = test_steam_generation },
         { name = "emulator store choice", body = test_emulator_read },
@@ -3346,6 +3629,7 @@ function M.run(report, support)
         { name = "emulator probe", body = test_emulator_probe },
         { name = "emulator schema location", body = test_emulator_schema_location },
         { name = "emulator dll ownership", body = test_emulator_dll_ownership },
+        { name = "emulator nested layouts", body = test_emulator_nested_layouts },
         { name = "overlay migration", body = test_overlay_migration },
         { name = "overlay loader", body = test_overlay_loader },
         { name = "overlay icons", body = test_overlay_icons },
