@@ -31,6 +31,7 @@ import {
     TEXT,
     TYPE,
 } from "../core/theme";
+import { shouldReloadNews, stillOn } from "../core/ui-guards";
 import { useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
 import { AchievementsView } from "./achievements-view";
@@ -279,6 +280,9 @@ export function ShortcutNewsPage(): JSX.Element {
     const [pendingSelection] = useState<number | null>(() => takeSelection());
     const [pendingTab] = useState<Tab | null>(() => takeTab());
     const [selected, setSelected] = useState<number | null>(null);
+    // The row handler stays stable, so it reads the live selection through a ref.
+    const selectedRef = useRef<number | null>(selected);
+    selectedRef.current = selected;
     const [tab, setTab] = useState<Tab>(() => pendingTab ?? "news");
     const [actionNotice, setActionNotice] = useState<string | null>(null);
     const [matchNotice, setMatchNotice] = useState<string | null>(null);
@@ -486,6 +490,11 @@ export function ShortcutNewsPage(): JSX.Element {
         setVersionEditorOpen(false);
         setVersionNotice(null);
         setVersionNoticeError(false);
+        // A save or a manual verification started for the previous game must not
+        // leave the new one busy; its own late answer is dropped by the stillOn()
+        // guard.
+        setVersionBusy(false);
+        setManualBusy(false);
         if (!selectedShortcut) {
             return;
         }
@@ -573,15 +582,20 @@ export function ShortcutNewsPage(): JSX.Element {
     }, [ui]);
 
     const selectShortcut = useCallback((appid: number) => {
-        setSelected(appid);
-        // Drop the previous game's news on the spot, not one paint later.
-        setNewsOwner(null);
-        setNews([]);
-        setNewsError(null);
-        setNewsLoading(false);
-        setMatchNotice(null);
-        setActionNotice(null);
+        // Chrome resets apply even to the row that is already selected: a click
+        // on the open row closes its AppID editor.
         setEditorOpen(false);
+        setActionNotice(null);
+        if (!shouldReloadNews(selectedRef.current, appid)) {
+            // #34: clicking the selected row used to clear the news owner
+            // without re-running the news effect, so the tab waited on a claim
+            // that never came back. The effect owns newsOwner; the handler must
+            // not clear it unless that effect is going to run again.
+            return;
+        }
+        selectedRef.current = appid;
+        setSelected(appid);
+        setMatchNotice(null);
     }, []);
 
     const applyManual = useCallback(async () => {
@@ -589,6 +603,9 @@ export function ShortcutNewsPage(): JSX.Element {
             return;
         }
 
+        // The verification answers after a request; remember which shortcut it
+        // was started for so a late answer cannot talk about another game.
+        const runAppid = selectedShortcut.appid;
         const steamAppId = parseAppIdInput(manualValue);
         if (!steamAppId) {
             setActionNotice(ui.invalidAppId);
@@ -600,33 +617,41 @@ export function ShortcutNewsPage(): JSX.Element {
         setManualBusy(false);
 
         let name = selectedShortcut.name;
+        let notice: string;
         if (details.error) {
-            setActionNotice(ui.manualVerifyFailed(steamAppId, ui.failureText(details.error)));
+            notice = ui.manualVerifyFailed(steamAppId, ui.failureText(details.error));
         } else if (!details.data) {
             // Age gates and region locks make appdetails answer success:false for
             // a perfectly valid AppID. The user typed it on purpose: keep it.
-            setActionNotice(ui.manualGated(steamAppId));
+            notice = ui.manualGated(steamAppId);
         } else if (details.data.type !== "game") {
-            setActionNotice(ui.manualNotGame(steamAppId, details.data.type));
+            if (stillOn(runAppid, selectedRef.current)) {
+                setActionNotice(ui.manualNotGame(steamAppId, details.data.type));
+            }
             return;
         } else {
             name = details.data.name || name;
-            setActionNotice(ui.manualMatched(name));
+            notice = ui.manualMatched(name);
         }
 
-        // appdetails may take a moment; re-read the mapping so a card write is not lost.
+        // The mapping write is keyed by the shortcut, so it stays valid even when
+        // the player has already opened another game; only the UI answers move.
         const next: Record<string, Mapping> = { ...loadMapping() };
-        next[String(selectedShortcut.appid)] = {
-            appid: selectedShortcut.appid,
+        next[String(runAppid)] = {
+            appid: runAppid,
             steamAppId,
             name,
             source: "manual",
             confirmed: true,
         };
         saveMapping(next);
+        if (!stillOn(runAppid, selectedRef.current)) {
+            return;
+        }
+        setActionNotice(notice);
         setEditorOpen(false);
         setManualValue(String(steamAppId));
-    }, [selectedShortcut, manualValue, config.language, mappingTable, ui]);
+    }, [selectedShortcut, manualValue, config.language, ui]);
 
     const clearMapping = useCallback(() => {
         if (!selectedShortcut) {
@@ -651,7 +676,10 @@ export function ShortcutNewsPage(): JSX.Element {
 
     // #29: the newest SteamDB build and the saved record decide the badge and banner.
     // "unknown" stays distinct from "current": no data never means "up to date".
-    const latestBuild = latestBuildOf(patchNotes);
+    // The notes belong to the previous game until their owner claim matches, so a
+    // stale "Latest: build …" can never paint under the new header.
+    const latestBuild =
+        currentMapping !== null && patchNotesOwner === currentMapping.steamAppId ? latestBuildOf(patchNotes) : null;
     const savedVersion = selectedShortcut && versionOwner === selectedShortcut.appid ? versionRecord : null;
     const versionStatus = versionState(savedVersion, latestBuild ? latestBuild.buildId : "");
     const hasUpdate = versionStatus === "update" && latestBuild !== null;
@@ -670,13 +698,18 @@ export function ShortcutNewsPage(): JSX.Element {
         if (!selectedShortcut) {
             return;
         }
+        const runAppid = selectedShortcut.appid;
         setVersionBusy(true);
         // Saving marks "the build I run": the newest known one, or the previous
         // choice when SteamDB could not answer this time.
         const buildId = latestBuild ? latestBuild.buildId : savedVersion ? savedVersion.buildId : "";
         const now = Math.floor(Date.now() / 1000);
         const label = versionDraft.trim();
-        const ok = await saveVersionRecord(selectedShortcut.appid, { label, buildId, checkedAt: now });
+        const ok = await saveVersionRecord(runAppid, { label, buildId, checkedAt: now });
+        // The save answers after a request; drop it when another game is open.
+        if (!stillOn(runAppid, selectedRef.current)) {
+            return;
+        }
         setVersionBusy(false);
         if (!ok) {
             setVersionNoticeError(true);
@@ -686,9 +719,9 @@ export function ShortcutNewsPage(): JSX.Element {
         setVersionNoticeError(false);
         setVersionNotice(ui.versionSaved);
         setVersionEditorOpen(false);
-        setVersionOwner(selectedShortcut.appid);
+        setVersionOwner(runAppid);
         setVersionRecord({
-            appid: selectedShortcut.appid,
+            appid: runAppid,
             label,
             buildId,
             checkedAt: now,

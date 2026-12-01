@@ -18,6 +18,7 @@ import { getSteamAchievementStyles } from "../core/steam-layout";
 import type { Achievement, Mapping } from "../core/steam";
 import { useUnlockWatcher } from "../core/unlock-watch";
 import type { AchievementPanelStrings, UiStrings } from "../core/strings";
+import { stillOn } from "../core/ui-guards";
 import { useAchievementPanelStrings, useClientLanguage, useUiStrings } from "../core/use-language";
 import {
     installOverlay,
@@ -490,6 +491,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!overlayExe || appid === null || steamAppId === null) {
             return;
         }
+        const runAppid = appid;
         setOverlayBusy(true);
         const result = await installOverlay({
             exePath: overlayExe,
@@ -499,11 +501,20 @@ export function AchievementsSidePanel(): JSX.Element | null {
             language,
             sound: config.toastSound,
         });
+        // The panel outlives a navigation: an answer for a game that is no longer
+        // open must not paint onto the next game's card.
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         setOverlayBusy(false);
         if (result.ok) {
             setOverlayMessageError(false);
             setOverlayMessage(ui.overlayInstalled);
-            setOverlayState(await overlayStatus(overlayExe, steamAppId));
+            const nextState = await overlayStatus(overlayExe, steamAppId);
+            if (!stillOn(runAppid, currentAppId())) {
+                return;
+            }
+            setOverlayState(nextState);
         } else {
             setOverlayMessageError(true);
             setOverlayMessage(ui.overlayFailed);
@@ -514,19 +525,31 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!overlayExe) {
             return;
         }
+        const runAppid = appid;
         setOverlayBusy(true);
         const removed = await removeOverlay(overlayExe);
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         setOverlayBusy(false);
         setOverlayMessageError(!removed);
         setOverlayMessage(removed ? "" : ui.overlayFailed);
-        setOverlayState(await overlayStatus(overlayExe, steamAppId));
+        const nextState = await overlayStatus(overlayExe, steamAppId);
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
+        setOverlayState(nextState);
     };
 
     const testInGame = async (): Promise<void> => {
         if (!overlayExe) {
             return;
         }
+        const runAppid = appid;
         const ok = await testOverlay(overlayExe);
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         setOverlayMessageError(!ok);
         setOverlayMessage(ok ? ui.overlayTestSent : ui.overlayFailed);
     };
@@ -546,13 +569,21 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!overlayExe || steamAppId === null || !sourceStore) {
             return;
         }
+        const runAppid = appid;
         setSavesBusy(true);
         const result = await migrateOverlaySaves(overlayExe, steamAppId, sourceStore.key);
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         setSavesBusy(false);
         if (result.ok) {
             setSavesMessageError(false);
             setSavesMessage(ui.overlaySavesCopied(result.copied ?? 0));
-            setOverlayState(await overlayStatus(overlayExe, steamAppId));
+            const nextState = await overlayStatus(overlayExe, steamAppId);
+            if (!stillOn(runAppid, currentAppId())) {
+                return;
+            }
+            setOverlayState(nextState);
         } else {
             setSavesMessageError(true);
             setSavesMessage(ui.overlaySavesFailed);
@@ -563,13 +594,21 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!overlayExe || steamAppId === null || !achievementStore) {
             return;
         }
+        const runAppid = appid;
         setAchievementsBusy(true);
         const result = await migrateOverlayAchievements(overlayExe, steamAppId, achievementStore.source);
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         setAchievementsBusy(false);
         if (result.ok) {
             setAchievementsMessageError(false);
             setAchievementsMessage(ui.overlayAchievementsCopied(result.migrated ?? 0));
-            setOverlayState(await overlayStatus(overlayExe, steamAppId));
+            const nextState = await overlayStatus(overlayExe, steamAppId);
+            if (!stillOn(runAppid, currentAppId())) {
+                return;
+            }
+            setOverlayState(nextState);
         } else {
             setAchievementsMessageError(true);
             setAchievementsMessage(ui.overlayAchievementsFailed);
@@ -580,9 +619,13 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (appid === null) {
             return;
         }
+        const runAppid = appid;
         setRestoreBusy(true);
         setRestoreMessage("");
         const result = await restoreToGoldberg(appid, steamAppId);
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         setRestoreBusy(false);
         if (result.ok) {
             setRestoreMessageError(false);
@@ -619,7 +662,14 @@ export function AchievementsSidePanel(): JSX.Element | null {
             return;
         }
         setFixStage("working");
+        const runAppid = appid;
         const result = await writeEmulatorSchema(fixProbe.exePath, view.achievements);
+        // The panel outlives a navigation: the answer belongs to the shortcut this
+        // offer was made for, so a late "schema written" - or its failure, which
+        // also ends the busy stage - must not paint onto the next game's card.
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         if (result.ok) {
             rememberEmulatorFix(appid, "done");
             info("emulator fix wrote schema", result.path || fixProbe.exePath);
@@ -654,12 +704,17 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setFixMessage("");
         setOverlayMessage("");
         setOverlayMessageError(false);
+        // A pending action of the previous game must not leave the new panel
+        // disabled: its own late answer is dropped by the stillOn() guard.
+        setOverlayBusy(false);
         setSavesDismissed(false);
         setSavesMessage("");
         setSavesMessageError(false);
+        setSavesBusy(false);
         setAchievementsDismissed(false);
         setAchievementsMessage("");
         setAchievementsMessageError(false);
+        setAchievementsBusy(false);
         setFixDismissed(false);
         setRestoreBusy(false);
         setRestoreMessage("");
@@ -700,9 +755,14 @@ export function AchievementsSidePanel(): JSX.Element | null {
         iconsSyncRef.current = appid;
         void (async () => {
             const result = await syncOverlayIcons(overlayExe, steamAppId, view.achievements);
-            if (result.ok && result.count > 0) {
-                setOverlayState(await overlayStatus(overlayExe, steamAppId));
+            if (!result.ok || result.count <= 0 || !stillOn(appid, currentAppId())) {
+                return;
             }
+            const nextState = await overlayStatus(overlayExe, steamAppId);
+            if (!stillOn(appid, currentAppId())) {
+                return;
+            }
+            setOverlayState(nextState);
         })();
     }, [appid, overlayExe, steamAppId, overlayState?.installed, view]);
 

@@ -476,9 +476,11 @@ export async function fetchOwnedGames(
 
     const rawGames = Array.isArray(response.games) ? response.games : null;
     const gameCount = typeof response.game_count === "number" ? response.game_count : null;
-    if (!rawGames && gameCount === null) {
-        // Steam answers 200 with an empty response for a private library.
-        return ok({ games: [], visible: false });
+    if (!rawGames) {
+        // Only an explicit zero is an empty library; a positive count or a
+        // missing one (the private-profile shape) means the list was withheld,
+        // so ownership stays unknown.
+        return ok({ games: [], visible: gameCount === 0 });
     }
 
     const games: OwnedGame[] = [];

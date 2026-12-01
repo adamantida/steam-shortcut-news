@@ -8,7 +8,16 @@ type RawContext = {
     userdata_path?: unknown;
 };
 
+/** How long a failed or unknown lookup is reused before the backend is asked again. */
+export const CONTEXT_RETRY_MS = 2000;
+
 let cached: Context | null = null;
+/** The last "account unknown" answer (or null after a failure), reused during the backoff. */
+let lastUnknown: Context | null = null;
+/** Epoch milliseconds before which a failed or unknown lookup is not retried. */
+let retryAfter = 0;
+/** The live client SteamID observed when the last failed or unknown attempt started. */
+let attemptedWith = "";
 let inFlight: Promise<Context | null> | null = null;
 
 /**
@@ -77,13 +86,16 @@ function currentSteamid(): string {
 
 /**
  * Account context shared by the resolver and the achievement loader.
- * Success is cached for the session; a failure is not, so the next caller retries.
- * The cache is dropped when the client reports a different signed-in account, so a
- * "Switch User" inside the same plugin realm cannot serve the previous account.
+ * Only a proven account (a real SteamID with steamid_known) is cached for the session.
+ * A failed or "account unknown" answer is reused for CONTEXT_RETRY_MS and then retried,
+ * so an early-startup failure cannot pin ownership and progress off until Steam
+ * restarts. The cache is dropped when the client reports a different signed-in
+ * account, or when SteamClient.User.GetCurrentUser() starts answering.
  */
 export async function getContext(): Promise<Context | null> {
+    const live = currentSteamid();
+
     if (cached) {
-        const live = currentSteamid();
         if (live && live !== cached.steamid64) {
             cached = null;
             inFlight = null;
@@ -92,24 +104,48 @@ export async function getContext(): Promise<Context | null> {
         }
     }
 
+    // Steam started answering GetCurrentUser() after the failed attempt: that is the
+    // signal that the backend can succeed now, so skip the rest of the backoff.
+    const steamStartedAnswering = live !== "" && live !== attemptedWith;
+    if (retryAfter > 0 && Date.now() < retryAfter && !steamStartedAnswering) {
+        return lastUnknown;
+    }
+    if (steamStartedAnswering) {
+        lastUnknown = null;
+        retryAfter = 0;
+    }
+
     if (!inFlight) {
+        const liveAtStart = live;
         inFlight = (async (): Promise<Context | null> => {
             try {
                 const raw = await get_context();
                 const parsed = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
                 const context = toContext(parsed);
 
-                if (context) {
+                if (context && context.steamidKnown) {
                     // If the account changed while the backend was answering, the
                     // answer belongs to the previous user: do not cache or return it.
-                    const live = currentSteamid();
-                    if (live && context.steamid64 && live !== context.steamid64) {
+                    const liveNow = currentSteamid();
+                    if (liveNow && context.steamid64 && liveNow !== context.steamid64) {
                         return null;
                     }
                     cached = context;
+                    lastUnknown = null;
+                    retryAfter = 0;
+                    return context;
                 }
+
+                // An unknown account is not a proven context: keep the answer for the
+                // backoff window, but never cache it as the session account.
+                lastUnknown = context;
+                retryAfter = Date.now() + CONTEXT_RETRY_MS;
+                attemptedWith = liveAtStart;
                 return context;
             } catch {
+                lastUnknown = null;
+                retryAfter = Date.now() + CONTEXT_RETRY_MS;
+                attemptedWith = liveAtStart;
                 return null;
             } finally {
                 inFlight = null;
@@ -128,5 +164,8 @@ export function fetchContext(): Promise<Context | null> {
 /** Drop the cached account (used by the settings retry path and by tests). */
 export function clearContextCache(): void {
     cached = null;
+    lastUnknown = null;
+    retryAfter = 0;
+    attemptedWith = "";
     inFlight = null;
 }

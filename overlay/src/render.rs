@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use windows::core::{w, Interface, PCSTR, PCWSTR};
+use windows::Win32::Foundation::D2DERR_RECREATE_TARGET;
 use windows_numerics::{Matrix3x2, Vector2};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
@@ -40,7 +41,9 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, IDXGISurface, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
@@ -219,6 +222,25 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     crate::hook::deactivate();
 }
 
+/// True when the cached renderer was built for the device the swap chain
+/// presents with. A game that recreates its D3D11 device, or a second swap chain
+/// on another device, cannot draw with the cached D2D context: the render target
+/// view and the D2D bitmap both belong to the old device, so every frame fails
+/// until the renderer is rebuilt.
+fn device_matches(cached: usize, current: usize) -> bool {
+    cached != 0 && cached == current
+}
+
+/// True when an `HRESULT` means the device behind the renderer is gone, so the
+/// only recovery is to drop the renderer and rebuild it on the next Present.
+/// `EndDraw` answers `D2DERR_RECREATE_TARGET` after a device reset or removal.
+/// A transient failure must not thrash the D2D device, so nothing else matches.
+fn should_recreate(code: i32) -> bool {
+    code == D2DERR_RECREATE_TARGET.0
+        || code == DXGI_ERROR_DEVICE_REMOVED.0
+        || code == DXGI_ERROR_DEVICE_RESET.0
+}
+
 unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11Device) {
     let Ok(d3d_context) = device.GetImmediateContext() else { return };
 
@@ -241,6 +263,22 @@ unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
+
+    // A game that recreates its device (an alt-tab device reset, a second swap
+    // chain on another device) leaves the cached D2D context on the old device:
+    // the render target view and the D2D bitmap both belong to it, so every
+    // frame would fail. Drop the renderer and rebuild it on this device.
+    let stale = guard.as_ref().is_some_and(|renderer| {
+        !device_matches(
+            renderer.device.as_raw() as usize,
+            device.as_raw() as usize,
+        )
+    });
+    if stale {
+        *guard = None;
+        crate::log::write("D2D renderer rebuilt after a device change");
+    }
+
     if guard.is_none() {
         match Renderer::new(dxgi, device, &d3d_context) {
             Ok(renderer) => *guard = Some(renderer),
@@ -250,7 +288,6 @@ unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11
             }
         }
     }
-    let Some(renderer) = guard.as_mut() else { return };
 
     let query: QueryFn = std::mem::transmute(vtable_entry(surface_ptr, 0));
     let mut texture_ptr: *mut c_void = std::ptr::null_mut();
@@ -261,19 +298,40 @@ unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11
     let backbuffer = ID3D11Texture2D::from_raw(texture_ptr);
 
     let mut rtv: Option<ID3D11RenderTargetView> = None;
-    if let Err(error) = renderer
-        .device
-        .CreateRenderTargetView(&backbuffer, None, Some(&mut rtv))
-    {
-        log_draw_failure(&format!("rtv failed: {error}"));
+    let rtv_error = {
+        let Some(renderer) = guard.as_mut() else { return };
+        renderer
+            .device
+            .CreateRenderTargetView(&backbuffer, None, Some(&mut rtv))
+            .err()
+    };
+    if let Some(error) = rtv_error {
+        if should_recreate(error.code().0) {
+            *guard = None;
+            crate::log::write(&format!("D2D renderer dropped after device loss: {error}"));
+        } else {
+            log_draw_failure(&format!("rtv failed: {error}"));
+        }
         return;
     }
     let Some(rtv) = rtv else { return };
 
+    let drawn = {
+        let Some(renderer) = guard.as_mut() else { return };
+        renderer.draw(&rtv, desc.Width, desc.Height)
+    };
     let _ = &surface;
-    match renderer.draw(&rtv, desc.Width, desc.Height) {
+    match drawn {
         Ok(true) => state::note_renderer("dx11"),
         Ok(false) => {}
+        // Device loss is not a transient failure: keeping the dead D2D context
+        // would fail every later frame and the overlay would stay silent for the
+        // rest of the session. Dropping the renderer lets the next Present
+        // rebuild it; the same frame is never retried.
+        Err(error) if should_recreate(error.code().0) => {
+            *guard = None;
+            crate::log::write(&format!("D2D renderer dropped after device loss: {error}"));
+        }
         Err(error) => log_draw_failure(&format!("draw failed: {error}")),
     }
 }
@@ -1554,5 +1612,49 @@ mod tests {
             (y - expected_y).abs() < 1e-3,
             "the icon centre follows the card: {y} vs {expected_y}"
         );
+    }
+
+    #[test]
+    fn device_loss_asks_for_a_new_renderer() {
+        use windows::Win32::Foundation::{D2DERR_WRONG_STATE, E_FAIL, S_OK};
+
+        assert!(
+            should_recreate(D2DERR_RECREATE_TARGET.0),
+            "EndDraw after a device reset answers D2DERR_RECREATE_TARGET"
+        );
+        assert!(
+            should_recreate(DXGI_ERROR_DEVICE_REMOVED.0),
+            "a removed device is device loss"
+        );
+        assert!(
+            should_recreate(DXGI_ERROR_DEVICE_RESET.0),
+            "a reset device is device loss"
+        );
+        assert!(!should_recreate(S_OK.0));
+        assert!(
+            !should_recreate(E_FAIL.0),
+            "a generic failure must not rebuild the renderer"
+        );
+        assert!(
+            !should_recreate(D2DERR_WRONG_STATE.0),
+            "a D2D misuse error is not device loss"
+        );
+    }
+
+    #[test]
+    fn a_replaced_device_asks_for_a_new_renderer() {
+        assert!(
+            device_matches(0x1000, 0x1000),
+            "the same device keeps the renderer"
+        );
+        assert!(
+            !device_matches(0x1000, 0x2000),
+            "a recreated device must force a rebuild"
+        );
+        assert!(
+            !device_matches(0, 0x1000),
+            "a missing cached device is never a match"
+        );
+        assert!(!device_matches(0, 0), "a null pair is never a match");
     }
 }

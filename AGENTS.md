@@ -61,6 +61,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `frontend/core/backend.ts` | Typed `callable(...)` bindings — every new backend function needs a line here |
 | `frontend/core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
 | `frontend/core/overlay.ts` | Overlay status/install/remove/test, icon sync, save and achievement migration |
+| `frontend/core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn` |
 | `frontend/core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated `steam_settings\achievements.json` write |
 | `frontend/core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `frontend/core/dom.ts`, `steam-layout.ts` | Placeholder detection/marking/restore; hashed Steam CSS-module lookup for the right column |
@@ -78,6 +79,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `overlay/src/bin/dx12_demo.rs`, `overlay_demo.rs` | Standalone renderers used to verify the D3D12/D3D11 path without a game |
 | `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards, overlay load |
 | `tests/core.test.mjs` | Frontend core behaviour (Node test runner) |
+| `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
 | `tests/loader.test.mjs` | Proves the TS test loader resolves every module with runtime imports |
 | `tests/helpers/` | `register.mjs`, `ts-resolver.mjs`, `setup.mjs`, `steambrew-stub.mjs`, `react-stub.mjs` |
@@ -86,7 +88,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/lua/emulator_formats_test.lua` | GSE/Goldberg JSON and INI parser tests + fixtures |
 | `docs/` | Architecture, development and roadmap; `CONTRACTS-0.2.0.md` is historical |
 | `assets/readme/` | README hero and architecture SVGs plus two real proof screenshots |
-| `install.ps1` / `install.cmd` | Dev installer: build, stage, swap the plugin folder in Steam |
+| `install.ps1` / `install.cmd` | Dev installer: build, stage in `%TEMP%`, swap with two same-volume renames, backup under `%APPDATA%\shcut-news\backup\<version>`, refuses duplicate plugin folders, `-DryRun` |
 | `.github/workflows/build.yml` | CI: overlay build, tests, version guard, package; read-only token, SHA-pinned actions, separate tag-only release job |
 | `build/release-notes-<version>.md` | Local release notes (gitignored, never committed) |
 
@@ -159,12 +161,16 @@ Run from the repository root unless noted.
 | Rust tests | `cargo test --workspace --manifest-path overlay/Cargo.toml --release` |
 | Rust build | `cargo build --workspace --manifest-path overlay/Cargo.toml --release` |
 | Stage the overlay for the installer | `cp overlay/target/release/{shortcut_news_overlay,dxgi}.dll overlay/` |
-| Installer syntax | `powershell -NoProfile -Command "[void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'install.ps1'),[ref]$null,[ref]$null)"` |
+| Installer syntax | `powershell -NoProfile -Command "$errors=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'install.ps1'),[ref]$null,[ref]$errors); if ($errors.Count) { foreach ($e in $errors) { Write-Host $e.Message }; exit 1 }"` |
+| Installer smoke check | `install.ps1 -DryRun` from PowerShell (`install.cmd -DryRun` forwards it) — prints every path and action, changes nothing, works while Steam is open |
 | Version consistency | `package.json`, `plugin.json` and the `backend/steam.lua` UA must all say the tag version |
 
 Environment notes: Node 24+ (CI uses 24; Node 26 prints a harmless
 `DEP0205` warning), pnpm 12, Lua 5.1/LuaJIT, stable Rust with the MSVC target.
-The overlay only builds and runs on Windows.
+The overlay only builds and runs on Windows. The installer-syntax row is a
+cmd.exe command: `$errors` must reach PowerShell unexpanded, so run it from
+cmd.exe, or single-quote the payload in bash. A shell that expands `$errors`
+makes the check fail on a good file.
 
 A change is done only when **all** of these hold:
 
@@ -172,7 +178,8 @@ A change is done only when **all** of these hold:
    running them yourself).
 2. `pnpm run typecheck` and `pnpm run build` are clean.
 3. New behaviour has a test: Lua checks in `tests/lua/backend_test.lua`, Node
-   tests in `tests/core.test.mjs`, Rust unit tests next to the code.
+   tests in `tests/core.test.mjs` or a new `tests/<area>.test.mjs`, Rust unit
+   tests next to the code.
 4. Every new user-visible string exists in **both** EN and RU
    (`frontend/core/strings.ts`), and every new formatter has an entry in
    `SAMPLES` in `tests/strings.test.mjs`.
@@ -247,6 +254,16 @@ When reviewing (yours or a subagent's) diff:
 - Present is detoured as a function (`retour`) from throwaway swap chains, one
   per swap chain class, before the game creates its own. Rewriting a prologue
   freezes other threads (`ThreadFreeze`).
+- Publish a detour's trampoline before the detour is enabled: `retour` builds it
+  in `RawDetour::new`, store it, then call `enable()`, and resume the frozen
+  threads only after both. A `Present` in that window would answer `E_FAIL`; a
+  failed enable must clear the store again so a retry starts from the same state.
+- `ThreadFreeze` reads the whole toolhelp snapshot first, advances it exactly
+  once per thread and reserves its handle list before the first `SuspendThread`:
+  no thread is opened twice and nothing allocates while the process is frozen.
+- The D3D11/D2D renderer is dropped and rebuilt after `D2DERR_RECREATE_TARGET`,
+  `DXGI_ERROR_DEVICE_REMOVED`/`RESET` or a presented device pointer that differs
+  from the cached one. A transient draw error only logs.
 
 **Loader**
 
@@ -301,6 +318,9 @@ When reviewing (yours or a subagent's) diff:
   writes bytes directly.
 - One plugin folder in `millennium\plugins`. A leftover
   `steam-shortcut-news.old-*` copy makes Steam fail to start (0.7.3 incident).
+  `install.ps1` refuses to run when it finds more than one
+  `steam-shortcut-news*` folder there (or a single one under another name) and
+  keeps its staging, swap and rollback copies outside the scan path.
 - `install.ps1` must copy every shipped overlay file, including
   `overlay\dxgi.dll`; it refuses to run while Steam is open unless `-Force`.
 - The API key lives in the Steam client's localStorage; cache entries are split

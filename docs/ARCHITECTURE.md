@@ -46,6 +46,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
 | `core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
+| `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn` |
 | `core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated schema write |
 | `core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `core/dom.ts` | Placeholder detection, marking and restore |
@@ -194,6 +195,20 @@ The owned-games list is cached for 1 hour, keyed by `apiKey + steamid64`;
 generation counter keeps an answer that was in flight during a cache clear from
 repopulating the stale cache.
 
+The Steam account context is cached only when it is proven — a real SteamID
+with `steamid_known`. A failed or "account unknown" answer is not cached: it is
+reused for `CONTEXT_RETRY_MS` (2 s) and then the backend is asked again, so an
+early-startup failure cannot pin ownership and progress off until Steam
+restarts. The cache is dropped when the client reports another signed-in
+account, and the backoff is skipped when `SteamClient.User.GetCurrentUser()`
+reports a signed-in SteamID that differs from the one seen when the failed
+attempt began.
+
+Identical `loadAchievementsFor` calls share one in-flight request set, keyed by
+the AppID, the options that change the answer (API key, language, emulator
+toggle, shortcut AppID) and the SteamID. The entry is dropped when that set
+settles.
+
 ### Error model
 
 `ApiFailure` carries a `kind`, the HTTP `status` and a short, redacted message.
@@ -249,6 +264,13 @@ an answer from Steam; the proxy's reason word never becomes user text.
 
 `owned === null` means unknown and is never collapsed to `false`. If
 `owned === false`, `GetPlayerAchievements` is not called at all.
+
+Ownership stays unknown when Steam withholds the library. A positive
+`game_count` without a `games` list is not an empty library; only an explicit
+`game_count: 0` is a visible empty one, and an empty `response` object (the
+private-profile shape, no count and no list) is withheld rather than treated as
+empty. `fetchOwnedGames` answers `visible: false` for both, and
+`resolve.ts` turns that into `games: null`.
 
 ## 5. Local emulator stores
 
@@ -393,14 +415,28 @@ in-process renderer. It is installed per game from the achievements panel.
 - The overlay hooks `Present`/`Present1` as function detours from throwaway swap
   chains, so the hook is in place before the game creates its own. It never
   rewrites a swap chain vtable.
-- D3D11 is drawn with Direct2D and a small shader. The D3D12 renderer borrows
-  the device from the back buffer it is about to draw on (`GetDevice`) and never
-  calls `D3D12CreateDevice`; it learns the game's own direct queue from an
-  `ExecuteCommandLists` detour and submits one command list per frame to that
-  queue. Captured queues are owned COM references — at most eight,
-  deduplicated — released when the device changes (detected from the back
-  buffer) or a draw fails, and a table with no acceptable queue is cleared
-  before the next attempt. A queue that reports another device is never used.
+- A detour's trampoline is published before the detour is enabled: `retour`
+  builds it in `RawDetour::new`, the store happens before `enable()` patches
+  the prologue, and the frozen threads are resumed only after both. A `Present`
+  in that window would answer `E_FAIL`; a failed enable clears the store again,
+  so a retry starts from the same state.
+- `ThreadFreeze` reads the whole toolhelp snapshot before suspending anything,
+  advances it exactly once per thread and reserves its handle list before the
+  first `SuspendThread`: no thread is opened twice and nothing allocates while
+  the process is frozen.
+- D3D11 is drawn with Direct2D and a small shader. The renderer is dropped and
+  rebuilt when the presented device differs from the cached one, or when
+  `CreateRenderTargetView` or `EndDraw` answers `D2DERR_RECREATE_TARGET`,
+  `DXGI_ERROR_DEVICE_REMOVED` or `DXGI_ERROR_DEVICE_RESET`; any other error
+  only logs, so a transient failure cannot thrash the D2D device.
+- The D3D12 renderer borrows the device from the back buffer it is about to draw
+  on (`GetDevice`) and never calls `D3D12CreateDevice`; it learns the game's own
+  direct queue from an `ExecuteCommandLists` detour and submits one command
+  list per frame to that queue. Captured queues are owned COM references — at
+  most eight, deduplicated — released when the device changes (detected from
+  the back buffer) or a draw fails, and a table with no acceptable queue is
+  cleared before the next attempt. A queue that reports another device is never
+  used.
   No second render device, no second queue, no fence wait on the present thread.
 - The DLL compares `exe` in `overlay.json` with the host process and stops on a
   mismatch, so a shared `load_dlls` folder cannot hook the wrong game.
@@ -469,6 +505,25 @@ game reinstall and must not live inside the game folder:
    ├─ meta.json          { name, appid, steamAppId, updated, entries }
    └─ version.json       label, buildId, checkedAt, notifiedBuild
 ```
+
+JSON writes are staged, not atomic: `write_json` writes `<name>.tmp` next to
+the target and `replace_file` renames it into place, and only once the
+temporary's own write and close both reported success. When `os.rename` cannot
+replace the file (the Windows CRT refuses), the old file is renamed to
+`<name>.old`, the temporary is renamed into place, and `.old` is dropped only
+after that rename succeeded. If the second rename fails the old file is
+restored; if that restore also fails, or the process stops between the two
+renames, the target is missing and the previous bytes are parked in
+`<name>.old`. The target comes back on the next successful write, but the
+stale `.old` copy is not removed automatically. The old file is never deleted
+before the temporary lands, so a failed write does not destroy the previous
+bytes — it can still leave the target path empty.
+
+A game folder is listed through `fs.list_recursive` when the build has it. The
+fallback walks the shared `GAME_FILES` list — `meta.json`,
+`achievements.json`, `icons.json`, `overlay.json` and `version.json` — so a
+folder that holds only a saved version still counts as a real game folder and is
+not pruned.
 
 Nothing here is duplicated in a game folder. The overlay reads `sound.json` and
 plays `sounds\<selected>` (falling back to `sounds\default.wav`) directly, so
