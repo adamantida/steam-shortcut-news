@@ -17,6 +17,11 @@
 ---  failed handle write is reported, a version-only game folder survives
 ---  pruning without fs.list_recursive, and a failed JSON replace keeps the
 ---  previous file.
+---* main.lua/emulators.lua (0.9.7 medium): steam_appid.txt is only added while
+---  the schema is created, the GSE overlay.ini edit is gated and checked, the
+---  store write is atomic, every callable answers instead of raising, the
+---  store cache outlives the 15 s panel poll, steam_api64.dll is read once per
+---  status call and INI sections compare case-insensitively.
 ---
 ---Run through the main suite:   lua tests/lua/run.lua
 ---Run alone from the repo root: lua tests/lua/backend_test.lua
@@ -694,7 +699,7 @@ local function test_steam_generation(report, support)
 end
 
 -- 4. Store choice: newest wins, ties keep priority, unknown times never crash (#15, #17).
-local function test_emulator_read(report)
+local function test_emulator_read(report, support)
     local APPID = "730"
     local APPDATA = "C:/Users/Test/AppData/Roaming"
     local PUBLIC = "C:/Users/Public"
@@ -711,6 +716,7 @@ local function test_emulator_read(report)
         ["GOLDBERG-JSON"] = { ACH_GOLDBERG = { earned = false } },
     }
     local mtimes = {}
+    local reads = 0
     local saved = world({
         fs = fs_stub({
             last_write_time = function(path)
@@ -726,6 +732,7 @@ local function test_emulator_read(report)
         utils = utils_stub({
             getenv = env_stub(APPDATA, PUBLIC),
             read_file = function(path)
+                reads = reads + 1
                 return contents[path]
             end,
         }),
@@ -790,6 +797,27 @@ local function test_emulator_read(report)
         table.concat(mixed.sources, ",") == "rune,goldberg,onlinefix,gse,codex",
         table.concat(mixed.sources, ",")
     )
+
+    -- A1-10: the panel polls every 15 s, so the cache must stay warm across
+    -- one poll and only then expire.
+    support.use_clock(1700000000)
+    emulators.clear_cache()
+    reads = 0
+    local warm = emulators.read(APPID)
+    report("the first read fills the store cache", reads > 0, "reads=" .. tostring(reads))
+    support.clock.now = support.clock.now + 15
+    reads = 0
+    local cached = emulators.read(APPID)
+    report(
+        "the store cache survives the 15 s panel poll",
+        reads == 0 and cached.source == warm.source and cached.entries == warm.entries,
+        "reads=" .. tostring(reads) .. " source=" .. tostring(cached.source)
+    )
+    support.clock.now = support.clock.now + 6
+    reads = 0
+    emulators.read(APPID)
+    report("the store cache expires after its own TTL", reads > 0, "reads=" .. tostring(reads))
+    support.restore_clock()
 
     restore(saved)
 end
@@ -1377,6 +1405,29 @@ local function test_emulator_schema_location(report)
                 return 0
             end,
         },
+        data = {
+            install_for_path = function()
+                return nil
+            end,
+            find_game = function()
+                return nil
+            end,
+            game_dir = function()
+                return nil
+            end,
+            read_json = function()
+                return nil
+            end,
+            write_json = function()
+                return false
+            end,
+            update_meta = function()
+                return nil
+            end,
+            meta = function()
+                return nil
+            end,
+        },
         utils = utils_stub({
             getenv = env_stub("C:/App", "C:/Pub"),
             read_file = function()
@@ -1426,6 +1477,59 @@ local function test_emulator_schema_location(report)
         "the emulator's own steam_settings folder is created",
         #state.created == 1 and state.created[1] == SETTINGS,
         table.concat(state.created, ",")
+    )
+
+    -- A1-4: an existing schema must not add steam_appid.txt on its own.
+    state.writes = {}
+    local exists = main.emulator_write_schema({
+        exePath = EXE,
+        steamAppId = STEAM_ID,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "an existing schema adds no steam_appid.txt",
+        contains(exists, '"reason":"exists"') and contains(exists, '"appidWrote":false') and #state.writes == 0,
+        tostring(exists) .. " writes=" .. tostring(#state.writes)
+    )
+
+    -- Creating the schema is the one moment the missing AppID file is added.
+    state.exists[SCHEMA] = nil
+    state.writes = {}
+    local created = main.emulator_write_schema({
+        exePath = EXE,
+        steamAppId = STEAM_ID,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    local appid_path = SETTINGS .. "\\steam_appid.txt"
+    local appid_write = nil
+    for _, item in ipairs(state.writes) do
+        if item.path == appid_path then
+            appid_write = item
+        end
+    end
+    report(
+        "creating the schema adds the missing AppID file",
+        contains(created, '"appidWrote":true') and appid_write ~= nil and appid_write.contents == STEAM_ID .. "\r\n",
+        tostring(created) .. " writes=" .. tostring(#state.writes)
+    )
+    report(
+        "the schema is written before the AppID file",
+        #state.writes == 2 and state.writes[1].path == SCHEMA and state.writes[2].path == appid_path,
+        tostring(state.writes[1] and state.writes[1].path) .. "," .. tostring(state.writes[2] and state.writes[2].path)
+    )
+
+    -- An AppID file that already exists is never overwritten.
+    state.exists[SCHEMA] = nil
+    state.writes = {}
+    local kept = main.emulator_write_schema({
+        exePath = EXE,
+        steamAppId = STEAM_ID,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "an existing steam_appid.txt is left alone",
+        contains(kept, '"appidWrote":false') and #state.writes == 1 and state.writes[1].path == SCHEMA,
+        tostring(kept) .. " writes=" .. tostring(#state.writes)
     )
 
     restore(saved)
@@ -2057,6 +2161,7 @@ local function test_overlay_migration(report)
         }),
     })
 
+    local fail_writes = {}
     local saved_io_open = io.open
     io.open = function(path, mode)
         if mode == "rb" then
@@ -2081,15 +2186,37 @@ local function test_overlay_migration(report)
             }
         end
         if mode == "wb" then
+            local failed = false
             return {
                 write = function(_, value)
+                    if fail_writes[path] then
+                        failed = true
+                        return nil, "disk full"
+                    end
                     files[path] = value
                     return #value
                 end,
-                close = function() end,
+                close = function()
+                    if failed then
+                        files[path] = nil
+                    end
+                    return true
+                end,
             }
         end
         return nil
+    end
+
+    -- A1-8: the Windows CRT refuses to rename over an existing store; the
+    -- virtual rename mirrors the successful first attempt.
+    local saved_rename = os.rename
+    os.rename = function(source, destination)
+        if files[source] == nil then
+            return nil, "missing"
+        end
+        files[destination] = files[source]
+        files[source] = nil
+        return true
     end
 
     local ok, problem = pcall(function()
@@ -2172,9 +2299,34 @@ local function test_overlay_migration(report)
             end
         end
         report("migrate_achievements backs up the old JSON", backed_up, "no backup")
+        report(
+            "migrate_achievements leaves no temporary store",
+            files[goldberg_json .. ".tmp"] == nil,
+            tostring(files[goldberg_json .. ".tmp"])
+        )
+
+        -- A1-8: a failed temporary write must leave the store byte-identical.
+        local store_before_failure = files[goldberg_json]
+        fail_writes[goldberg_json .. ".tmp"] = true
+        local failed_write = emulators.write_earned(goldberg_json, {
+            ["9"] = { earned = true, earned_time = 9 },
+        })
+        fail_writes[goldberg_json .. ".tmp"] = nil
+        report("write_earned reports a failed temporary write", failed_write == false, tostring(failed_write))
+        report(
+            "a failed store write leaves the previous bytes",
+            files[goldberg_json] == store_before_failure,
+            tostring(files[goldberg_json])
+        )
+        report(
+            "a failed store write removes the temporary",
+            files[goldberg_json .. ".tmp"] == nil,
+            tostring(files[goldberg_json .. ".tmp"])
+        )
     end)
 
     io.open = saved_io_open
+    os.rename = saved_rename
     restore(saved)
     if not ok then
         error(problem)
@@ -2192,6 +2344,12 @@ local function test_overlay_loader(report)
     local load_dir = game .. "\\steam_settings\\load_dlls"
     local loader = game .. "\\dxgi.dll"
     local marker = "shortcut-news-dxgi-loader"
+    local rune_ini = game .. "\\steam_settings\\configs.overlay.ini"
+    local lower_game = "C:\\Games\\LowerGame"
+    local lower_exe = lower_game .. "\\LowerGame.exe"
+    local gse_game = "C:\\Games\\GseGame"
+    local gse_exe = gse_game .. "\\GseGame.exe"
+    local gse_ini = gse_game .. "\\steam_settings\\configs.overlay.ini"
 
     local function pe(magic)
         local header = "MZ" .. string.rep("\0", 0x3A) .. string.char(0x80, 0, 0, 0)
@@ -2204,11 +2362,20 @@ local function test_overlay_loader(report)
         [exe] = pe(0x02),
         [game .. "\\Steam\\steam_emu.ini"] = "[Settings]\nAppId=2054970\nUserName=RUNE\n",
         [game .. "\\Steam\\steamclient64.dll"] = "rune-client",
+        [game .. "\\steam_api64.dll"] = "MZ genuine valve dll",
+        [rune_ini] = "[overlay::general]\nenable_experimental_overlay=1\n",
+        [lower_game .. "\\LowerGame.exe"] = pe(0x02),
+        [lower_game .. "\\Steam\\steam_emu.ini"] = "[settings]\nAppId=2054971\nUserName=lower\n",
+        [lower_game .. "\\Steam\\steamclient64.dll"] = "rune-client",
+        [gse_game .. "\\GseGame.exe"] = pe(0x02),
+        [gse_game .. "\\steam_api64.dll"] = "MZ gse dll with load_dlls hook",
+        [gse_ini] = "[OVERLAY::GENERAL]\nenable_experimental_overlay=1\n",
         [overlay_src .. "\\shortcut_news_overlay.dll"] = "overlay-dll",
         [overlay_src .. "\\notification.wav"] = "wav",
         [overlay_src .. "\\dxgi.dll"] = marker .. "-payload",
     }
     local dirs = { [game] = true }
+    local utils_write_fail_paths = {}
 
     local saved = world({
         fs = fs_stub({
@@ -2263,6 +2430,9 @@ local function test_overlay_loader(report)
                 return files[path]
             end,
             write_file = function(path, contents)
+                if utils_write_fail_paths[path] then
+                    return nil
+                end
                 files[path] = contents
                 return true
             end,
@@ -2277,6 +2447,8 @@ local function test_overlay_loader(report)
     -- handle, so the loader copy has to report them.
     local io_close_fails = {}
     local io_read_truncated = {}
+    local io_write_fail_paths = {}
+    local dll_opens = 0
 
     local saved_io_open = io.open
     io.open = function(path, mode)
@@ -2285,8 +2457,13 @@ local function test_overlay_loader(report)
         end
         if mode == "wb" then
             local chunks = {}
+            local failed = false
             return {
                 write = function(_, value)
+                    if io_write_fail_paths[path] then
+                        failed = true
+                        return nil, "disk full"
+                    end
                     chunks[#chunks + 1] = value
                     return #value
                 end,
@@ -2295,10 +2472,15 @@ local function test_overlay_loader(report)
                         -- Lua 5.1: a failed flush answers nil, err, never raises.
                         return nil, "flush failed"
                     end
-                    files[path] = table.concat(chunks)
+                    if not failed then
+                        files[path] = table.concat(chunks)
+                    end
                     return true
                 end,
             }
+        end
+        if path == game .. "\\steam_api64.dll" or path == gse_game .. "\\steam_api64.dll" then
+            dll_opens = dll_opens + 1
         end
         local data = files[path]
         if not data then
@@ -2341,13 +2523,20 @@ local function test_overlay_loader(report)
             return
         end
 
+        dll_opens = 0
         local status = main.overlay_status({ exePath = exe })
+        report(
+            "overlay_status reads steam_api64.dll once",
+            dll_opens == 1,
+            "opens=" .. tostring(dll_opens)
+        )
         report("status names the RUNE emulator", contains(status, '"emulator":"rune"'), status)
         report("status reads the RUNE AppId", contains(status, '"emulatorAppId":"2054970"'), status)
         report("status offers the dxgi loader", contains(status, '"loader":"dxgi"'), status)
         report("status reports the 64-bit exe", contains(status, '"exe64":true'), status)
         report("status has no loader installed yet", contains(status, '"loaderInstalled":false'), status)
 
+        dll_opens = 0
         local install = main.overlay_install({
             exePath = exe,
             appid = 2185555232,
@@ -2355,6 +2544,11 @@ local function test_overlay_loader(report)
             gameName = "Test",
             language = "russian",
         })
+        report(
+            "overlay_install reads steam_api64.dll once",
+            dll_opens == 1,
+            "opens=" .. tostring(dll_opens)
+        )
         report("install uses the dxgi loader", contains(install, '"loader":"dxgi"'), install)
         report(
             "install writes the loader next to the exe",
@@ -2371,9 +2565,23 @@ local function test_overlay_loader(report)
             contains(files[load_dir .. "\\overlay.json"] or "", '"exe":"TestGame.exe"'),
             tostring(files[load_dir .. "\\overlay.json"])
         )
+        report(
+            "a non-GSE game keeps its configs.overlay.ini",
+            files[rune_ini] == "[overlay::general]\nenable_experimental_overlay=1\n",
+            tostring(files[rune_ini])
+        )
 
         local after = main.overlay_status({ exePath = exe })
         report("status sees the installed loader", contains(after, '"loaderInstalled":true'), after)
+
+        -- A1-13: [settings] is the same section as [Settings] for the AppID.
+        local lower_status = main.overlay_status({ exePath = lower_exe })
+        report(
+            "a [settings] section still supplies the RUNE AppId",
+            contains(lower_status, '"emulatorAppId":"2054971"')
+                and contains(lower_status, '"emulatorUser":"lower"'),
+            lower_status
+        )
 
         local removed = main.overlay_remove({ exePath = exe })
         report("remove deletes the loader", files[loader] == nil and contains(removed, '"loaderRemoved":true'), removed)
@@ -2389,6 +2597,66 @@ local function test_overlay_loader(report)
         report("install refuses a foreign dxgi.dll", contains(conflict, '"reason":"dxgi-conflict"'), conflict)
         report("install leaves the foreign dxgi.dll alone", files[loader] == "foreign-dll", tostring(files[loader]))
         files[loader] = nil
+
+        -- A1-5/A1-13: only a GSE game's configs.overlay.ini is touched, the
+        -- value is only rewritten when it still enables GSE's own overlay, and
+        -- an existing [OVERLAY::GENERAL] section is edited in place.
+        dll_opens = 0
+        local gse_install = main.overlay_install({
+            exePath = gse_exe,
+            appid = 2185555233,
+            steamAppId = 2054971,
+            gameName = "GSE",
+        })
+        local gse_text = files[gse_ini] or ""
+        report(
+            "overlay_install reads steam_api64.dll once for GSE",
+            dll_opens == 1,
+            "opens=" .. tostring(dll_opens)
+        )
+        report(
+            "a GSE game gets its own overlay disabled",
+            contains(gse_text, "enable_experimental_overlay=0")
+                and count_of(string.lower(gse_text), "[overlay::general]") == 1
+                and count_of(string.lower(gse_text), "enable_experimental_overlay") == 1,
+            gse_text
+        )
+        report(
+            "the install reports the GSE overlay edit",
+            contains(gse_install, '"gseOverlayDisabled":true'),
+            gse_install
+        )
+
+        local zero_ini = "[OVERLAY::GENERAL]\nenable_experimental_overlay=0\n"
+        files[gse_ini] = zero_ini
+        local gse_zero = main.overlay_install({ exePath = gse_exe, appid = 2185555233, steamAppId = 2054971 })
+        report(
+            "an already-disabled GSE overlay.ini is not rewritten",
+            files[gse_ini] == zero_ini,
+            tostring(files[gse_ini])
+        )
+        report(
+            "no edit is reported when the value is already 0",
+            contains(gse_zero, '"gseOverlayDisabled":false'),
+            gse_zero
+        )
+
+        files[gse_ini] = "[OVERLAY::GENERAL]\nenable_experimental_overlay=1\n"
+        utils_write_fail_paths[gse_ini] = true
+        io_write_fail_paths[gse_ini] = true
+        local failed_ini = main.overlay_install({ exePath = gse_exe, appid = 2185555233, steamAppId = 2054971 })
+        utils_write_fail_paths[gse_ini] = nil
+        io_write_fail_paths[gse_ini] = nil
+        report(
+            "a failed GSE overlay.ini edit fails the install",
+            contains(failed_ini, '"reason":"write-failed"'),
+            failed_ini
+        )
+        report(
+            "a failed GSE overlay.ini edit leaves the file",
+            files[gse_ini] == "[OVERLAY::GENERAL]\nenable_experimental_overlay=1\n",
+            tostring(files[gse_ini])
+        )
 
         -- A1-8: a failed flush on the loader copy is a failed install, and no
         -- dxgi.dll reaches the game folder.
@@ -2657,6 +2925,269 @@ local function test_base64(report)
     report("base64 no longer decodes", codec.decode == nil and codec.decoded_length == nil)
 end
 
+---2.z Every frontend callable is wrapped: a dependency that raises must produce
+---a JSON answer (or cache_clear's documented number), never an exception in
+---Millennium's bridge.
+local function test_callable_contract(report)
+    local LIFECYCLE = { on_frontend_loaded = true, on_load = true, on_unload = true }
+
+    local function exported_names(backend)
+        local names = {}
+        for name in pairs(backend) do
+            if not LIFECYCLE[name] then
+                names[#names + 1] = name
+            end
+        end
+        table.sort(names)
+        return names
+    end
+
+    -- A quiet world: every callable answers its empty-payload contract.
+    local saved = world({
+        fs = fs_stub(),
+        json = json_stub({ decode = json_decode }),
+        logger = quiet_logger(),
+        millennium = { ready = function() end, steam_path = function() return "" end },
+        steam = { request = function() return {} end, clear_cache = function() return 0 end },
+        utils = utils_stub({ getenv = env_stub("C:/App", "C:/Pub") }),
+    })
+    local loaded, main = pcall(require, "main")
+    if not loaded then
+        restore(saved)
+        report("loads: backend/main.lua for the callable contract", false, main)
+        return
+    end
+
+    local names = exported_names(main)
+    report("the returned table exports 25 frontend callables", #names == 25, tostring(#names))
+
+    for _, name in ipairs(names) do
+        local called, answer = pcall(main[name], nil)
+        if name == "cache_clear" then
+            report(
+                "cache_clear answers its documented number",
+                called and type(answer) == "number",
+                called and type(answer) or tostring(answer)
+            )
+        else
+            local decoded = called and type(answer) == "string" and json_decode(answer) or nil
+            report(
+                name .. " answers a string for an empty payload",
+                called and type(answer) == "string" and (name == "log_frontend" or type(decoded) == "table"),
+                called and tostring(answer) or tostring(answer)
+            )
+        end
+    end
+    restore(saved)
+
+    -- A hostile world: the dependencies raise. Every callable still has to
+    -- answer instead of letting the error escape the bridge.
+    local game = "C:\\Games\\RaiseGame"
+    local exe = game .. "\\RaiseGame.exe"
+    local plugin_root = "C:\\Plugins\\steam-shortcut-news"
+    local overlay_src = plugin_root .. "\\overlay"
+
+    local function pe64()
+        local header = "MZ" .. string.rep("\0", 0x3A) .. string.char(0x80, 0, 0, 0)
+        header = header .. string.rep("\0", 0x80 - #header)
+        header = header .. "PE\0\0" .. string.rep("\0", 20)
+        return header .. string.char(0x0B, 0x02)
+    end
+
+    local files = {
+        [exe] = pe64(),
+        [overlay_src .. "\\shortcut_news_overlay.dll"] = "overlay-dll",
+        [overlay_src .. "\\dxgi.dll"] = "loader-dll",
+    }
+    local dirs = { [game] = true }
+    local logs = {}
+    local base_json = json_stub()
+    local saved_hostile = world({
+        fs = fs_stub({
+            exists = function(path)
+                return files[path] ~= nil or dirs[path] == true
+            end,
+            is_directory = function(path)
+                return dirs[path] == true
+            end,
+            create_directories = function(path)
+                dirs[path] = true
+                return true
+            end,
+        }),
+        json = {
+            encode = function(value)
+                -- A success answer or the overlay config raises: the callable
+                -- must catch it, not the bridge.
+                if type(value) == "table" and (value.enabled ~= nil or value.ok == true) then
+                    error("encode exploded")
+                end
+                return base_json.encode(value)
+            end,
+            decode = json_decode,
+        },
+        logger = {
+            info = function()
+                error("log exploded")
+            end,
+            error = function(_, ...)
+                local parts = {}
+                for index = 1, select("#", ...) do
+                    parts[index] = tostring(select(index, ...))
+                end
+                logs[#logs + 1] = table.concat(parts, " ")
+            end,
+            warn = function() end,
+            debug = function() end,
+        },
+        millennium = { ready = function() end, steam_path = function() return "" end },
+        steam = { request = function() return {} end, clear_cache = function() return 0 end },
+        emulators = {
+            save_dirs = function()
+                error("save_dirs exploded")
+            end,
+            paths = function()
+                error("paths exploded")
+            end,
+            read = function()
+                return { source = "", entries = 0, earned = {}, sources = {} }
+            end,
+            stamp = function()
+                return { mtime = 0, source = "", sources = {} }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        data = {
+            root = function()
+                error("root exploded")
+            end,
+        },
+        utils = {
+            read_file = function(path)
+                return files[path]
+            end,
+            write_file = function(path, contents)
+                files[path] = contents
+                return true
+            end,
+            getenv = env_stub("C:/App", "C:/Pub"),
+            get_backend_path = function()
+                return plugin_root .. "\\backend"
+            end,
+        },
+    })
+
+    local saved_io_open = io.open
+    io.open = function(path, mode)
+        if mode == "rb" then
+            local data = files[path]
+            if not data then
+                return nil
+            end
+            local offset = 0
+            return {
+                read = function(_, fmt)
+                    if fmt == "*a" then
+                        local rest = string.sub(data, offset + 1)
+                        offset = #data
+                        return rest
+                    end
+                    local count = tonumber(fmt) or #data
+                    if offset >= #data then
+                        return nil
+                    end
+                    local chunk = string.sub(data, offset + 1, offset + count)
+                    offset = offset + #chunk
+                    return chunk
+                end,
+                seek = function(_, whence)
+                    if whence == "end" then
+                        return #data
+                    end
+                    return offset
+                end,
+                close = function() end,
+            }
+        end
+        if mode == "wb" then
+            return {
+                write = function(_, value)
+                    files[path] = value
+                    return #value
+                end,
+                close = function()
+                    return true
+                end,
+            }
+        end
+        return nil
+    end
+
+    local hostile_loaded, hostile_main = pcall(require, "main")
+    if not hostile_loaded then
+        io.open = saved_io_open
+        restore(saved_hostile)
+        report("loads: backend/main.lua for the raising-callable test", false, hostile_main)
+        return
+    end
+
+    local payloads = {
+        log_frontend = { msg = "raise" },
+        api_get = { url = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=1" },
+        read_emulator_achievements = { appid = "730" },
+        emulator_stamp = { appid = "730" },
+        emulator_probe = { shortcutAppId = "999001", steamAppId = "730", exePath = exe },
+        emulator_write_schema = { exePath = exe, achievements = { { name = "ACH_1" } } },
+        overlay_status = { exePath = exe },
+        overlay_install = { exePath = exe, appid = 2185555232, steamAppId = 730 },
+        overlay_remove = { exePath = exe },
+        overlay_test = { exePath = exe },
+        overlay_icons = { exePath = exe, icons = {} },
+        overlay_migrate_saves = { exePath = exe, steamAppId = 730, from = "rune" },
+        overlay_migrate_achievements = { exePath = exe, steamAppId = 730, from = "rune" },
+        overlay_refresh = { sound = true },
+        sound_list = {},
+        sound_select = { name = "default.wav" },
+        sound_get = {},
+        data_status = {},
+        data_clear = {},
+        data_restore = { appid = "730" },
+        version_get = { appid = "730" },
+        version_set = { appid = "730", label = "v1" },
+        version_list = {},
+    }
+
+    local hostile_names = exported_names(hostile_main)
+    report("the raising world still exports 25 callables", #hostile_names == 25, tostring(#hostile_names))
+    for _, name in ipairs(hostile_names) do
+        local called, answer = pcall(hostile_main[name], payloads[name])
+        if name == "cache_clear" then
+            report(
+                name .. " answers a number when its dependencies raise",
+                called and type(answer) == "number",
+                called and tostring(answer) or tostring(answer)
+            )
+        else
+            local decoded = called and type(answer) == "string" and json_decode(answer) or nil
+            report(
+                name .. " answers JSON when its dependencies raise",
+                called and type(answer) == "string" and type(decoded) == "table",
+                called and tostring(answer) or tostring(answer)
+            )
+        end
+    end
+    report(
+        "a raised dependency error is logged, not thrown",
+        #logs > 0 and contains(table.concat(logs, "\n"), "log exploded"),
+        tostring(#logs) .. " log lines"
+    )
+
+    io.open = saved_io_open
+    restore(saved_hostile)
+end
+
 ---2.aa Plugin data root (#27) and custom sound (#28): the mirror under
 ---%APPDATA%\shcut-news, the installs registry, the cached progress fallback
 ---and the sound callables. The whole filesystem is virtual, so no user folder
@@ -2854,6 +3385,7 @@ local function test_plugin_data(report, support)
     -- A1-3/A1-4/A1-6: one test can make the CRT handle's write fail, make its
     -- close fail a flush without raising, or make a read come back short.
     local io_write_fails = false
+    local io_write_fail_paths = {}
     local io_close_fails = {}
     local io_read_truncated = {}
 
@@ -2898,9 +3430,11 @@ local function test_plugin_data(report, support)
         end
         if mode == "wb" then
             local chunks = {}
+            local failed = false
             return {
                 write = function(_, value)
-                    if io_write_fails then
+                    if io_write_fails or io_write_fail_paths[path] then
+                        failed = true
                         return nil, "disk full"
                     end
                     chunks[#chunks + 1] = value
@@ -2911,7 +3445,7 @@ local function test_plugin_data(report, support)
                         -- Lua 5.1: a failed flush answers nil, err, never raises.
                         return nil, "flush failed"
                     end
-                    if not io_write_fails then
+                    if not failed then
                         files[path] = table.concat(chunks)
                     end
                     return true
@@ -3338,6 +3872,13 @@ local function test_plugin_data(report, support)
             old_locked = { earned = true, earned_time = 23 },
         })
         data_module.update_meta(appid, { entries = 3, updated = support.clock.now })
+        emulators_module.clear_cache()
+        local pre_restore_read = emulators_module.read(appid)
+        report(
+            "the store cache holds the pre-restore answer",
+            pre_restore_read.source == "goldberg" and pre_restore_read.entries == 2,
+            tostring(pre_restore_read.entries)
+        )
         local restored = answer(main.data_restore(encoded({ appid = appid, steamAppId = steam_appid })))
         report(
             "data_restore writes the Goldberg store",
@@ -3359,6 +3900,12 @@ local function test_plugin_data(report, support)
             "data_restore adds the missing unlocks",
             merged.m2 and merged.m2.earned == true and merged.old_locked and merged.old_locked.earned == true,
             encoded(merged)
+        )
+        local post_restore_read = emulators_module.read(appid)
+        report(
+            "data_restore clears the emulator store cache",
+            post_restore_read.entries == 3,
+            tostring(post_restore_read.entries)
         )
 
         -- A1-10: the .bak copy is size-verified like every other binary copy.
@@ -3384,6 +3931,105 @@ local function test_plugin_data(report, support)
             files[store_path] == store_before_short,
             tostring(files[store_path] and #files[store_path])
         )
+
+        -- A1-8: a failed temporary write leaves the store byte-identical and
+        -- removes the temporary; a refused rename-over is retried through the
+        -- old-file swap instead of deleting the store first.
+        local store_before_failed_write = files[store_path]
+        io_write_fail_paths[store_path .. ".tmp"] = true
+        local failed_store_write = answer(main.data_restore(encoded({ appid = appid, steamAppId = steam_appid })))
+        io_write_fail_paths[store_path .. ".tmp"] = nil
+        report(
+            "data_restore reports a failed temporary store write",
+            failed_store_write.ok == false and failed_store_write.reason == "write-failed",
+            encoded(failed_store_write)
+        )
+        report(
+            "a failed store write leaves the previous store",
+            files[store_path] == store_before_failed_write,
+            tostring(files[store_path] and #files[store_path])
+        )
+        report(
+            "a failed store write leaves no temporary",
+            files[store_path .. ".tmp"] == nil,
+            tostring(files[store_path .. ".tmp"])
+        )
+
+        local swap_attempts = 0
+        local saved_rename_swap = os.rename
+        os.rename = function(source, destination)
+            if destination == store_path and string.sub(source, -4) == ".tmp" then
+                swap_attempts = swap_attempts + 1
+                if swap_attempts == 1 then
+                    return nil, "locked"
+                end
+            end
+            return saved_rename_swap(source, destination)
+        end
+        local swapped = answer(main.data_restore(encoded({ appid = appid, steamAppId = steam_appid })))
+        os.rename = saved_rename_swap
+        report(
+            "data_restore swaps the store when rename-over is refused",
+            swapped.ok == true and swapped.entries == 1,
+            encoded(swapped)
+        )
+        report(
+            "the swapped store holds the new unlock",
+            contains(files[store_path] or "", "m3"),
+            tostring(files[store_path])
+        )
+        report(
+            "the swap leaves no temporary or .old file",
+            files[store_path .. ".tmp"] == nil and files[store_path .. ".old"] == nil,
+            tostring(files[store_path .. ".tmp"]) .. "/" .. tostring(files[store_path .. ".old"])
+        )
+
+        data_module.write_json(join(game_dir, "achievements.json"), {
+            m1 = { earned = true, earned_time = 31 },
+            m2 = { earned = true, earned_time = 22 },
+            m3 = { earned = true, earned_time = 44 },
+            m4 = { earned = true, earned_time = 55 },
+        })
+        data_module.update_meta(appid, { entries = 4, updated = support.clock.now })
+        local store_before_restore_failure = files[store_path]
+        local saved_rename_fail = os.rename
+        os.rename = function(source, destination)
+            if destination == store_path and string.sub(source, -4) == ".tmp" then
+                return nil, "locked"
+            end
+            return saved_rename_fail(source, destination)
+        end
+        local untouched = answer(main.data_restore(encoded({ appid = appid, steamAppId = steam_appid })))
+        os.rename = saved_rename_fail
+        report(
+            "a failed swap reports write-failed",
+            untouched.ok == false and untouched.reason == "write-failed",
+            encoded(untouched)
+        )
+        report(
+            "a failed swap restores the previous store",
+            files[store_path] == store_before_restore_failure,
+            tostring(files[store_path] and #files[store_path])
+        )
+        report(
+            "a failed swap leaves no temporary or .old file",
+            files[store_path .. ".tmp"] == nil and files[store_path .. ".old"] == nil,
+            tostring(files[store_path .. ".tmp"]) .. "/" .. tostring(files[store_path .. ".old"])
+        )
+
+        -- Restore the 3-entry fixture the later schema checks expect.
+        files[store_path] = encoded({
+            m1 = { earned = true, earned_time = 31 },
+            m2 = { earned = true, earned_time = 22 },
+            old_locked = { earned = false, earned_time = 0 },
+        })
+        data_module.write_json(join(game_dir, "achievements.json"), {
+            m1 = { earned = true, earned_time = 31 },
+            m2 = { earned = true, earned_time = 22 },
+            old_locked = { earned = true, earned_time = 23 },
+        })
+        data_module.update_meta(appid, { entries = 3, updated = support.clock.now })
+        emulators_module.clear_cache()
 
         local no_copy = answer(main.data_restore(encoded({ appid = "3999999999" })))
         report(
@@ -3933,6 +4579,7 @@ function M.run(report, support)
         { name = "overlay migration", body = test_overlay_migration },
         { name = "overlay loader", body = test_overlay_loader },
         { name = "overlay icons", body = test_overlay_icons },
+        { name = "callable contract", body = test_callable_contract },
         { name = "base64 codec", body = test_base64 },
         { name = "plugin data root and sound", body = test_plugin_data },
         { name = "utils/io fallback", body = test_io_fallback },

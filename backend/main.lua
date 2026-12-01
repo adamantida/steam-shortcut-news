@@ -451,6 +451,32 @@ local function safe_call(name, body, payload)
     return result
 end
 
+---Wrap one frontend callable so a raised error becomes a JSON answer instead of
+---an exception in Millennium's bridge. The table at the bottom of this file
+---uses it for every callable that does not already call safe_call itself.
+---@param name string
+---@param body fun(payload: any): string
+---@return fun(payload: any): string
+local function wrap_callable(name, body)
+    return function(payload)
+        return safe_call(name, body, payload)
+    end
+end
+
+---cache_clear answers a count, not JSON, so it cannot use safe_call. A raise
+---still must not reach the bridge: answer 0, the documented "nothing cleared".
+---@param name string
+---@param body fun(): number
+---@return number
+local function safe_count(name, body)
+    local called, result = pcall(body)
+    if not called then
+        logger:error("[shortcut-news] " .. name .. " failed: " .. redact(result))
+        return 0
+    end
+    return tonumber(result) or 0
+end
+
 ---Read one value from an INI text without external parsers.
 ---@param contents string
 ---@param section string
@@ -458,12 +484,14 @@ end
 ---@return string|nil
 local function ini_get(contents, section, key)
     contents = string.gsub(contents, "^\239\187\191", "")
-    local target = "[" .. section .. "]"
+    -- Section names are compared case-insensitively, like the keys below: a
+    -- [settings] file is the same section as [Settings].
+    local target = string.lower("[" .. section .. "]")
     local in_section = false
     for line in string.gmatch(contents .. "\n", "([^\n]*)\n") do
         local trimmed = string.gsub(line, "^%s*(.-)%s*$", "%1")
         if string.sub(trimmed, 1, 1) == "[" and string.sub(trimmed, -1) == "]" then
-            in_section = (trimmed == target)
+            in_section = (string.lower(trimmed) == target)
         elseif in_section then
             local name, value = string.match(trimmed, "^([^=]+)=(.*)$")
             if name then
@@ -490,14 +518,17 @@ local function ini_set(contents, section, key, value)
         lines[#lines + 1] = line
     end
 
+    -- The appended header keeps the caller's spelling, but an existing section
+    -- matches regardless of case, so [OVERLAY::GENERAL] is edited in place.
     local target = "[" .. section .. "]"
+    local target_lower = string.lower(target)
     local in_section = false
     local section_index = nil
     local key_index = nil
     for index, line in ipairs(lines) do
         local trimmed = string.gsub(line, "^%s*(.-)%s*$", "%1")
         if string.sub(trimmed, 1, 1) == "[" and string.sub(trimmed, -1) == "]" then
-            in_section = (trimmed == target)
+            in_section = (string.lower(trimmed) == target_lower)
             if in_section and not section_index then
                 section_index = index
             end
@@ -939,9 +970,10 @@ local function snapshot_schema_game(exe_path, request)
 end
 
 ---Write the Steam achievement schema next to the emulator's DLL so it can answer
----GetAchievement. Creates only steam_settings/achievements.json and never
----overwrites an existing schema. The plugin data copy (meta.json plus the
----earned map, when the store already has one) is written alongside, never
+---GetAchievement. Creates steam_settings/achievements.json and, only while the
+---schema is actually created, a missing steam_settings/steam_appid.txt; an
+---existing schema is never overwritten. The plugin data copy (meta.json plus
+---the earned map, when the store already has one) is written alongside, never
 ---instead of it.
 ---@param payload string JSON { exePath: string, achievements: table[], appid?, steamAppId?, gameName? }
 ---@return string JSON
@@ -1024,20 +1056,7 @@ function emulator_write_schema(payload)
         end
     end
 
-    -- GSE/Goldberg only know which AppID they are when steam_settings carries
-    -- one (or the game passes it). A missing steam_appid.txt is the usual reason
-    -- a repack writes no store at all, so the same consent that allows the
-    -- schema also lets the panel record the AppID it already knows.
     local appid_path = path_join(settings_dir, "steam_appid.txt")
-    local appid_wrote = false
-    if not path_exists(appid_path) then
-        local real_appid = request_appid({ appid = request.steamAppId })
-            or request_appid({ appid = request.appid })
-        if real_appid and write_text(appid_path, real_appid .. "\r\n") then
-            appid_wrote = true
-        end
-    end
-
     if path_exists(schema_path) then
         snapshot_schema_game(exe_path, request)
         return json.encode({
@@ -1047,7 +1066,7 @@ function emulator_write_schema(payload)
             path = schema_path,
             count = #normalized,
             appidPath = appid_path,
-            appidWrote = appid_wrote,
+            appidWrote = false,
         })
     end
 
@@ -1058,6 +1077,20 @@ function emulator_write_schema(payload)
 
     if not write_text(schema_path, encoded) then
         return json.encode({ ok = false, reason = "write-failed", path = schema_path })
+    end
+
+    -- GSE/Goldberg only know which AppID they are when steam_settings carries
+    -- one (or the game passes it). A missing steam_appid.txt is the usual reason
+    -- a repack writes no store at all, so the same consent that creates the
+    -- schema also lets the panel record the AppID it already knows. The file is
+    -- only added while the schema is actually created and never overwrites one.
+    local appid_wrote = false
+    if not path_exists(appid_path) then
+        local real_appid = request_appid({ appid = request.steamAppId })
+            or request_appid({ appid = request.appid })
+        if real_appid and write_text(appid_path, real_appid .. "\r\n") then
+            appid_wrote = true
+        end
     end
 
     snapshot_schema_game(exe_path, request)
@@ -1292,8 +1325,9 @@ end
 ---steam_api64.dll and substitutes Steam\steamclient64.dll instead, so the
 ---load_dlls marker can never appear there.
 ---@param exe_dir string|nil
+---@param gse boolean|nil already-known load_dlls answer, to avoid re-reading the DLL
 ---@return table { kind = string, appid = string, user = string }
-local function emulator_info(exe_dir)
+local function emulator_info(exe_dir, gse)
     local info = { kind = "none", appid = "", user = "" }
     if type(exe_dir) ~= "string" or exe_dir == "" then
         return info
@@ -1313,7 +1347,10 @@ local function emulator_info(exe_dir)
         info.kind = "codex"
         return info
     end
-    if gse_has_load_dlls(exe_dir) then
+    if gse == nil then
+        gse = gse_has_load_dlls(exe_dir)
+    end
+    if gse then
         info.kind = "gse"
         return info
     end
@@ -1342,9 +1379,13 @@ end
 ---load_dlls hook when it exists, our dxgi proxy otherwise.
 ---@param exe_dir string
 ---@param exe_path string
+---@param gse boolean|nil already-known load_dlls answer, to avoid re-reading the DLL
 ---@return string, string|nil
-local function overlay_loader_kind(exe_dir, exe_path)
-    if gse_has_load_dlls(exe_dir) then
+local function overlay_loader_kind(exe_dir, exe_path, gse)
+    if gse == nil then
+        gse = gse_has_load_dlls(exe_dir)
+    end
+    if gse then
         return "load_dlls", nil
     end
     if not exe_is_64bit(exe_path) then
@@ -1626,8 +1667,11 @@ function overlay_status(payload)
     local dll_path = path_join(load_dir, "shortcut_news_overlay.dll")
     local config_path = path_join(load_dir, "overlay.json")
     local steam_appid = request_appid({ appid = request.steamAppId })
-    local emulator = emulator_info(exe_dir)
-    local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path)
+    -- steam_api64.dll is about 18 MB and both the emulator kind and the loader
+    -- kind need the same load_dlls answer: read it once per call.
+    local gse = gse_has_load_dlls(exe_dir)
+    local emulator = emulator_info(exe_dir, gse)
+    local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path, gse)
     local loader_state = overlay_loader_state(exe_dir)
     local dll_present = path_exists(dll_path)
 
@@ -1645,7 +1689,7 @@ function overlay_status(payload)
         installed = dll_present and path_exists(config_path),
         dllPresent = dll_present,
         configPresent = path_exists(config_path),
-        gseExperimental = gse_has_load_dlls(exe_dir),
+        gseExperimental = gse,
         loadDir = load_dir,
         renderer = overlay_renderer(exe_dir),
         emulator = emulator.kind,
@@ -1683,7 +1727,10 @@ function overlay_install(payload)
         return json.encode({ ok = false, reason = reason })
     end
 
-    local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path)
+    -- One load_dlls answer drives the loader choice, the GSE overlay edit and
+    -- the reported flag; the DLL is large, so read it once.
+    local gse = gse_has_load_dlls(exe_dir)
+    local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path, gse)
     if loader == "blocked" then
         return json.encode({ ok = false, reason = loader_reason or "loader-unavailable" })
     end
@@ -1748,13 +1795,24 @@ function overlay_install(payload)
         remember_overlay_install(appid, exe_path, load_dir, config, request.steamAppId)
     end
 
-    -- The old GSE overlay must not appear next to the new one.
-    local old_ini = path_join(path_join(exe_dir, "steam_settings"), "configs.overlay.ini")
-    if path_exists(old_ini) then
-        local original = read_text(old_ini) or ""
-        local updated = ini_set(original, "overlay::general", "enable_experimental_overlay", "0")
-        if updated ~= original then
-            write_text(old_ini, updated)
+    -- The old GSE overlay must not appear next to the new one. Only GSE reads
+    -- this file: a RUNE or Goldberg folder that happens to carry it stays
+    -- untouched. Skip the write when the value already disables the old
+    -- overlay, and report a failed edit instead of claiming success.
+    local gse_overlay_disabled = false
+    if gse then
+        local old_ini = path_join(path_join(exe_dir, "steam_settings"), "configs.overlay.ini")
+        if path_exists(old_ini) then
+            local original = read_text(old_ini)
+            if original and ini_get(original, "overlay::general", "enable_experimental_overlay") ~= "0" then
+                local updated = ini_set(original, "overlay::general", "enable_experimental_overlay", "0")
+                if updated ~= original then
+                    if not write_text(old_ini, updated) then
+                        return json.encode({ ok = false, reason = "write-failed", path = old_ini })
+                    end
+                    gse_overlay_disabled = true
+                end
+            end
         end
     end
 
@@ -1764,7 +1822,8 @@ function overlay_install(payload)
         loaderPath = loader_path,
         dll = destination_dll,
         config = config_path,
-        gseExperimental = gse_has_load_dlls(exe_dir),
+        gseExperimental = gse,
+        gseOverlayDisabled = gse_overlay_disabled,
         renderer = overlay_renderer(exe_dir),
     })
 end
@@ -1909,7 +1968,7 @@ function overlay_migrate_achievements(payload)
         return json.encode({ ok = false, reason = "migrate-failed" })
     end
     -- The panel re-reads the stores right after a successful merge; drop the
-    -- 10 s cache so the Goldberg store wins immediately.
+    -- store cache so the Goldberg store wins immediately.
     pcall(emulators.clear_cache)
     return json.encode(result)
 end
@@ -2173,6 +2232,9 @@ local function data_restore_body(payload)
     if not emulators.write_earned(target_path, merged) then
         return json.encode({ ok = false, reason = "write-failed" })
     end
+    -- The panel polls the stores through the cache; drop it so the next read
+    -- returns the restored store instead of the pre-restore value.
+    pcall(emulators.clear_cache)
     return json.encode({ ok = true, entries = migrated, path = target_path, backup = backup })
 end
 
@@ -2328,7 +2390,7 @@ end
 
 ---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.
 ---@return number
-function cache_clear()
+local function cache_clear_body()
     local called, cleared = pcall(steam.clear_cache)
     if not called then
         logger:error("[shortcut-news] cache_clear failed: " .. redact(cleared))
@@ -2514,21 +2576,26 @@ local function on_unload()
     logger:info("Shortcut News: backend unloaded")
 end
 
+---Every frontend callable is guarded: a raise becomes a JSON answer (or 0 for
+---cache_clear), never an exception in Millennium's bridge. The three lifecycle
+---entries are Millennium hooks, not frontend callables.
 return {
-    log_frontend = log_frontend,
-    api_get = api_get,
-    cache_clear = cache_clear,
-    read_emulator_achievements = read_emulator_achievements,
-    emulator_stamp = emulator_stamp,
-    emulator_probe = emulator_probe,
-    emulator_write_schema = emulator_write_schema,
-    overlay_status = overlay_status,
-    overlay_install = overlay_install,
-    overlay_remove = overlay_remove,
-    overlay_test = overlay_test,
-    overlay_icons = overlay_icons,
-    overlay_migrate_saves = overlay_migrate_saves,
-    overlay_migrate_achievements = overlay_migrate_achievements,
+    log_frontend = wrap_callable("log_frontend", log_frontend),
+    api_get = wrap_callable("api_get", api_get),
+    cache_clear = function()
+        return safe_count("cache_clear", cache_clear_body)
+    end,
+    read_emulator_achievements = wrap_callable("read_emulator_achievements", read_emulator_achievements),
+    emulator_stamp = wrap_callable("emulator_stamp", emulator_stamp),
+    emulator_probe = wrap_callable("emulator_probe", emulator_probe),
+    emulator_write_schema = wrap_callable("emulator_write_schema", emulator_write_schema),
+    overlay_status = wrap_callable("overlay_status", overlay_status),
+    overlay_install = wrap_callable("overlay_install", overlay_install),
+    overlay_remove = wrap_callable("overlay_remove", overlay_remove),
+    overlay_test = wrap_callable("overlay_test", overlay_test),
+    overlay_icons = wrap_callable("overlay_icons", overlay_icons),
+    overlay_migrate_saves = wrap_callable("overlay_migrate_saves", overlay_migrate_saves),
+    overlay_migrate_achievements = wrap_callable("overlay_migrate_achievements", overlay_migrate_achievements),
     overlay_refresh = overlay_refresh,
     sound_list = sound_list,
     sound_select = sound_select,
