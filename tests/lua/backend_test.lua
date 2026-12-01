@@ -2273,18 +2273,31 @@ local function test_overlay_loader(report)
         },
     })
 
+    -- A1-8/A1-9: a failed flush and a short read, both like a real Lua 5.1
+    -- handle, so the loader copy has to report them.
+    local io_close_fails = {}
+    local io_read_truncated = {}
+
     local saved_io_open = io.open
     io.open = function(path, mode)
         if mode ~= "rb" and mode ~= "wb" then
             return nil
         end
         if mode == "wb" then
+            local chunks = {}
             return {
                 write = function(_, value)
-                    files[path] = value
+                    chunks[#chunks + 1] = value
                     return #value
                 end,
-                close = function() end,
+                close = function()
+                    if io_close_fails[path] then
+                        -- Lua 5.1: a failed flush answers nil, err, never raises.
+                        return nil, "flush failed"
+                    end
+                    files[path] = table.concat(chunks)
+                    return true
+                end,
             }
         end
         local data = files[path]
@@ -2297,6 +2310,10 @@ local function test_overlay_loader(report)
                 if fmt == "*a" then
                     local rest = string.sub(data, offset + 1)
                     offset = #data
+                    if io_read_truncated[path] then
+                        -- A short read: the file's own size still says more.
+                        return string.sub(rest, 1, #rest - 1)
+                    end
                     return rest
                 end
                 local count = tonumber(fmt) or #data
@@ -2372,6 +2389,30 @@ local function test_overlay_loader(report)
         report("install refuses a foreign dxgi.dll", contains(conflict, '"reason":"dxgi-conflict"'), conflict)
         report("install leaves the foreign dxgi.dll alone", files[loader] == "foreign-dll", tostring(files[loader]))
         files[loader] = nil
+
+        -- A1-8: a failed flush on the loader copy is a failed install, and no
+        -- dxgi.dll reaches the game folder.
+        io_close_fails[loader] = true
+        local loader_close = main.overlay_install({ exePath = exe, steamAppId = 2054970 })
+        io_close_fails[loader] = nil
+        report(
+            "install reports a failed loader close",
+            contains(loader_close, '"reason":"copy-failed"'),
+            loader_close
+        )
+        report("a failed loader close writes no dxgi.dll", files[loader] == nil, tostring(files[loader]))
+
+        -- A1-9: a truncated read of the shipped loader is a failed copy, never
+        -- a smaller dxgi.dll next to the exe.
+        io_read_truncated[overlay_src .. "\\dxgi.dll"] = true
+        local loader_short = main.overlay_install({ exePath = exe, steamAppId = 2054970 })
+        io_read_truncated[overlay_src .. "\\dxgi.dll"] = nil
+        report(
+            "install reports a truncated loader source",
+            contains(loader_short, '"reason":"copy-failed"'),
+            loader_short
+        )
+        report("a truncated loader source writes no dxgi.dll", files[loader] == nil, tostring(files[loader]))
 
         -- The overlay is 64-bit only; a PE32 game cannot host it.
         local exe32 = "C:\\Games\\TestGame32\\TestGame32.exe"
@@ -2810,8 +2851,11 @@ local function test_plugin_data(report, support)
         utils = utils,
     })
 
-    -- A1-3: let one test make the CRT handle's write fail without raising.
+    -- A1-3/A1-4/A1-6: one test can make the CRT handle's write fail, make its
+    -- close fail a flush without raising, or make a read come back short.
     local io_write_fails = false
+    local io_close_fails = {}
+    local io_read_truncated = {}
 
     local saved_io_open = io.open
     io.open = function(path, mode)
@@ -2826,6 +2870,10 @@ local function test_plugin_data(report, support)
                     if format == "*a" then
                         local rest = string.sub(contents, position)
                         position = #contents + 1
+                        if io_read_truncated[path] then
+                            -- A short read: the file's own size still says more.
+                            rest = string.sub(rest, 1, #rest - 1)
+                        end
                         return rest
                     end
                     local count = tonumber(format)
@@ -2859,6 +2907,10 @@ local function test_plugin_data(report, support)
                     return true
                 end,
                 close = function()
+                    if io_close_fails[path] then
+                        -- Lua 5.1: a failed flush answers nil, err, never raises.
+                        return nil, "flush failed"
+                    end
                     if not io_write_fails then
                         files[path] = table.concat(chunks)
                     end
@@ -3309,6 +3361,30 @@ local function test_plugin_data(report, support)
             encoded(merged)
         )
 
+        -- A1-10: the .bak copy is size-verified like every other binary copy.
+        -- A short read of the store is a failed restore, never a truncated
+        -- backup that would replace a good copy on a later rollback.
+        data_module.write_json(join(game_dir, "achievements.json"), {
+            m1 = { earned = true, earned_time = 31 },
+            m2 = { earned = true, earned_time = 22 },
+            m3 = { earned = true, earned_time = 44 },
+        })
+        data_module.update_meta(appid, { entries = 3, updated = support.clock.now })
+        local store_before_short = files[store_path]
+        io_read_truncated[store_path] = true
+        local short_backup = answer(main.data_restore(encoded({ appid = appid, steamAppId = steam_appid })))
+        io_read_truncated[store_path] = nil
+        report(
+            "data_restore reports a truncated backup source",
+            short_backup.ok == false and short_backup.reason == "write-failed",
+            encoded(short_backup)
+        )
+        report(
+            "a truncated backup leaves the store alone",
+            files[store_path] == store_before_short,
+            tostring(files[store_path] and #files[store_path])
+        )
+
         local no_copy = answer(main.data_restore(encoded({ appid = "3999999999" })))
         report(
             "data_restore refuses without a copy",
@@ -3445,6 +3521,105 @@ local function test_plugin_data(report, support)
             "overlay_icons reports a failed handle write",
             failed_write.ok == false and failed_write.reason == "write-failed",
             encoded(failed_write)
+        )
+
+        -- A1-4: `f:close()` answers nil, err on a failed flush without raising.
+        -- A discarded close result reports that failed write as success.
+        local saved_write_file_for_close = utils.write_file
+        utils.write_file = function()
+            return nil
+        end
+        local manifest_path = join(game_b_load, "icons.json")
+        io_close_fails[manifest_path] = true
+        local close_failed = answer(main.overlay_icons(encoded({
+            exePath = game_b_exe,
+            steamAppId = b_steam_appid,
+            icons = {
+                { name = "d", icon = "https://shared.fastly.steamstatic.com/d.jpg" },
+            },
+        })))
+        io_close_fails[manifest_path] = nil
+        utils.write_file = saved_write_file_for_close
+        report(
+            "overlay_icons reports a failed close",
+            close_failed.ok == false and close_failed.reason == "write-failed",
+            encoded(close_failed)
+        )
+
+        -- A1-5: the binary copy is a success only when the handle's close says
+        -- so; a failed flush must never look like an installed DLL.
+        local installed_dll_path = join(game_b_load, "shortcut_news_overlay.dll")
+        io_close_fails[installed_dll_path] = true
+        local dll_close = answer(main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        })))
+        io_close_fails[installed_dll_path] = nil
+        report(
+            "overlay_install reports a failed DLL close",
+            dll_close.ok == false and dll_close.reason == "copy-failed",
+            encoded(dll_close)
+        )
+        report(
+            "a failed DLL close leaves the previous DLL",
+            files[installed_dll_path] == OVERLAY_DLL_BYTES,
+            tostring(files[installed_dll_path] and #files[installed_dll_path])
+        )
+
+        -- A1-6: a short read of the source is a failed copy, never a truncated
+        -- DLL in the game folder.
+        io_read_truncated[OVERLAY_DLL_PATH] = true
+        local short_copy = answer(main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        })))
+        io_read_truncated[OVERLAY_DLL_PATH] = nil
+        report(
+            "overlay_install reports a truncated DLL source",
+            short_copy.ok == false and short_copy.reason == "copy-failed",
+            encoded(short_copy)
+        )
+        report(
+            "a truncated DLL source leaves the previous DLL",
+            files[installed_dll_path] == OVERLAY_DLL_BYTES,
+            tostring(files[installed_dll_path] and #files[installed_dll_path])
+        )
+
+        -- A1-7: data.write_binary shares the close contract, and write_json
+        -- must stop before replace_file when the temporary close fails.
+        io_close_fails[probe] = true
+        local binary_close = data_module.write_binary(probe, "overwritten-bytes")
+        io_close_fails[probe] = nil
+        report("data.write_binary reports a failed close", binary_close == false)
+        report(
+            "a failed binary close keeps the previous bytes",
+            files[probe] == binary,
+            tostring(files[probe])
+        )
+
+        local guarded_path = join(ROOT, "close-guard.json")
+        files[guarded_path] = encoded({ value = "before" })
+        local renames_after_close = 0
+        local saved_rename_for_close = os.rename
+        os.rename = function(source, destination)
+            renames_after_close = renames_after_close + 1
+            return saved_rename_for_close(source, destination)
+        end
+        io_close_fails[guarded_path .. ".tmp"] = true
+        local guarded_written = data_module.write_json(guarded_path, { value = "after" })
+        io_close_fails[guarded_path .. ".tmp"] = nil
+        os.rename = saved_rename_for_close
+        report("data.write_json reports a failed close", guarded_written == false)
+        report(
+            "data.write_json does not replace the file after a failed close",
+            renames_after_close == 0 and (json_decode(files[guarded_path]) or {}).value == "before",
+            tostring(renames_after_close)
         )
 
         -- A reinstall must clean a WAV a previous version left behind.

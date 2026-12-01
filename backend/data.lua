@@ -368,8 +368,10 @@ function M.write_binary(path, bytes)
         return false
     end
     local wrote, write_result = pcall(handle.write, handle, bytes)
-    local closed = pcall(handle.close, handle)
-    return wrote and closed and write_result ~= nil
+    -- `f:close()` answers nil, err on a failed flush without raising, so the
+    -- pcall status alone proves nothing: the handle's own `true` is required.
+    local closed_ok, closed = pcall(handle.close, handle)
+    return wrote and write_result ~= nil and closed_ok and closed == true
 end
 
 ---Atomic JSON write: encode, write a .tmp next to the target, then rename.

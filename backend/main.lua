@@ -550,8 +550,10 @@ local function write_text(path, contents)
         return false
     end
     local wrote, result = pcall(handle.write, handle, contents)
-    local closed = pcall(handle.close, handle)
-    return wrote and closed and result ~= nil
+    -- `f:close()` answers nil, err on a failed flush without raising, so the
+    -- pcall status alone proves nothing: the handle's own `true` is required.
+    local closed_ok, closed = pcall(handle.close, handle)
+    return wrote and result ~= nil and closed_ok and closed == true
 end
 
 ---Parsed emulator progress for one AppID: only a store that produced real
@@ -1170,7 +1172,12 @@ local function file_size(path)
     return tonumber(length) or 0
 end
 
----Copy raw bytes. Used for DLLs, where a UTF-8 round trip is not acceptable.
+---Copy raw bytes. Used for DLLs, where a UTF-8 round trip is not acceptable:
+---a text helper can replace an invalid byte without changing the length, so
+---only the untouched bytes prove the copy. Every call is size-verified on
+---both sides: a short read or a short write is a failed copy, never a smaller
+---DLL, and `f:close()` answers nil, err on a failed flush without raising,
+---so the handle's own `true` is required as well.
 ---@param source string
 ---@param destination string
 ---@return boolean
@@ -1182,18 +1189,25 @@ local function copy_binary_file(source, destination)
     if not input then
         return false
     end
-    local data = input:read("*a")
-    input:close()
-    if type(data) ~= "string" then
+    local read_ok, data = pcall(input.read, input, "*a")
+    pcall(input.close, input)
+    if not read_ok or type(data) ~= "string" then
+        return false
+    end
+    -- A truncated read must not be written out as if it were the whole file.
+    if #data ~= file_size(source) then
         return false
     end
     local output = io.open(destination, "wb")
     if not output then
         return false
     end
-    local written = output:write(data)
-    output:close()
-    return written ~= nil
+    local wrote, written = pcall(output.write, output, data)
+    local closed_ok, closed = pcall(output.close, output)
+    if not wrote or written == nil or not closed_ok or closed ~= true then
+        return false
+    end
+    return file_size(destination) == #data
 end
 
 ---PE32+ check: the overlay is a 64-bit DLL and cannot be loaded by a 32-bit game.
@@ -1231,17 +1245,6 @@ local function overlay_source_dir()
         return nil
     end
     return path_join(root, "overlay")
-end
-
----Copy one file byte for byte through the binary-safe helper. A DLL is not
----text: a UTF-8 round trip can replace an invalid byte without changing the
----length, so the size check alone cannot prove the copy. The check stays as a
----second guard against a short read or write.
-local function copy_file(source, destination)
-    if not copy_binary_file(source, destination) then
-        return false
-    end
-    return file_size(destination) == file_size(source)
 end
 
 local function delete_file(path)
@@ -1699,7 +1702,7 @@ function overlay_install(payload)
     end
 
     local destination_dll = path_join(load_dir, "shortcut_news_overlay.dll")
-    if not copy_file(source_dll, destination_dll) then
+    if not copy_binary_file(source_dll, destination_dll) then
         return json.encode({ ok = false, reason = "copy-failed", path = destination_dll })
     end
 
