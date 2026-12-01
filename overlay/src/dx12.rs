@@ -111,20 +111,42 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    let stale = match guard.as_ref() {
+    let device_changed = match guard.as_ref() {
         Some(backend) => {
             // A game that applies graphics settings can recreate its device
             // while the swap chain wrapper keeps the same address, so the
             // device that owns the back buffer has to be checked as well.
+            !backend.owns(&backbuffer)
+        }
+        None => false,
+    };
+    let stale = match guard.as_ref() {
+        Some(backend) => {
             backend.swapchain != swapchain as usize
                 || backend.format != desc.BufferDesc.Format
-                || !backend.owns(&backbuffer)
+                || device_changed
         }
         None => true,
     };
     if stale {
+        if device_changed {
+            // The captured queues belong to the device that just went away.
+            // Forget them before the rebuild so a stale queue can never be
+            // picked for the new device.
+            crate::hook::clear_queues();
+        }
+        // The device is borrowed from the back buffer the game presented; the
+        // overlay must never create a second one. This is the device the queue
+        // and every resource of the backend have to belong to.
+        let mut owner: Option<ID3D12Device> = None;
+        if backbuffer.GetDevice(&mut owner).is_err() {
+            return true;
+        }
+        let Some(game_device) = owner else {
+            return true;
+        };
         *guard = None;
-        match Backend::new(swapchain, desc.BufferDesc.Format) {
+        match Backend::new(swapchain, desc.BufferDesc.Format, &game_device) {
             Ok(backend) => {
                 crate::log::write("dx12: backend ready");
                 *guard = Some(backend);
@@ -163,25 +185,44 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         Err(error) => {
             crate::log::write(&format!("dx12 draw failed: {error}"));
             *guard = None;
+            // A failed draw can be a removed device: drop the captured queues
+            // (their device may be gone) and pause rebuilds so one broken frame
+            // cannot rebuild the backend every frame.
+            crate::hook::clear_queues();
+            if let Ok(mut failed) = FAILED_AT.lock() {
+                *failed = Some(std::time::Instant::now());
+            }
         }
     }
     true
 }
 
 impl Backend {
+    /// Build the renderer on the device that owns the back buffer and on the
+    /// game's own direct queue. The overlay must never create a second device or
+    /// queue: DD2 removes a device the overlay owns, and a queue from another
+    /// device cannot execute our command lists.
     unsafe fn new(
         swapchain: *mut c_void,
         format: DXGI_FORMAT,
+        device: &ID3D12Device,
     ) -> Result<Self, (&'static str, windows::core::Error)> {
-        let mut device: Option<ID3D12Device> = None;
-        D3D12CreateDevice(None, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0, &mut device)
-            .map_err(|error| at("device", error))?;
-        let device = device.ok_or_else(|| at("device", windows::core::Error::from(E_FAIL)))?;
-
-        let queue = crate::hook::dx12_queues()
-            .into_iter()
-            .find(|candidate| direct_queue_on(candidate, &device))
-            .ok_or_else(|| at("queue", windows::core::Error::from(E_FAIL)))?;
+        let queues = crate::hook::dx12_queues();
+        let facts: Vec<(bool, Option<bool>)> = queues
+            .iter()
+            .map(|candidate| (queue_is_direct(candidate), queue_on_device(candidate, device)))
+            .collect();
+        let index =
+            choose_queue(&facts).ok_or_else(|| at("queue", windows::core::Error::from(E_FAIL)))?;
+        if facts[index].1 != Some(true) {
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if !LOGGED.swap(true, Ordering::SeqCst) {
+                crate::log::write(
+                    "dx12: queue identity unverified, drawing on a captured direct queue",
+                );
+            }
+        }
+        let queue = queues[index].clone();
 
         let mut allocator: Option<ID3D12CommandAllocator> = None;
         let _ = &mut allocator;
@@ -211,7 +252,7 @@ impl Backend {
 
         let vertex = crate::render::compile("vs_5_0", "VS").map_err(|error| at("vs", error))?;
         let pixel = crate::render::compile("ps_5_0", "PS").map_err(|error| at("ps", error))?;
-        let pipeline = create_pipeline(&device, &root_signature, &vertex, &pixel, format)
+        let pipeline = create_pipeline(device, &root_signature, &vertex, &pixel, format)
             .map_err(|error| at("pipeline", error))?;
 
         let list: ID3D12GraphicsCommandList = device
@@ -223,13 +264,13 @@ impl Backend {
             .CreateFence(0, D3D12_FENCE_FLAG_NONE)
             .map_err(|error| at("fence", error))?;
 
-        let srv_heap = create_heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true)
+        let srv_heap = create_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, true)
             .map_err(|error| at("srv heap", error))?;
-        let rtv_heap = create_heap(&device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false)
+        let rtv_heap = create_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, false)
             .map_err(|error| at("rtv heap", error))?;
 
         Ok(Self {
-            device,
+            device: device.clone(),
             queue,
             allocator,
             list,
@@ -489,17 +530,38 @@ unsafe fn current_back_buffer(
     index
 }
 
-fn direct_queue_on(queue: &ID3D12CommandQueue, device: &ID3D12Device) -> bool {
+/// Whether a captured queue is a direct (render) queue.
+fn queue_is_direct(queue: &ID3D12CommandQueue) -> bool {
+    unsafe { queue.GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT }
+}
+
+/// Whether a queue answers `GetDevice` with the back buffer's device. `None`
+/// means the queue refused the query (a proxy queue); that is unknown, not a
+/// mismatch.
+fn queue_on_device(queue: &ID3D12CommandQueue, device: &ID3D12Device) -> Option<bool> {
     unsafe {
-        if queue.GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT {
-            return false;
-        }
         let mut owner: Option<ID3D12Device> = None;
         if queue.GetDevice(&mut owner).is_err() {
-            return false;
+            return None;
         }
-        owner.map(|owner| owner.as_raw() == device.as_raw()).unwrap_or(false)
+        owner.map(|owner| owner.as_raw() == device.as_raw())
     }
+}
+
+/// Which captured queue to draw on, from `(is_direct, same_device)` facts.
+/// The identity match wins; an unverified direct queue is the fallback (proxy
+/// queues do not answer `GetDevice`). A queue that answers with another device
+/// is never used: our command list belongs to the back buffer's device and a
+/// foreign queue cannot execute it.
+fn choose_queue(candidates: &[(bool, Option<bool>)]) -> Option<usize> {
+    candidates
+        .iter()
+        .position(|candidate| candidate.0 && candidate.1 == Some(true))
+        .or_else(|| {
+            candidates
+                .iter()
+                .position(|candidate| candidate.0 && candidate.1.is_none())
+        })
 }
 
 unsafe fn create_heap(
@@ -688,6 +750,33 @@ mod tests {
             slot(std::mem::offset_of!(IDXGISwapChain3_Vtbl, GetCurrentBackBufferIndex)),
             CURRENT_BACK_BUFFER_SLOT
         );
+    }
+
+    #[test]
+    fn the_queue_policy_prefers_the_back_buffer_device() {
+        use super::choose_queue;
+        assert_eq!(choose_queue(&[]), None);
+        assert_eq!(
+            choose_queue(&[(true, Some(false)), (true, Some(true))]),
+            Some(1),
+            "the queue that answers GetDevice with the back buffer's device wins"
+        );
+        assert_eq!(
+            choose_queue(&[(false, Some(true)), (true, Some(true))]),
+            Some(1),
+            "a compute queue is never the render queue"
+        );
+        assert_eq!(
+            choose_queue(&[(true, None), (true, Some(false))]),
+            Some(0),
+            "an unverified direct queue beats one known to belong to another device"
+        );
+        assert_eq!(
+            choose_queue(&[(true, Some(false))]),
+            None,
+            "a queue known to belong to another device is never used"
+        );
+        assert_eq!(choose_queue(&[(false, Some(true))]), None);
     }
 
     #[test]
