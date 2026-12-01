@@ -762,21 +762,15 @@ export function AchievementsSidePanel(): JSX.Element | null {
             setProbeInfo(result);
             // The offer is about the missing achievement schema; AppID and saves stay untouched.
             // A stored "done" must not hide the offer after the user deletes the file again.
-            const gseLike = localSource === "gse"
-                || localSource === "goldberg"
-                || result.emulator === "gse"
-                || result.emulator === "goldberg";
             if (!result.schemaExists) {
                 // A deleted schema must bring the offer back even after a stored "done".
                 setFixStage((stage) => (stage === "done" ? "idle" : stage));
                 // Only offer the write when the folder or a store proves an emulator
                 // setup: a legit Steam game with a private profile also shows no progress.
-                const knownEmulator = gseLike || result.evidence === true;
-                const worthOffering = Boolean(result.exePath)
-                    && knownEmulator
-                    && progressSource !== "steam"
-                    && (progressSource === null || gseLike);
-                setFixProbe(worthOffering ? result : null);
+                // The backend already decided: it knows the emulator kind (RUNE,
+                // CODEX and GOG must not be offered a schema) and whether the
+                // folder proves an emulator setup at all.
+                setFixProbe(result.suggested === true ? result : null);
             } else if (fixStageRef.current !== "done" && fixStageRef.current !== "working") {
                 // The schema exists now (written by hand or by an earlier fix): drop the offer.
                 // The "done" message of an accepted write must stay visible.
