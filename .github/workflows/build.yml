@@ -35,7 +35,7 @@ jobs:
           New-Item -ItemType Directory -Force overlay-dist | Out-Null
           Copy-Item overlay/target/release/shortcut_news_overlay.dll overlay-dist/
           Copy-Item overlay/target/release/dxgi.dll overlay-dist/
-          Copy-Item overlay/notification.wav overlay-dist/
+          Copy-Item overlay/sounds overlay-dist/ -Recurse
 
       - name: Upload the overlay
         uses: actions/upload-artifact@v4
@@ -157,7 +157,8 @@ jobs:
           cp plugin.json LICENSE README.md "$package_root/"
           cp -R backend "$package_root/"
           cp -R .millennium/Dist/. "$package_root/.millennium/Dist/"
-          cp overlay-dist/shortcut_news_overlay.dll overlay-dist/dxgi.dll overlay-dist/notification.wav "$package_root/overlay/"
+          cp overlay-dist/shortcut_news_overlay.dll overlay-dist/dxgi.dll "$package_root/overlay/"
+          cp -R overlay-dist/sounds "$package_root/overlay/"
           # Zip the folder from build/package, so the archive contains steam-shortcut-news/ at its root.
           cd build/package
           zip -r ../steam-shortcut-news.zip steam-shortcut-news
@@ -177,7 +178,7 @@ jobs:
             steam-shortcut-news/.millennium/Dist/index.js \
             steam-shortcut-news/overlay/shortcut_news_overlay.dll \
             steam-shortcut-news/overlay/dxgi.dll \
-            steam-shortcut-news/overlay/notification.wav
+            steam-shortcut-news/overlay/sounds/default.wav
           do
             if ! grep -qxF "$required" <<< "$entries"; then
               echo "::error::$archive is missing $required"

@@ -59,8 +59,8 @@ const SAMPLES = {
     emulatorBadgeText: ["gse"],
     date: [1700000000],
     plural: [3, "one", "few", "many"],
-    soundStatusText: ["notification.wav", "1.5 KB", 3],
-    soundSaved: [3],
+    soundFolder: ["C:/Users/x/AppData/Roaming/shcut-news/sounds"],
+    soundSelected: ["default.wav"],
     dataRoot: ["C:/Users/x/AppData/Roaming/shcut-news"],
     dataTotal: ["1.5 MB", 3],
     dataCleared: [2, "1.5 MB"],
@@ -270,6 +270,25 @@ test("a plugin copy is labelled as a copy, never as the emulator store", () => {
     assert.notEqual(EN.pluginCopyBadge, RU.pluginCopyBadge);
     assert.equal(EN.pluginCopyUpdated("2024-01-02"), "saved 2024-01-02");
     assert.match(RU.pluginCopyUpdated("2024-01-02"), /^сохранено /);
+});
+
+test("the sound library strings describe a folder, not an upload", () => {
+    assert.equal(EN.soundFolder("C:/sounds"), "Folder: C:/sounds");
+    assert.equal(RU.soundFolder("C:/sounds"), "Папка: C:/sounds");
+    assert.equal(EN.soundSelected("default.wav"), "Selected: default.wav");
+    assert.match(RU.soundSelected("default.wav"), /^Выбран: /);
+    assert.match(EN.soundListEmpty, /\.wav/i);
+    assert.match(RU.soundListEmpty, /\.wav/i);
+    assert.notEqual(EN.soundRefresh, RU.soundRefresh);
+    assert.notEqual(EN.soundSelectFailed, RU.soundSelectFailed);
+    assert.notEqual(EN.soundNotFound, RU.soundNotFound);
+    assert.notEqual(EN.soundDefaultPreset, RU.soundDefaultPreset);
+    assert.equal("soundChoose" in EN, false, "the upload action is gone");
+    assert.equal("soundTooBig" in EN, false);
+    assert.equal("soundNotWav" in EN, false);
+    assert.equal("soundReadFailed" in EN, false);
+    assert.equal("soundWriteFailed" in EN, false);
+    assert.equal("soundCustomLabel" in EN, false);
 });
 
 test("update strings name the build without borrowing the achievement wording", () => {

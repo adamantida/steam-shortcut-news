@@ -174,10 +174,10 @@ Steam is required: Millennium reads plugin bundles at client start, and the
 reload button in this Millennium build fails with
 `Function not found: Core_ReloadPlugin`.
 
-The installer copies `overlay\shortcut_news_overlay.dll`, `overlay\dxgi.dll` and
-`overlay\notification.wav` when they exist; build them first and copy them into
-`overlay\` (see above). A missing `dxgi.dll` only means RUNE/CODEX games will not
-get the in-game overlay.
+The installer copies `overlay\shortcut_news_overlay.dll`, `overlay\dxgi.dll`
+and every `overlay\sounds\*.wav` preset when they exist; build the DLLs first and
+copy them into `overlay\` (see above). A missing `dxgi.dll` only means
+RUNE/CODEX games will not get the in-game overlay.
 
 ## In-game overlay
 
@@ -203,7 +203,7 @@ cargo test --workspace
 cargo build --workspace --release
 ```
 
-The two DLLs must be next to the plugin's `overlay/notification.wav` when
+The two DLLs and the `overlay/sounds/` presets must be in `overlay/` when
 packaging: `overlay/target/release/shortcut_news_overlay.dll` and
 `overlay/target/release/dxgi.dll`. For a local test, copy them into `overlay/\`
 and use the achievements panel's install action.
@@ -343,19 +343,25 @@ toast keeps the gray placeholder.
   the Windows remove-then-rename fallback). A half-written `installs.json` or
   `achievements.json` must never be possible.
 
-`sound_set` receives base64 because Millennium's bridge carries JSON, not
-binary. `backend/base64.lua` validates the alphabet, the group length, the
-padding position and the unused tail bits; `decoded_length` rejects an oversized
-body before it is decoded. The stored WAV must start with `RIFF` and name
-`WAVE`, is capped at 2 MB, and is copied into every `load_dlls` folder from
-`installs.json`, so the overlay picks it up without a restart (it reads
-`notification.wav` on every toast). `sound_get` answers with the effective
-sound — the custom WAV, otherwise the bundled one — because the Steam-window
-toast plays the same bytes.
+### Sound library
 
-Tests: `tests/lua/backend_test.lua` covers base64, the data root, the registry,
-the sound validation and the restore path on stubbed modules;
-`tests/sound.test.mjs` covers the frontend validation and the backend answers.
+The sound is a library, not an upload. `backend/data.lua` seeds
+`%APPDATA%\shcut-news\sounds\` from the plugin's `overlay\sounds\*.wav` the
+first time the folder is missing, then never touches it again — a deleted preset
+stays deleted. `sound_list` reads the folder, `sound_select` writes
+`sound.json` (`{ "selected": "<file name>" }`) after checking the file exists
+and is a plain `.wav` name, and `sound_get` returns the chosen file as base64
+for the Steam-window toast (Millennium's bridge carries JSON, not binary).
+
+The overlay does **not** keep a copy: `overlay/src/watch.rs` reads the same
+`sound.json`, resolves `sounds\<selected>` and falls back to
+`sounds\default.wav`; a missing file means silence, never a stale local WAV.
+That is why `load_dlls` holds only the DLL, `overlay.json`, `icons.json` and
+the icon cache — an old `notification.wav` is deleted on install and on status.
+
+Tests: `tests/lua/backend_test.lua` covers the data root, the registry, the
+library (list/select/seed/migration), the stale-file cleanup and the restore
+path on stubbed modules; `tests/sound.test.mjs` covers the frontend answers.
 
 ## Emulator stores and migration
 

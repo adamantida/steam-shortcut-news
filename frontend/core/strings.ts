@@ -212,16 +212,15 @@ export type UiStrings = {
     // Notification sound and the plugin's own data folder (0.9.0, #27/#28)
     readonly soundLabel: string;
     readonly soundDescription: string;
-    readonly soundCustomLabel: string;
-    readonly soundDefault: string;
-    readonly soundChoose: string;
+    readonly soundLibrary: string;
+    readonly soundListEmpty: string;
+    readonly soundRefresh: string;
     readonly soundPlay: string;
     readonly soundReset: string;
     readonly soundResetDone: string;
-    readonly soundTooBig: string;
-    readonly soundNotWav: string;
-    readonly soundReadFailed: string;
-    readonly soundWriteFailed: string;
+    readonly soundSelectFailed: string;
+    readonly soundNotFound: string;
+    readonly soundDefaultPreset: string;
     readonly soundNoAppData: string;
     readonly soundUnavailable: string;
     readonly soundLoadFailed: string;
@@ -259,8 +258,8 @@ export type UiStrings = {
     readonly emulatorBadgeText: (source: string) => string;
     readonly date: (unixSeconds: number) => string;
     readonly plural: (count: number, one: string, few: string, many: string) => string;
-    readonly soundStatusText: (name: string, size: string, installs: number) => string;
-    readonly soundSaved: (installs: number) => string;
+    readonly soundFolder: (dir: string) => string;
+    readonly soundSelected: (name: string) => string;
     readonly dataRoot: (path: string) => string;
     readonly dataTotal: (size: string, games: number) => string;
     readonly dataCleared: (removed: number, size: string) => string;
@@ -725,20 +724,19 @@ const EN: UiStrings = {
     settingsReset: "Settings restored to defaults.",
 
     soundLabel: "Sound in the Steam window",
-    soundDescription: "Play a sound when an achievement toast appears. A custom WAV replaces the default sound in the Steam client and in every game the overlay is installed into.",
-    soundCustomLabel: "Custom notification sound",
-    soundDefault: "Default sound",
-    soundChoose: "Choose WAV…",
+    soundDescription: "Play a sound when an achievement toast appears. Pick a WAV from the plugin's sounds folder; the overlay plays the same file inside the game.",
+    soundLibrary: "Notification sound",
+    soundListEmpty: "No WAV files in the folder yet. Drop a .wav there and refresh the list.",
+    soundRefresh: "Refresh list",
     soundPlay: "Play",
     soundReset: "Restore default",
     soundResetDone: "Default sound restored.",
-    soundTooBig: "The file is larger than 2 MB. Choose a shorter sound.",
-    soundNotWav: "That file is not a WAV. Choose a .wav file.",
-    soundReadFailed: "The file could not be read.",
-    soundWriteFailed: "The sound could not be saved to the plugin folder.",
-    soundNoAppData: "The plugin data folder is unavailable, so the sound cannot be stored.",
+    soundSelectFailed: "The sound could not be selected.",
+    soundNotFound: "That sound is no longer in the folder.",
+    soundDefaultPreset: "built-in",
+    soundNoAppData: "The plugin data folder is unavailable, so the sounds cannot be read.",
     soundUnavailable: "The plugin backend did not answer.",
-    soundLoadFailed: "The current sound could not be read.",
+    soundLoadFailed: "The sound list could not be read.",
     dataLabel: "Plugin data",
     dataDescription: "The plugin keeps its own copies of achievement progress and the files it installed here. Clearing them never touches the emulator stores or the game folders.",
     dataEmpty: "The plugin has no copies yet.",
@@ -771,11 +769,8 @@ const EN: UiStrings = {
     emulatorBadgeText: (source) => localStoreText(source, "english"),
     date: (unixSeconds) => localizedDate(unixSeconds, "english"),
     plural: (count, one, few, many) => plural(count, "english", one, few, many),
-    soundStatusText: (name, size, installs) =>
-        "Custom sound: " + name + " · " + size + " · " + String(installs) + " "
-        + plural(installs, "english", "game", "games", "games"),
-    soundSaved: (installs) =>
-        "Sound saved for " + String(installs) + " " + plural(installs, "english", "game", "games", "games") + ".",
+    soundFolder: (dir) => "Folder: " + dir,
+    soundSelected: (name) => "Selected: " + name,
     dataRoot: (path) => "Folder: " + path,
     dataTotal: (size, games) =>
         "Total: " + size + " in " + String(games) + " " + plural(games, "english", "game", "games", "games"),
@@ -991,20 +986,19 @@ const RU: UiStrings = {
     settingsReset: "Настройки восстановлены по умолчанию.",
 
     soundLabel: "Звук в окне Steam",
-    soundDescription: "Играть звук при появлении уведомления о достижении. Свой WAV заменяет стандартный звук и в клиенте Steam, и в каждой игре, куда установлен оверлей.",
-    soundCustomLabel: "Свой звук уведомления",
-    soundDefault: "Стандартный звук",
-    soundChoose: "Выбрать WAV…",
+    soundDescription: "Играть звук при появлении уведомления о достижении. Выберите WAV из папки звуков плагина; оверлей играет тот же файл в игре.",
+    soundLibrary: "Звук уведомления",
+    soundListEmpty: "В папке пока нет WAV-файлов. Положите туда .wav и обновите список.",
+    soundRefresh: "Обновить список",
     soundPlay: "Прослушать",
     soundReset: "Вернуть стандартный",
     soundResetDone: "Стандартный звук восстановлен.",
-    soundTooBig: "Файл больше 2 МБ. Выберите звук покороче.",
-    soundNotWav: "Это не WAV-файл. Выберите файл .wav.",
-    soundReadFailed: "Не удалось прочитать файл.",
-    soundWriteFailed: "Не удалось сохранить звук в папку плагина.",
-    soundNoAppData: "Папка данных плагина недоступна, поэтому звук не сохранить.",
+    soundSelectFailed: "Не удалось выбрать звук.",
+    soundNotFound: "Этого звука больше нет в папке.",
+    soundDefaultPreset: "встроенный",
+    soundNoAppData: "Папка данных плагина недоступна, поэтому звуки не прочитать.",
     soundUnavailable: "Бэкенд плагина не ответил.",
-    soundLoadFailed: "Не удалось прочитать текущий звук.",
+    soundLoadFailed: "Не удалось прочитать список звуков.",
     dataLabel: "Данные плагина",
     dataDescription: "Плагин хранит здесь свои копии прогресса достижений и установленных файлов. Их удаление не затрагивает хранилища эмуляторов и папки игр.",
     dataEmpty: "Копий плагина пока нет.",
@@ -1037,11 +1031,8 @@ const RU: UiStrings = {
     emulatorBadgeText: (source) => localStoreText(source, "russian"),
     date: (unixSeconds) => localizedDate(unixSeconds, "russian"),
     plural: (count, one, few, many) => plural(count, "russian", one, few, many),
-    soundStatusText: (name, size, installs) =>
-        "Свой звук: " + name + " · " + size + " · " + String(installs) + " "
-        + plural(installs, "russian", "игра", "игры", "игр"),
-    soundSaved: (installs) =>
-        "Звук сохранён для " + String(installs) + " " + plural(installs, "russian", "игры", "игр", "игр") + ".",
+    soundFolder: (dir) => "Папка: " + dir,
+    soundSelected: (name) => "Выбран: " + name,
     dataRoot: (path) => "Папка: " + path,
     dataTotal: (size, games) =>
         "Всего: " + size + " в " + String(games) + " " + plural(games, "russian", "игре", "играх", "играх"),

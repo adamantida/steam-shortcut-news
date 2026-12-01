@@ -1,5 +1,5 @@
-import { DialogButton, Dropdown, Field, TextField, Toggle } from "@steambrew/client";
-import React, { useEffect, useRef, useState } from "react";
+import { DialogButton, Dropdown, Field, Focusable, TextField, Toggle } from "@steambrew/client";
+import React, { useEffect, useState } from "react";
 import { clearApiCaches } from "../core/api";
 import { clearContextCache, getContext } from "../core/context";
 import { clearEmulatorFixes } from "../core/emulator-schema";
@@ -8,15 +8,27 @@ import { overlayRefresh } from "../core/overlay";
 import { clearPluginData, pluginDataStatus, type PluginDataStatus } from "../core/plugin-data";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
 import {
-    playNotificationSound,
-    resetSound,
-    setCustomSound,
-    soundStatus,
-    type SoundStatusResult,
+    DEFAULT_SOUND_NAME,
+    playSound,
+    selectSound,
+    soundList,
+    type SoundListResult,
 } from "../core/sound";
 import { defaultConfig, saveConfig, saveMapping } from "../core/store";
 import type { UiStrings } from "../core/strings";
-import { ACCENT, BORDER_SOFT, DANGER, FAINT, MUTED, RADIUS_ICON, SPACE, SUCCESS, TEXT, TYPE } from "../core/theme";
+import {
+    ACCENT,
+    BORDER_SOFT,
+    DANGER,
+    FAINT,
+    HEADING,
+    MUTED,
+    RADIUS_ICON,
+    SPACE,
+    SUCCESS,
+    TEXT,
+    TYPE,
+} from "../core/theme";
 import type { UnlockEvent } from "../core/unlocks";
 import { useClientLanguage, useUiStrings } from "../core/use-language";
 import { useConfig } from "../core/use-store";
@@ -73,16 +85,14 @@ type Notice = { error: boolean; text: string };
 /** Every reason the sound callables can answer with, in plain words. */
 function soundFailureText(ui: UiStrings, reason: string): string {
     switch ((reason || "").trim().toLowerCase()) {
-        case "too-big":
-            return ui.soundTooBig;
-        case "not-wav":
-            return ui.soundNotWav;
-        case "read-failed":
-            return ui.soundReadFailed;
+        case "not-found":
+            return ui.soundNotFound;
+        case "invalid-request":
+        case "invalid-name":
+        case "write-failed":
+            return ui.soundSelectFailed;
         case "no-appdata":
             return ui.soundNoAppData;
-        case "write-failed":
-            return ui.soundWriteFailed;
         case "invalid-answer":
             return ui.soundLoadFailed;
         default:
@@ -144,13 +154,12 @@ export function SettingsContent(): JSX.Element {
     const [status, setStatus] = useState<string | null>(null);
     const [confirm, setConfirm] = useState<"mapping" | "settings" | "data" | null>(null);
     const [toastPreview, setToastPreview] = useState<UnlockEvent | null>(null);
-    const [sound, setSound] = useState<SoundStatusResult | null>(null);
+    const [soundLibrary, setSoundLibrary] = useState<SoundListResult | null>(null);
     const [soundBusy, setSoundBusy] = useState(false);
     const [soundMessage, setSoundMessage] = useState<Notice | null>(null);
     const [pluginData, setPluginData] = useState<PluginDataStatus | null>(null);
     const [dataBusy, setDataBusy] = useState(false);
     const [dataMessage, setDataMessage] = useState<Notice | null>(null);
-    const soundInput = useRef<HTMLInputElement | null>(null);
 
     useEffect(() => {
         setKeyDraft(config.apiKey);
@@ -170,9 +179,9 @@ export function SettingsContent(): JSX.Element {
     // The sound and the data root live in the backend; read both once the panel opens.
     useEffect(() => {
         let alive = true;
-        void soundStatus().then((result) => {
+        void soundList().then((result) => {
             if (alive) {
-                setSound(result);
+                setSoundLibrary(result);
             }
         });
         void pluginDataStatus().then((result) => {
@@ -192,15 +201,15 @@ export function SettingsContent(): JSX.Element {
     };
 
     const refreshSound = async (): Promise<void> => {
-        setSound(await soundStatus());
+        setSoundLibrary(await soundList());
     };
 
     const refreshData = async (): Promise<void> => {
         setPluginData(await pluginDataStatus());
     };
 
-    // The overlay copies the notification WAV into every game folder, so a sound
-    // change (and the on/off toggle) has to refresh those installs.
+    // The overlay reads the selected WAV from the plugin folder on every toast, so
+    // a selection change (and the on/off toggle) only has to refresh its config.
     const syncOverlaySound = async (): Promise<void> => {
         await overlayRefresh(config.toastSound);
     };
@@ -210,55 +219,30 @@ export function SettingsContent(): JSX.Element {
         void overlayRefresh(value);
     };
 
-    const chooseSoundFile = (): void => {
-        soundInput.current?.click();
-    };
-
-    const onSoundFile = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
-        const file = event.currentTarget.files?.[0] ?? null;
-        // Let the same file be picked again after an error.
-        event.currentTarget.value = "";
-        if (!file) {
+    const applySound = async (name: string, successText: string): Promise<void> => {
+        setSoundBusy(true);
+        setSoundMessage(null);
+        const result = await selectSound(name);
+        setSoundBusy(false);
+        if (!result.ok) {
+            setSoundMessage({ error: true, text: soundFailureText(ui, result.reason ?? "") });
             return;
         }
-        setSoundBusy(true);
-        setSoundMessage(null);
-        const result = await setCustomSound(file);
-        setSoundBusy(false);
-        if (result.ok) {
-            setSound({
-                ok: true,
-                custom: result.custom,
-                name: result.name,
-                bytes: result.bytes,
-                installs: result.installs,
-                path: "",
-            });
-            setSoundMessage({ error: false, text: ui.soundSaved(result.installs) });
-            await syncOverlaySound();
-            await refreshData();
-        } else {
-            setSoundMessage({ error: true, text: soundFailureText(ui, result.reason ?? "") });
-        }
+        setSoundLibrary((current) => (current ? { ...current, selected: result.selected } : current));
+        setSoundMessage({ error: false, text: successText });
+        await syncOverlaySound();
     };
 
-    const playSound = (): void => {
-        void playNotificationSound();
+    const chooseSound = (name: string): void => {
+        void applySound(name, ui.soundSelected(name));
     };
 
-    const restoreDefaultSound = async (): Promise<void> => {
-        setSoundBusy(true);
-        setSoundMessage(null);
-        const result = await resetSound();
-        setSoundBusy(false);
-        if (result.ok) {
-            setSoundMessage({ error: false, text: ui.soundResetDone });
-            await refreshSound();
-            await syncOverlaySound();
-            await refreshData();
-        } else {
-            setSoundMessage({ error: true, text: soundFailureText(ui, result.reason ?? "") });
-        }
+    const previewSound = (): void => {
+        void playSound(soundLibrary ? soundLibrary.selected : "");
+    };
+
+    const restoreDefaultSound = (): void => {
+        void applySound(DEFAULT_SOUND_NAME, ui.soundResetDone);
     };
 
     const clearCopies = async (): Promise<void> => {
@@ -357,14 +341,17 @@ export function SettingsContent(): JSX.Element {
         lineHeight: 1.45,
     };
 
-    // Name · size · N games, or the reason the backend could not answer.
-    const soundDescriptionText = sound === null
+    // The selected preset, the empty folder, or the reason the backend could not answer.
+    const soundStatusLine = soundLibrary === null
         ? ui.checking
-        : sound.ok === false
-          ? soundFailureText(ui, sound.reason ?? "")
-          : sound.custom
-            ? ui.soundStatusText(sound.name || ui.soundDefault, ui.bytes(sound.bytes), sound.installs)
-            : ui.soundDefault;
+        : soundLibrary.ok === false
+          ? soundFailureText(ui, soundLibrary.reason ?? "")
+          : soundLibrary.selected
+            ? ui.soundSelected(soundLibrary.selected)
+            : ui.soundListEmpty;
+    const soundFolder = soundLibrary !== null && soundLibrary.ok ? soundLibrary.dir : "";
+    const soundEntries = soundLibrary !== null && soundLibrary.ok ? soundLibrary.sounds : [];
+    const soundSelected = soundLibrary !== null && soundLibrary.ok ? soundLibrary.selected : "";
 
     return (
         <div style={stackStyle}>
@@ -441,32 +428,112 @@ export function SettingsContent(): JSX.Element {
                 <SettingRow label={ui.soundLabel} description={ui.soundDescription}>
                     <Toggle value={config.toastSound} onChange={(value: boolean) => updateSoundToggle(value)} />
                 </SettingRow>
-                <SettingRow label={ui.soundCustomLabel} description={soundDescriptionText} layout="below">
+                <SettingRow label={ui.soundLibrary} description={soundStatusLine} layout="below">
                     <div style={belowStackStyle}>
+                        {soundFolder ? (
+                            <div
+                                style={{
+                                    color: MUTED,
+                                    fontSize: TYPE.meta,
+                                    lineHeight: 1.4,
+                                    wordBreak: "break-all",
+                                }}
+                            >
+                                {ui.soundFolder(soundFolder)}
+                            </div>
+                        ) : null}
                         <div style={actionsStyle}>
-                            <input
-                                ref={soundInput}
-                                type="file"
-                                accept=".wav,audio/wav"
-                                style={{ display: "none" }}
-                                onChange={(event) => void onSoundFile(event)}
-                            />
-                            <DialogButton className="scn-button" onClick={chooseSoundFile} disabled={soundBusy}>
-                                {ui.soundChoose}
+                            <DialogButton className="scn-button" onClick={() => void refreshSound()} disabled={soundBusy}>
+                                {ui.soundRefresh}
                             </DialogButton>
-                            <DialogButton className="scn-button" onClick={playSound} disabled={soundBusy}>
+                            <DialogButton
+                                className="scn-button"
+                                onClick={previewSound}
+                                disabled={soundBusy || !soundSelected}
+                            >
                                 {ui.soundPlay}
                             </DialogButton>
-                            {sound !== null && sound.ok && sound.custom ? (
-                                <DialogButton
-                                    className="scn-button"
-                                    onClick={() => void restoreDefaultSound()}
-                                    disabled={soundBusy}
-                                >
-                                    {ui.soundReset}
-                                </DialogButton>
-                            ) : null}
+                            <DialogButton
+                                className="scn-button"
+                                onClick={restoreDefaultSound}
+                                disabled={soundBusy || soundSelected === DEFAULT_SOUND_NAME}
+                            >
+                                {ui.soundReset}
+                            </DialogButton>
                         </div>
+                        {soundEntries.length > 0 ? (
+                            <div
+                                style={{
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: 2,
+                                    maxHeight: 220,
+                                    overflowY: "auto",
+                                    border: BORDER_SOFT,
+                                    borderRadius: RADIUS_ICON,
+                                    padding: SPACE.xs + "px " + SPACE.sm + "px",
+                                }}
+                            >
+                                {soundEntries.map((entry) => {
+                                    const active = entry.name === soundSelected;
+                                    return (
+                                        <Focusable
+                                            key={entry.name}
+                                            role="radio"
+                                            aria-checked={active}
+                                            aria-label={entry.name}
+                                            className="scn-row"
+                                            onActivate={() => chooseSound(entry.name)}
+                                            onClick={() => chooseSound(entry.name)}
+                                            style={{
+                                                display: "flex",
+                                                alignItems: "center",
+                                                gap: SPACE.sm,
+                                                padding: "3px 4px",
+                                                borderRadius: RADIUS_ICON,
+                                                color: active ? HEADING : TEXT,
+                                                cursor: "pointer",
+                                            }}
+                                        >
+                                            <span
+                                                aria-hidden="true"
+                                                style={{
+                                                    width: 6,
+                                                    height: 6,
+                                                    flexShrink: 0,
+                                                    borderRadius: "50%",
+                                                    background: active ? ACCENT : "transparent",
+                                                    border: "1px solid " + (active ? ACCENT : MUTED),
+                                                }}
+                                            />
+                                            <span
+                                                style={{
+                                                    flex: 1,
+                                                    minWidth: 0,
+                                                    overflow: "hidden",
+                                                    textOverflow: "ellipsis",
+                                                    whiteSpace: "nowrap",
+                                                }}
+                                            >
+                                                {entry.name}
+                                            </span>
+                                            {entry.name === DEFAULT_SOUND_NAME ? (
+                                                <span className="scn-chip scn-chip--accent">
+                                                    {ui.soundDefaultPreset}
+                                                </span>
+                                            ) : null}
+                                            <span style={{ color: MUTED, fontSize: TYPE.meta, whiteSpace: "nowrap" }}>
+                                                {ui.bytes(entry.bytes)}
+                                            </span>
+                                        </Focusable>
+                                    );
+                                })}
+                            </div>
+                        ) : soundLibrary !== null && soundLibrary.ok ? (
+                            <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.4 }}>
+                                {ui.soundListEmpty}
+                            </div>
+                        ) : null}
                         {soundMessage ? (
                             <div
                                 style={{

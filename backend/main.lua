@@ -1346,64 +1346,8 @@ local function count_icon_files(dir)
     return count
 end
 
----Where the plugin's bundled notification sound lives.
----@return string|nil
-local function bundled_sound_path()
-    local source = overlay_source_dir()
-    if not source then
-        return nil
-    end
-    return path_join(source, "notification.wav")
-end
-
----The custom sound and its metadata live at the root of the data folder.
----@return string|nil
-local function custom_sound_path()
-    local root = data.root()
-    if not root then
-        return nil
-    end
-    return path_join(root, "sound.wav")
-end
-
----The overlay only needs the container header; the WAV body is opaque.
----@param bytes any
----@return boolean
-local function wav_header_ok(bytes)
-    return type(bytes) == "string"
-        and #bytes >= 12
-        and string.sub(bytes, 1, 4) == "RIFF"
-        and string.sub(bytes, 9, 12) == "WAVE"
-end
-
-local SOUND_NAME_LIMIT = 120
-local MAX_SOUND_BYTES = 2 * 1024 * 1024
-
----Sanitised display name for a custom sound: basename only, no controls.
----@param value any
----@return string|nil
-local function normalize_sound_name(value)
-    local text = "sound.wav"
-    if type(value) == "string" then
-        text = string.gsub(value, "^%s*(.-)%s*$", "%1")
-    elseif value ~= nil then
-        return nil
-    end
-    if text == "" then
-        return "sound.wav"
-    end
-    local name = string.match(text, "([^\\/]+)$") or text
-    if name == "" or name == "." or name == ".." or #name > SOUND_NAME_LIMIT then
-        return nil
-    end
-    if string.find(name, "%c") then
-        return nil
-    end
-    return name
-end
-
----Live installs as a stable list, so the sound copies and refreshes do not
----depend on pairs() order.
+---Live installs as a stable list, so the refresh does not depend on pairs()
+---order.
 ---@return table[]
 local function live_install_entries()
     local result = {}
@@ -1416,103 +1360,8 @@ local function live_install_entries()
     return result
 end
 
----Copy one sound file into every live install's load_dlls folder.
----@param source string|nil
----@return number copied
-local function push_sound(source)
-    if type(source) ~= "string" or not path_exists(source) then
-        return 0
-    end
-    local copied = 0
-    for _, item in ipairs(live_install_entries()) do
-        local load_dir = type(item.entry) == "table" and item.entry.loadDir or nil
-        if type(load_dir) == "string" and load_dir ~= "" then
-            if copy_binary_file(source, path_join(load_dir, "notification.wav")) then
-                copied = copied + 1
-            end
-        end
-    end
-    return copied
-end
-
----Mirror the icon manifest and every cached icon into the plugin data folder.
----@param appid string|nil
----@param load_dir string|nil
-local function mirror_icons(appid, load_dir)
-    if not appid or type(load_dir) ~= "string" or load_dir == "" then
-        return
-    end
-    local dir = data.game_dir(appid)
-    if not dir then
-        return
-    end
-
-    local manifest = overlay_icons_manifest_path(load_dir)
-    if path_exists(manifest) then
-        data.copy_file(manifest, path_join(dir, "icons.json"))
-    end
-
-    local icons_dir = overlay_icons_dir(load_dir)
-    if type(fs.list_recursive) ~= "function" then
-        return
-    end
-    local called, entries = pcall(fs.list_recursive, icons_dir)
-    if not called or type(entries) ~= "table" then
-        return
-    end
-    for _, entry in ipairs(entries) do
-        local path = type(entry) == "table" and entry.path or entry
-        local is_file = type(entry) ~= "table" or entry.is_file ~= false
-        if is_file and type(path) == "string" and path ~= "" then
-            local name = path_basename(path)
-            if name ~= "" then
-                data.copy_file(path, path_join(path_join(dir, "icons"), name))
-            end
-        end
-    end
-end
-
----Put the icon manifest and art back when load_dlls lost them.
----@param appid string|nil
----@param load_dir string|nil
-local function restore_icons(appid, load_dir)
-    if not appid or type(load_dir) ~= "string" or load_dir == "" then
-        return
-    end
-    local dir = data.game_dir(appid)
-    if not dir then
-        return
-    end
-    local target = overlay_icons_manifest_path(load_dir)
-    local mirror = path_join(dir, "icons.json")
-    if path_exists(target) or not path_exists(mirror) then
-        return
-    end
-
-    local icons_target = overlay_icons_dir(load_dir)
-    ensure_directory(icons_target)
-    data.copy_file(mirror, target)
-
-    if type(fs.list_recursive) ~= "function" then
-        return
-    end
-    local called, entries = pcall(fs.list_recursive, path_join(dir, "icons"))
-    if not called or type(entries) ~= "table" then
-        return
-    end
-    for _, entry in ipairs(entries) do
-        local path = type(entry) == "table" and entry.path or entry
-        local is_file = type(entry) ~= "table" or entry.is_file ~= false
-        if is_file and type(path) == "string" and path ~= "" then
-            local name = path_basename(path)
-            if name ~= "" then
-                data.copy_file(path, path_join(icons_target, name))
-            end
-        end
-    end
-end
-
----Remember the install and mirror its overlay.json and meta.json.
+---Remember the install and its meta.json. The overlay.json mirror is gone in
+---0.9.2: the overlay reads the only copy in load_dlls.
 ---@param appid string|nil
 ---@param exe_path string
 ---@param load_dir string
@@ -1523,11 +1372,6 @@ local function remember_overlay_install(appid, exe_path, load_dir, config, steam
         return
     end
     data.remember_install(appid, exe_path, load_dir)
-    local dir = data.game_dir(appid)
-    if not dir then
-        return
-    end
-    data.write_json(path_join(dir, "overlay.json"), config)
     data.update_meta(appid, {
         name = type(config.gameName) == "string" and config.gameName ~= "" and config.gameName or nil,
         steamAppId = steam_appid ~= nil and tostring(steam_appid) or nil,
@@ -1544,7 +1388,7 @@ function overlay_icons(payload)
     if type(request) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
-    local exe_path, _, load_dir, reason = overlay_target(request)
+    local _, _, load_dir, reason = overlay_target(request)
     if not load_dir then
         return json.encode({ ok = false, reason = reason })
     end
@@ -1589,13 +1433,6 @@ function overlay_icons(payload)
         return json.encode({ ok = false, reason = "write-failed", path = manifest_path })
     end
 
-    -- Keep a copy outside the game folder so a reinstall can restore the art.
-    local appid = request_appid({ appid = request.appid })
-    if not appid then
-        appid = data.install_for_path(exe_path, load_dir)
-    end
-    mirror_icons(appid, load_dir)
-
     return json.encode({ ok = true, count = count, path = manifest_path })
 end
 
@@ -1614,10 +1451,21 @@ function overlay_status(payload)
     local emulator = emulator_info(exe_dir)
     local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path)
     local loader_state = overlay_loader_state(exe_dir)
+    local dll_present = path_exists(dll_path)
+
+    -- Older installs predate the registry. Adopt them silently so the sound
+    -- library and the data panel know the game exists.
+    if dll_present and not data.install_for_path(exe_path, load_dir) then
+        local install_appid = request_appid({ appid = request.appid }) or steam_appid
+        if install_appid then
+            pcall(data.remember_install, install_appid, exe_path, load_dir)
+        end
+    end
+
     return json.encode({
         ok = true,
-        installed = path_exists(dll_path) and path_exists(config_path),
-        dllPresent = path_exists(dll_path),
+        installed = dll_present and path_exists(config_path),
+        dllPresent = dll_present,
         configPresent = path_exists(config_path),
         gseExperimental = gse_has_load_dlls(exe_dir),
         loadDir = load_dir,
@@ -1641,9 +1489,10 @@ function overlay_status(payload)
     })
 end
 
----Install the Rust overlay DLL, its WAV and its per-game config into
+---Install the Rust overlay DLL and its per-game config into
 ---steam_settings/load_dlls, and disable the old GSE overlay so the two do not
----show duplicate notifications.
+---show duplicate notifications. The notification sound is shared from
+---%APPDATA%\shcut-news, so no WAV is copied into the game folder.
 ---@param payload string JSON { exePath, appid, steamAppId, appids, gameName, language, sound, position }
 ---@return string JSON
 function overlay_install(payload)
@@ -1666,8 +1515,7 @@ function overlay_install(payload)
         return json.encode({ ok = false, reason = "plugin-overlay-missing" })
     end
     local source_dll = path_join(source_dir, "shortcut_news_overlay.dll")
-    local source_wav = path_join(source_dir, "notification.wav")
-    if not path_exists(source_dll) or not path_exists(source_wav) then
+    if not path_exists(source_dll) then
         return json.encode({ ok = false, reason = "plugin-overlay-missing", path = source_dir })
     end
 
@@ -1676,23 +1524,13 @@ function overlay_install(payload)
     end
 
     local destination_dll = path_join(load_dir, "shortcut_news_overlay.dll")
-    local destination_wav = path_join(load_dir, "notification.wav")
     if not copy_file(source_dll, destination_dll) then
         return json.encode({ ok = false, reason = "copy-failed", path = destination_dll })
     end
 
-    -- A custom sound is shared by every install; without one the bundled WAV
-    -- is copied exactly as before.
-    local custom_sound = custom_sound_path()
-    local sound_source = source_wav
-    local sound_custom = false
-    if custom_sound and path_exists(custom_sound) then
-        sound_source = custom_sound
-        sound_custom = true
-    end
-    if not copy_binary_file(sound_source, destination_wav) then
-        return json.encode({ ok = false, reason = "copy-failed", path = destination_wav })
-    end
+    -- 0.9.2: the overlay reads the shared sound from %APPDATA%; delete the
+    -- per-game copy a previous version left behind.
+    delete_file(path_join(load_dir, "notification.wav"))
 
     -- RUNE and other emulators have no load_dlls hook. A dxgi.dll next to the
     -- exe is loaded by Windows before the renderer starts and loads the overlay
@@ -1730,7 +1568,6 @@ function overlay_install(payload)
     end
     if appid then
         remember_overlay_install(appid, exe_path, load_dir, config, request.steamAppId)
-        restore_icons(appid, load_dir)
     end
 
     -- The old GSE overlay must not appear next to the new one.
@@ -1751,7 +1588,6 @@ function overlay_install(payload)
         config = config_path,
         gseExperimental = gse_has_load_dlls(exe_dir),
         renderer = overlay_renderer(exe_dir),
-        soundCustom = sound_custom,
     })
 end
 
@@ -1900,10 +1736,12 @@ function overlay_migrate_achievements(payload)
     return json.encode(result)
 end
 
----Status of the custom notification sound and how many installs are live.
+---The sound library: what is in %APPDATA%\shcut-news\sounds, which one is
+---selected and the folder path for the settings panel. Seeding and the 0.9.1
+---upload migration run before the listing.
 ---@param payload string|nil JSON {}
----@return string JSON { ok, custom, name, bytes, installs, path }
-local function sound_status_body(payload)
+---@return string JSON { ok, dir, selected, sounds }
+local function sound_list_body(payload)
     local request = optional_payload(payload)
     if not request then
         return json.encode({ ok = false, reason = "invalid-request" })
@@ -1913,39 +1751,28 @@ local function sound_status_body(payload)
         return json.encode({ ok = false, reason = "no-appdata" })
     end
 
-    local wav = path_join(root, "sound.wav")
-    local meta = data.read_json(path_join(root, "sound.json")) or {}
-    local custom = path_exists(wav)
-    local name = ""
-    if custom then
-        name = type(meta.name) == "string" and meta.name ~= "" and meta.name or "sound.wav"
-    end
+    -- Also run the one-time 0.9.1 mirror cleanup here: a user who only opens
+    -- the sound settings should not keep the stale files either.
+    data.prune_mirrors()
+    data.prune_games()
 
-    data.prune_installs()
-    local installs = 0
-    for _ in pairs(data.live_installs()) do
-        installs = installs + 1
-    end
+    local source = overlay_source_dir()
+    local source_sounds = source and path_join(source, "sounds") or nil
+    data.seed_sounds(source_sounds)
     return json.encode({
         ok = true,
-        custom = custom,
-        name = name,
-        bytes = custom and file_size(wav) or 0,
-        installs = installs,
-        path = wav,
+        dir = data.sounds_dir() or "",
+        selected = data.sound_selected(),
+        sounds = data.list_sounds(),
     })
 end
 
----Store a custom WAV (base64 in the payload) and push it into every install.
----@param payload string JSON { data = string, name = string }
----@return string JSON { ok, custom, name, bytes, installs } or { ok=false, reason }
-local function sound_set_body(payload)
+---Select one WAV from the library.
+---@param payload string JSON { name }
+---@return string JSON { ok, selected } or { ok=false, reason }
+local function sound_select_body(payload)
     local request = decode_payload(payload)
-    if type(request) ~= "table" or type(request.data) ~= "string" then
-        return json.encode({ ok = false, reason = "invalid-request" })
-    end
-    local name = normalize_sound_name(request.name)
-    if not name then
+    if type(request) ~= "table" or type(request.name) ~= "string" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
     local root = data.root()
@@ -1953,109 +1780,48 @@ local function sound_set_body(payload)
         return json.encode({ ok = false, reason = "no-appdata" })
     end
 
-    -- Validate before decoding the whole body: a 3 MB string must not be
-    -- decoded just to learn that it is over the limit.
-    local size = base64.decoded_length(request.data)
-    if not size then
-        return json.encode({ ok = false, reason = "bad-base64" })
+    local selected, reason = data.select_sound(request.name)
+    if not selected then
+        return json.encode({ ok = false, reason = reason or "write-failed" })
     end
-    if size > MAX_SOUND_BYTES then
-        return json.encode({ ok = false, reason = "too-big" })
-    end
-    local bytes = base64.decode(request.data)
-    if not bytes then
-        return json.encode({ ok = false, reason = "bad-base64" })
-    end
-    if not wav_header_ok(bytes) then
-        return json.encode({ ok = false, reason = "not-wav" })
-    end
-
-    local wav = path_join(root, "sound.wav")
-    if not data.write_binary(wav, bytes) then
-        return json.encode({ ok = false, reason = "write-failed" })
-    end
-    if not data.write_json(path_join(root, "sound.json"), {
-        name = name,
-        bytes = #bytes,
-        updated = os.time(),
-    }) then
-        return json.encode({ ok = false, reason = "write-failed" })
-    end
-
-    return json.encode({
-        ok = true,
-        custom = true,
-        name = name,
-        bytes = #bytes,
-        installs = push_sound(wav),
-    })
+    return json.encode({ ok = true, selected = selected })
 end
 
----Forget the custom sound and put the bundled WAV back into every install.
----@param payload string|nil JSON {}
----@return string JSON { ok, custom=false, installs }
-local function sound_reset_body(payload)
-    local request = optional_payload(payload)
-    if not request then
-        return json.encode({ ok = false, reason = "invalid-request" })
-    end
-    local root = data.root()
-    if not root then
-        return json.encode({ ok = false, reason = "no-appdata" })
-    end
-
-    delete_file(path_join(root, "sound.wav"))
-    delete_file(path_join(root, "sound.json"))
-    data.prune_installs()
-    return json.encode({
-        ok = true,
-        custom = false,
-        installs = push_sound(bundled_sound_path()),
-    })
-end
-
----The effective sound as base64: the custom WAV when present, otherwise the
----bundled overlay/notification.wav. The client toast plays this data, so a
----missing bundled file answers empty strings instead of an error.
----@param payload string|nil JSON {}
----@return string JSON { ok, custom, name, bytes, data }
+---One WAV as base64 for the client toast preview: the requested name, the
+---selection, or default.wav. Empty strings when the library has no sound.
+---@param payload string|nil JSON { name? }
+---@return string JSON { ok, name, bytes, data }
 local function sound_get_body(payload)
     local request = optional_payload(payload)
     if not request then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
+    if request.name ~= nil and type(request.name) ~= "string" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
     local root = data.root()
     if not root then
         return json.encode({ ok = false, reason = "no-appdata" })
     end
 
-    local wav = path_join(root, "sound.wav")
-    local custom = path_exists(wav)
-    local name = ""
-    local raw = nil
-    if custom then
-        raw = data.read_binary(wav)
-        if type(raw) ~= "string" then
-            return json.encode({ ok = false, reason = "read-failed" })
-        end
-        local meta = data.read_json(path_join(root, "sound.json")) or {}
-        name = type(meta.name) == "string" and meta.name ~= "" and meta.name or "sound.wav"
-    else
-        local bundled = bundled_sound_path()
-        if bundled and path_exists(bundled) then
-            raw = data.read_binary(bundled)
-            if type(raw) ~= "string" then
-                raw = nil
-            end
-        end
-    end
+    -- Seeding on playback too: the client toast may run before the settings
+    -- panel ever opened, and a fresh install should still have default.wav.
+    local source = overlay_source_dir()
+    data.seed_sounds(source and path_join(source, "sounds") or nil)
 
+    local name = data.resolve_sound(request.name)
+    if not name then
+        return json.encode({ ok = true, name = "", bytes = 0, data = "" })
+    end
+    local raw = data.read_binary(path_join(data.sounds_dir(), name))
+    if type(raw) ~= "string" then
+        return json.encode({ ok = true, name = "", bytes = 0, data = "" })
+    end
     return json.encode({
         ok = true,
-        custom = custom,
         name = name,
-        bytes = raw and #raw or 0,
-        data = raw and (base64.encode(raw) or "") or "",
+        bytes = #raw,
+        data = base64.encode(raw) or "",
     })
 end
 
@@ -2102,6 +1868,11 @@ local function data_status_body(payload)
     if not root then
         return json.encode({ ok = false, reason = "no-appdata" })
     end
+
+    -- One-time cleanup of the 0.9.1 mirrors, then drop the folders they leave
+    -- behind. Both are no-ops on a clean 0.9.2 install.
+    data.prune_mirrors()
+    data.prune_games()
 
     local games = data.games()
     local total = 0
@@ -2319,20 +2090,14 @@ end
 
 ---@param payload string|nil
 ---@return string
-function sound_status(payload)
-    return safe_call("sound_status", sound_status_body, payload)
+function sound_list(payload)
+    return safe_call("sound_list", sound_list_body, payload)
 end
 
 ---@param payload string|nil
 ---@return string
-function sound_set(payload)
-    return safe_call("sound_set", sound_set_body, payload)
-end
-
----@param payload string|nil
----@return string
-function sound_reset(payload)
-    return safe_call("sound_reset", sound_reset_body, payload)
+function sound_select(payload)
+    return safe_call("sound_select", sound_select_body, payload)
 end
 
 ---@param payload string|nil
@@ -2587,9 +2352,8 @@ return {
     overlay_migrate_saves = overlay_migrate_saves,
     overlay_migrate_achievements = overlay_migrate_achievements,
     overlay_refresh = overlay_refresh,
-    sound_status = sound_status,
-    sound_set = sound_set,
-    sound_reset = sound_reset,
+    sound_list = sound_list,
+    sound_select = sound_select,
     sound_get = sound_get,
     data_status = data_status,
     data_clear = data_clear,

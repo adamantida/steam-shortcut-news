@@ -30,6 +30,9 @@ local INSTALLS_VERSION = 1
 local VERSION_FILE = "version.json"
 local VERSION_LABEL_LIMIT = 80
 local VERSION_BUILD_LIMIT = 20
+local SOUNDS_DIR = "sounds"
+local SOUND_FILE = "sound.json"
+local DEFAULT_SOUND = "default.wav"
 
 local function trim(text)
     return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
@@ -683,26 +686,30 @@ function M.games()
         local dir = M.game_dir(appid)
         if dir and is_directory(dir) then
             local bytes = 0
+            local has_file = false
             for _, file in ipairs(M.game_files(appid)) do
                 if file.is_file ~= false then
+                    has_file = true
                     bytes = bytes + M.size(file.path)
                 end
             end
-            local meta = M.read_json(path_join(dir, "meta.json")) or {}
-            local entries_count = tonumber(meta.entries) or 0
-            if entries_count == 0 then
-                entries_count = count_entries(M.read_json(path_join(dir, "achievements.json")))
+            if has_file then
+                local meta = M.read_json(path_join(dir, "meta.json")) or {}
+                local entries_count = tonumber(meta.entries) or 0
+                if entries_count == 0 then
+                    entries_count = count_entries(M.read_json(path_join(dir, "achievements.json")))
+                end
+                local name = type(meta.name) == "string" and meta.name ~= "" and meta.name or appid
+                result[#result + 1] = {
+                    -- The frontend types appid as a number; JSON has no integer type,
+                    -- so encode the decimal string back to a Lua number here.
+                    appid = tonumber(appid) or 0,
+                    name = name,
+                    bytes = bytes,
+                    updated = tonumber(meta.updated) or 0,
+                    entries = entries_count,
+                }
             end
-            local name = type(meta.name) == "string" and meta.name ~= "" and meta.name or appid
-            result[#result + 1] = {
-                -- The frontend types appid as a number; JSON has no integer type,
-                -- so encode the decimal string back to a Lua number here.
-                appid = tonumber(appid) or 0,
-                name = name,
-                bytes = bytes,
-                updated = tonumber(meta.updated) or 0,
-                entries = entries_count,
-            }
         end
     end
     return result
@@ -854,6 +861,304 @@ function M.versions()
         end
     end
     return result
+end
+
+---A plain .wav basename from the sounds folder, or nil. Mirrors the overlay's
+---own rule: no path separators, no control characters, .wav extension.
+---@param value any
+---@return string|nil
+local function sound_file_name(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    local name = trim(value)
+    if name == "" or name == "." or name == ".." or #name > 255 then
+        return nil
+    end
+    if string.find(name, "\\", 1, true) or string.find(name, "/", 1, true) then
+        return nil
+    end
+    if string.find(name, "%c") then
+        return nil
+    end
+    if string.sub(string.lower(name), -4) ~= ".wav" then
+        return nil
+    end
+    return name
+end
+
+---Name of a direct child of root, or nil for a nested entry.
+---@param root string
+---@param path string
+---@return string|nil
+local function direct_child(root, path)
+    local relative = relative_to(root, path)
+    if not relative or relative == "" then
+        return nil
+    end
+    if string.find(relative, "\\", 1, true) or string.find(relative, "/", 1, true) then
+        return nil
+    end
+    return relative
+end
+
+---Pick a free name in the sounds folder, so a migration never overwrites an
+---existing preset.
+---@param dir string
+---@param base string
+---@return string
+local function unique_sound_name(dir, base)
+    local candidate = base
+    local index = 2
+    while path_exists(path_join(dir, candidate)) do
+        candidate = string.sub(base, 1, #base - 4) .. "-" .. tostring(index) .. ".wav"
+        index = index + 1
+    end
+    return candidate
+end
+
+---Folder that holds the notification WAVs. Nil without %APPDATA%.
+---@return string|nil
+function M.sounds_dir()
+    local root = M.root()
+    if not root then
+        return nil
+    end
+    return path_join(root, SOUNDS_DIR)
+end
+
+---The selected WAV that actually exists in the sounds folder, or "".
+---@return string
+function M.sound_selected()
+    local root = M.root()
+    local sounds = M.sounds_dir()
+    if not root or not sounds then
+        return ""
+    end
+    local meta = M.read_json(path_join(root, SOUND_FILE))
+    if type(meta) ~= "table" then
+        return ""
+    end
+    local name = sound_file_name(meta.selected)
+    if not name or not path_exists(path_join(sounds, name)) then
+        return ""
+    end
+    return name
+end
+
+---Remember one existing WAV as the notification sound. Returns the canonical
+---name, or nil plus a reason (invalid-name, no-appdata, not-found,
+---write-failed) so the callable can answer precisely.
+---@param name any
+---@return string|nil name, string|nil reason
+function M.select_sound(name)
+    local valid = sound_file_name(name)
+    if not valid then
+        return nil, "invalid-name"
+    end
+    local root = M.root()
+    local sounds = M.sounds_dir()
+    if not root or not sounds then
+        return nil, "no-appdata"
+    end
+    if not path_exists(path_join(sounds, valid)) then
+        return nil, "not-found"
+    end
+    if not M.write_json(path_join(root, SOUND_FILE), { selected = valid }) then
+        return nil, "write-failed"
+    end
+    return valid
+end
+
+---Every .wav directly in the sounds folder, sorted by name.
+---@return table[] { name = string, bytes = number }
+function M.list_sounds()
+    local sounds = M.sounds_dir()
+    if not sounds or not is_directory(sounds) then
+        return {}
+    end
+    local entries = list_recursive(sounds)
+    if not entries then
+        return {}
+    end
+    local result = {}
+    for _, entry in ipairs(entries) do
+        if entry.is_file ~= false then
+            local name = direct_child(sounds, entry.path)
+            if name and sound_file_name(name) then
+                result[#result + 1] = { name = name, bytes = M.size(entry.path) }
+            end
+        end
+    end
+    table.sort(result, function(left, right)
+        return left.name < right.name
+    end)
+    return result
+end
+
+---The WAV to play: the requested name when it exists, otherwise the selection,
+---otherwise default.wav. Nil when the folder has no usable sound.
+---@param requested any
+---@return string|nil
+function M.resolve_sound(requested)
+    local sounds = M.sounds_dir()
+    if not sounds then
+        return nil
+    end
+    if requested ~= nil then
+        local name = sound_file_name(requested)
+        if name and path_exists(path_join(sounds, name)) then
+            return name
+        end
+    end
+    local selected = M.sound_selected()
+    if selected ~= "" then
+        return selected
+    end
+    if path_exists(path_join(sounds, DEFAULT_SOUND)) then
+        return DEFAULT_SOUND
+    end
+    return nil
+end
+
+---Seed the sounds folder from the plugin's overlay/sounds once, then migrate a
+---0.9.1 upload (root sound.wav plus { name, bytes, updated }). An existing
+---sounds folder is never seeded again and no file is overwritten. Returns the
+---number of WAVs copied.
+---@param source_dir string|nil
+---@return number
+function M.seed_sounds(source_dir)
+    local root = M.root()
+    local target = M.sounds_dir()
+    if not root or not target then
+        return 0
+    end
+
+    local copied = 0
+    if not is_directory(target)
+        and type(source_dir) == "string"
+        and source_dir ~= ""
+        and is_directory(source_dir)
+    then
+        if ensure_directory(target) then
+            local entries = list_recursive(source_dir)
+            if entries then
+                for _, entry in ipairs(entries) do
+                    if entry.is_file ~= false then
+                        local name = direct_child(source_dir, entry.path)
+                        if name and sound_file_name(name) then
+                            local destination = path_join(target, name)
+                            if not path_exists(destination) and M.copy_file(entry.path, destination) then
+                                copied = copied + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local legacy = path_join(root, "sound.wav")
+    if path_exists(legacy) then
+        local meta = M.read_json(path_join(root, SOUND_FILE))
+        if type(meta) == "table" and type(meta.selected) ~= "string" then
+            if ensure_directory(target) then
+                local base = sound_file_name(meta.name) or "custom.wav"
+                local name = unique_sound_name(target, base)
+                local destination = path_join(target, name)
+                if M.copy_file(legacy, destination) then
+                    if M.write_json(path_join(root, SOUND_FILE), { selected = name }) then
+                        delete_file(legacy)
+                        copied = copied + 1
+                    else
+                        delete_file(destination)
+                    end
+                end
+            end
+        end
+    end
+    return copied
+end
+
+---Delete the 0.9.1 mirrors: <appid>\overlay.json, <appid>\icons.json and the
+---<appid>\icons folder (with everything in it). One-time cleanup; missing
+---files are skipped. Returns the number of files removed.
+---@return number
+function M.prune_mirrors()
+    local removed = 0
+    for _, appid in ipairs(M.game_ids()) do
+        local dir = M.game_dir(appid)
+        if dir and is_directory(dir) then
+            for _, name in ipairs({ "overlay.json", "icons.json" }) do
+                local path = path_join(dir, name)
+                if path_exists(path) and delete_file(path) then
+                    removed = removed + 1
+                end
+            end
+
+            local icons = path_join(dir, "icons")
+            if is_directory(icons) then
+                local entries = list_recursive(icons)
+                if entries then
+                    local directories = {}
+                    for _, entry in ipairs(entries) do
+                        if entry.is_file == false then
+                            directories[#directories + 1] = entry.path
+                        elseif path_exists(entry.path) and delete_file(entry.path) then
+                            removed = removed + 1
+                        end
+                    end
+                    table.sort(directories, function(left, right)
+                        return #left > #right
+                    end)
+                    for _, path in ipairs(directories) do
+                        delete_directory(path)
+                    end
+                end
+                delete_directory(icons)
+            end
+        end
+    end
+    return removed
+end
+
+---Remove game folders that hold no files at all. Returns how many folders went.
+---@return number
+function M.prune_games()
+    local removed = 0
+    for _, appid in ipairs(M.game_ids()) do
+        local dir = M.game_dir(appid)
+        if dir and is_directory(dir) then
+            local has_file = false
+            for _, file in ipairs(M.game_files(appid)) do
+                if file.is_file ~= false then
+                    has_file = true
+                    break
+                end
+            end
+            if not has_file then
+                local entries = list_recursive(dir)
+                if entries then
+                    local directories = {}
+                    for _, entry in ipairs(entries) do
+                        if entry.is_file == false then
+                            directories[#directories + 1] = entry.path
+                        end
+                    end
+                    table.sort(directories, function(left, right)
+                        return #left > #right
+                    end)
+                    for _, path in ipairs(directories) do
+                        delete_directory(path)
+                    end
+                end
+                if delete_directory(dir) then
+                    removed = removed + 1
+                end
+            end
+        end
+    end
+    return removed
 end
 
 ---Remove one game's mirror (never sound.wav, sound.json or installs.json).

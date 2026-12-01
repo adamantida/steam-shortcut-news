@@ -254,27 +254,31 @@ foreach ($item in $items) {
     }
 }
 
-# The overlay folder ships the built DLLs and the WAV; the Rust source and
-# cargo target directory must not be copied into the Steam plugin.
+# The overlay folder ships the built DLLs and the bundled sound presets; the Rust
+# source and cargo target directory must not be copied into the Steam plugin.
 $overlaySource = Join-Path $SourceRoot 'overlay'
 $overlayDll = Join-Path $overlaySource 'shortcut_news_overlay.dll'
 $overlayLoader = Join-Path $overlaySource 'dxgi.dll'
-$overlayWav = Join-Path $overlaySource 'notification.wav'
-if ((Test-Path -LiteralPath $overlayDll -PathType Leaf) -and (Test-Path -LiteralPath $overlayWav -PathType Leaf)) {
+$overlaySounds = Join-Path $overlaySource 'sounds'
+$soundPresets = @(Get-ChildItem -LiteralPath $overlaySounds -Filter '*.wav' -File -ErrorAction SilentlyContinue)
+if ((Test-Path -LiteralPath $overlayDll -PathType Leaf) -and $soundPresets.Count -gt 0) {
     $overlayStage = Join-Path $stageDir 'overlay'
-    New-Item -ItemType Directory -Path $overlayStage -Force | Out-Null
+    $soundStage = Join-Path $overlayStage 'sounds'
+    New-Item -ItemType Directory -Path $soundStage -Force | Out-Null
     Copy-Item -LiteralPath $overlayDll -Destination $overlayStage -Force
-    Copy-Item -LiteralPath $overlayWav -Destination $overlayStage -Force
+    foreach ($preset in $soundPresets) {
+        Copy-Item -LiteralPath $preset.FullName -Destination $soundStage -Force
+    }
     if (Test-Path -LiteralPath $overlayLoader -PathType Leaf) {
         Copy-Item -LiteralPath $overlayLoader -Destination $overlayStage -Force
-        Write-Host '  copied overlay (overlay DLL, dxgi loader and WAV)'
+        Write-Host "  copied overlay (overlay DLL, dxgi loader and $($soundPresets.Count) sounds)"
     } else {
         Write-Host '  WARNING: overlay\dxgi.dll is missing, so RUNE/CODEX games will not get the in-game overlay.' -ForegroundColor Yellow
         Write-Host '           Build it with: cargo build --workspace --manifest-path overlay/Cargo.toml --release'
         Write-Host '           then copy overlay\target\release\dxgi.dll into overlay\.'
     }
 } else {
-    Write-Host '  skip overlay (build it first with: cargo build --workspace --manifest-path overlay/Cargo.toml --release; copy both DLLs and the WAV into overlay/)' -ForegroundColor DarkGray
+    Write-Host '  skip overlay (build it first with: cargo build --workspace --manifest-path overlay/Cargo.toml --release; copy both DLLs into overlay/; keep overlay/sounds/*.wav)' -ForegroundColor DarkGray
 }
 
 Write-Step 'Checking the staged files'

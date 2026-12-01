@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.1 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.2 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -45,11 +45,11 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 
 | Path | What lives there |
 | --- | --- |
-| `backend/main.lua` | Plugin lifecycle, every frontend callable (29 entries in the returned table), file helpers, SteamID lookup |
+| `backend/main.lua` | Plugin lifecycle, every frontend callable (28 entries in the returned table), file helpers, SteamID lookup |
 | `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
 | `backend/emulators.lua` | Five fixed store paths, newest-file choice, 10 s cache, `stamp` (file times only) |
 | `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
-| `backend/base64.lua` | Base64 encode/decode for the custom notification sound — pure, no I/O |
+| `backend/base64.lua` | Base64 encode for the client toast sound — pure, no I/O |
 | `backend/data.lua` | The plugin's own data root (`%APPDATA%\shcut-news`), atomic JSON/binary writes, installs registry |
 | `frontend/index.tsx` | Plugin entry: route, panel, window hooks, the single placement watcher |
 | `frontend/components/page.tsx` | `/shortcut-news` full page: shortcut list, selection, News/Updates/Achievements tabs |
@@ -101,13 +101,13 @@ log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
-sound_status  sound_set  sound_reset  sound_get
+sound_list  sound_select  sound_get
 data_status  data_clear  data_restore
 version_get  version_set  version_list
 on_frontend_loaded  on_load  on_unload   (Millennium lifecycle, not frontend callables)
 ```
 
-`frontend/core/backend.ts` mirrors the first twenty-six; `overlay.ts`,
+`frontend/core/backend.ts` mirrors the first twenty-five; `overlay.ts`,
 `emulator-fix.ts`, `context.ts`, `api.ts` and `resolve.ts` are their only
 callers. Adding a callable means: Lua function → table entry → `backend.ts`
 binding → caller → test.
@@ -278,6 +278,9 @@ When reviewing (yours or a subagent's) diff:
 - Toast text is laid out, not cut: every text block is a DirectWrite layout with
   wrapping, character trimming and an ellipsis inside an axis-aligned clip
   (`TOAST_W` 340 × `TOAST_H` 108). Never draw toast text with `NO_WRAP`.
+- The notification sound lives only in `%APPDATA%\shcut-news\sounds`; the
+  overlay reads `sound.json` on every toast. Never copy a WAV into `load_dlls`:
+  a stale copy keeps playing after the player changes the sound.
 
 **Millennium / Steam**
 
@@ -350,7 +353,7 @@ is small enough that a wrong parallel split costs more than it saves.
 6. Wait for CI (`gh run watch <id> --exit-status`), then
    `gh release edit vX.Y.Z --notes-file build/release-notes-X.Y.Z.md`.
 7. Verify the release zip contains `overlay/shortcut_news_overlay.dll`,
-   `overlay/dxgi.dll`, `overlay/notification.wav`, `backend/main.lua`,
+   `overlay/dxgi.dll`, `overlay/sounds/default.wav`, `backend/main.lua`,
    `.millennium/Dist/index.js`, `README.md` and `LICENSE`.
 8. Restore any game folder you tested in.
 

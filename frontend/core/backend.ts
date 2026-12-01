@@ -27,10 +27,9 @@ export const overlay_migrate_saves = callable<[{ payload: string }], string>("ov
 export const overlay_migrate_achievements = callable<[{ payload: string }], string>("overlay_migrate_achievements");
 export const overlay_refresh = callable<[{ payload: string }], string>("overlay_refresh");
 
-/** 0.9.0: the custom notification sound, shared by the client toast and the overlay. */
-export const sound_status = callable<[{ payload: string }], string>("sound_status");
-export const sound_set = callable<[{ payload: string }], string>("sound_set");
-export const sound_reset = callable<[{ payload: string }], string>("sound_reset");
+/** 0.9.2: the sound library (%APPDATA%\shcut-news\sounds), shared by the client toast and the overlay. */
+export const sound_list = callable<[{ payload: string }], string>("sound_list");
+export const sound_select = callable<[{ payload: string }], string>("sound_select");
 export const sound_get = callable<[{ payload: string }], string>("sound_get");
 
 /** 0.9.1: the per-shortcut version record the Updates tab keeps. */

@@ -3,16 +3,36 @@
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
 release changed and why, followed by what is next.
 
-## Current: 0.9.1
+## Current: 0.9.2
 
-The Updates tab now reads SteamDB's build feed, so a build number shows up even
-when the developer posted nothing to Steam news; when SteamDB refuses or is
-offline the tab falls back to Steam's feed and says so. A version can be saved
-per shortcut (a label plus the build it belongs to), a newer build adds a dot to
-the tab, and the client shows one neutral toast per build. 0.9.0's data folder
-and custom sound are unchanged.
+The notification sound became a library: `%APPDATA%\shcut-news\sounds` holds the
+presets the plugin ships plus any `.wav` you drop in, and the overlay reads the
+selected file directly — no per-game copy, one choice for every game. The data
+folder stopped duplicating what a game folder already has: the icon manifest, the
+icon cache and `overlay.json` live only in `load_dlls`, stale mirrors and empty
+per-game folders are pruned, and the base64 upload path is gone.
 
 ## Release history
+
+### 0.9.2 — sound library and no duplicated data
+
+- `%APPDATA%\shcut-news\sounds\` is the library: the plugin seeds it once from
+  `overlay\sounds\` (default, two mathwave presets), then never touches it again.
+  Drop any `.wav` in, press refresh in the settings and pick it.
+- `sound_list` / `sound_select` / `sound_get` replace `sound_set`,
+  `sound_status` and `sound_reset`; the 2 MB base64 upload and its validation
+  are gone, and `backend/base64.lua` keeps only `encode` (for the client toast).
+- The overlay reads `sound.json` + `sounds\<selected>` (falling back to
+  `sounds\default.wav`) on every toast. `load_dlls` no longer gets a
+  `notification.wav`; an old copy is deleted on install and on status.
+- Removed the data-folder mirrors: no `overlay.json`, `icons.json` or
+  `icons\` in `%APPDATA%`; a one-time pass deletes the stale ones and prunes
+  empty `<appid>\` folders. `achievements.json`, `meta.json` and
+  `version.json` stay.
+- `overlay_status` registers an existing install, so games set up before 0.9.0
+  finally enter `installs.json` and get the shared sound and settings.
+- The bundled presets are `default.wav`, `mathwave.wav` and
+  `mathwave-2.wav`.
 
 ### 0.9.1 — SteamDB builds, manual versions and update toasts
 

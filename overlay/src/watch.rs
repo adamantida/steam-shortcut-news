@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -110,7 +110,7 @@ fn watch_loop(module_dir: Option<PathBuf>) {
                     state::sample_icon(),
                     true,
                 );
-                play_sound(&module_dir, config.sound);
+                play_sound(config.sound);
             }
             continue;
         }
@@ -191,7 +191,7 @@ fn watch_loop(module_dir: Option<PathBuf>) {
             }
         }
         if shown {
-            play_sound(&module_dir, config.sound);
+            play_sound(config.sound);
         }
     }
 }
@@ -242,9 +242,58 @@ fn pick_newest(candidates: Vec<(SystemTime, PathBuf)>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::pick_newest;
+    use super::{pick_newest, resolve_sound, selected_sound};
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "shcut-news-sound-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sounds")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn selected_sound_accepts_only_plain_wav_names() {
+        assert_eq!(
+            selected_sound(r#"{"selected":"mathwave.wav"}"#).as_deref(),
+            Some("mathwave.wav")
+        );
+        assert_eq!(
+            selected_sound(r#"{"selected":"  default.wav "}"#).as_deref(),
+            Some("default.wav")
+        );
+        assert_eq!(selected_sound(r#"{"selected":"..\\evil.wav"}"#), None);
+        assert_eq!(selected_sound(r#"{"selected":"C:\\temp\\x.wav"}"#), None);
+        assert_eq!(selected_sound(r#"{"selected":"x.mp3"}"#), None);
+        assert_eq!(selected_sound("{}"), None);
+        assert_eq!(selected_sound("not json"), None);
+    }
+
+    #[test]
+    fn resolve_sound_prefers_the_selection_then_default() {
+        let root = temp_root("resolve");
+        let sounds = root.join("sounds");
+        std::fs::write(sounds.join("default.wav"), b"RIFF").unwrap();
+        assert_eq!(resolve_sound(&root), Some(sounds.join("default.wav")));
+
+        std::fs::write(sounds.join("mathwave.wav"), b"RIFF").unwrap();
+        std::fs::write(root.join("sound.json"), r#"{"selected":"mathwave.wav"}"#).unwrap();
+        assert_eq!(resolve_sound(&root), Some(sounds.join("mathwave.wav")));
+
+        // A selection that no longer exists falls back instead of going silent.
+        std::fs::write(root.join("sound.json"), r#"{"selected":"gone.wav"}"#).unwrap();
+        assert_eq!(resolve_sound(&root), Some(sounds.join("default.wav")));
+
+        // Neither the selection nor default.wav: no sound at all.
+        std::fs::remove_file(sounds.join("default.wav")).unwrap();
+        assert_eq!(resolve_sound(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn newest_achievement_store_wins() {
@@ -255,15 +304,49 @@ mod tests {
     }
 }
 
-fn play_sound(module_dir: &Option<PathBuf>, enabled: bool) {
+/// The plugin's own data root (%APPDATA%\shcut-news), where the sound library
+/// lives. The overlay keeps no copy next to itself: one file plays in every game.
+fn data_root() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    if appdata.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(appdata).join("shcut-news"))
+}
+
+/// The `selected` field of sound.json, but only as a plain .wav file name: a
+/// hand-edited file must not be able to point outside the sounds folder.
+fn selected_sound(json: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let name = value.get("selected")?.as_str()?.trim();
+    let file = Path::new(name).file_name()?.to_str()?;
+    if file != name || !file.to_ascii_lowercase().ends_with(".wav") {
+        return None;
+    }
+    Some(file.to_string())
+}
+
+/// The WAV to play: the selected preset, otherwise default.wav.
+fn resolve_sound(root: &Path) -> Option<PathBuf> {
+    let sounds = root.join("sounds");
+    if let Ok(text) = std::fs::read_to_string(root.join("sound.json")) {
+        if let Some(name) = selected_sound(&text) {
+            let candidate = sounds.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let fallback = sounds.join("default.wav");
+    fallback.is_file().then_some(fallback)
+}
+
+fn play_sound(enabled: bool) {
     if !enabled {
         return;
     }
-    let Some(dir) = module_dir else { return };
-    let path = dir.join("notification.wav");
-    if !path.is_file() {
-        return;
-    }
+    let Some(root) = data_root() else { return };
+    let Some(path) = resolve_sound(&root) else { return };
     let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
         let _ = PlaySoundW(PCWSTR(wide.as_ptr()), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);

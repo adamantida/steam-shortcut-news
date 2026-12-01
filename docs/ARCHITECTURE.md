@@ -372,9 +372,11 @@ empty record is never reported as "up to date".
 Steam's overlay never sees emulator unlocks, so the plugin ships its own
 in-process renderer. It is installed per game from the achievements panel.
 
-- The panel copies `shortcut_news_overlay.dll`, `notification.wav` and
-  `overlay.json` into `steam_settings\load_dlls` and, when the emulator has no
-  `load_dlls` hook, `dxgi.dll` next to the game exe.
+- The panel copies `shortcut_news_overlay.dll` and `overlay.json` into
+  `steam_settings\load_dlls` and, when the emulator has no `load_dlls` hook,
+  `dxgi.dll` next to the game exe. The notification sound is **not** copied:
+  the overlay reads it from the plugin data folder (see below), so one choice
+  applies to every game.
 - The loader is used for RUNE, CODEX and the regular Goldberg build. It forwards
   all 20 system `dxgi.dll` exports, loads the overlay from `load_dlls` (falling
   back to the exe folder, because RE Engine copies `dxgi.dll` into `_storage_`)
@@ -441,25 +443,28 @@ game reinstall and must not live inside the game folder:
 
 ```text
 %APPDATA%\shcut-news\
-├─ sound.wav              custom notification sound; absent means the bundled one
-├─ sound.json             { name, bytes, updated } for the settings panel
-├─ installs.json          appid -> { exePath, loadDir, updated }
+├─ sound.json            { selected: "<file name>" } — the active notification sound
+├─ sounds\               the library: bundled presets + any .wav the player drops in
+├─ installs.json         appid -> { exePath, loadDir, updated }
 └─ <appid>\
-   ├─ achievements.json   earned map in Goldberg's format (backup and display)
-   ├─ meta.json           { name, appid, steamAppId, updated, entries }
-   ├─ icons.json          copy of the manifest last written to load_dlls
-   ├─ icons\<apiname>.<ext>
-   ├─ overlay.json        mirror of the per-game overlay config
-   └─ version.json        label, buildId, checkedAt, notifiedBuild (0.9.1)
+   ├─ achievements.json  earned map in Goldberg's format (backup and display)
+   ├─ meta.json          { name, appid, steamAppId, updated, entries }
+   └─ version.json       label, buildId, checkedAt, notifiedBuild
 ```
 
-The folder is a mirror and a backup, never the file an emulator reads: the
-schema the game needs stays in `steam_settings\achievements.json` and the
-overlay still reads `load_dlls\overlay.json`. When every emulator store is
-empty, `read_emulator_achievements` answers from `achievements.json` with
-`source: "plugin"` and `cached: true`, so the panel can show the last known
-progress and `data_restore` can write it back into the Goldberg store.
-Removing the overlay never deletes this folder.
+Nothing here is duplicated in a game folder. The overlay reads `sound.json` and
+plays `sounds\<selected>` (falling back to `sounds\default.wav`) directly, so
+changing the sound needs no reinstall and no per-game copy. The icon manifest,
+the icon cache and `overlay.json` live only in `load_dlls`; the panel re-syncs
+the art from Steam when it opens a game, so a mirror would only be stale data.
+
+The folder is a backup and a display source, never the file an emulator reads:
+the schema the game needs stays in `steam_settings\achievements.json`. When
+every emulator store is empty, `read_emulator_achievements` answers from
+`achievements.json` with `source: "plugin"` and `cached: true`, so the panel can
+show the last known progress and `data_restore` can write it back into the
+Goldberg store. Removing the overlay never deletes this folder, and empty game
+folders are pruned automatically.
 
 ## 10. Security and privacy
 

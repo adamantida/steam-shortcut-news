@@ -2157,20 +2157,12 @@ local function test_base64(report)
     end
 
     local bytes = "Man" .. string.char(0, 255, 128)
-    local encoded = codec.encode(bytes)
-    report("base64 round-trips binary bytes", codec.decode(encoded) == bytes, tostring(encoded))
-    report("base64 uses the standard alphabet", encoded == "TWFuAP+A", tostring(encoded))
-    report("base64 ignores CRLF and spaces", codec.decode("TW\r\nFu AP+A") == bytes)
-    report("base64 rejects a bad alphabet", codec.decode("TWFu!!!!") == nil)
-    report("base64 rejects a broken length", codec.decode("TWF") == nil)
-    report(
-        "base64 rejects broken padding",
-        codec.decode("TQ=") == nil and codec.decode("TQ===") == nil and codec.decode("TQ==x") == nil
-    )
-    report("base64 rejects non-canonical tail bits", codec.decode("TR==") == nil)
-    report("base64 decodes an empty string", codec.decode("") == "")
-    report("base64 decoded_length matches the payload", codec.decoded_length("TWFu") == 3)
-    report("base64 rejects a non-string", codec.decode(nil) == nil and codec.encode(nil) == nil)
+    report("base64 encodes binary bytes", codec.encode(bytes) == "TWFuAP+A", tostring(codec.encode(bytes)))
+    report("base64 pads one leftover byte", codec.encode("M") == "TQ==")
+    report("base64 pads two leftover bytes", codec.encode("Ma") == "TWE=")
+    report("base64 encodes an empty string", codec.encode("") == "")
+    report("base64 rejects a non-string", codec.encode(nil) == nil)
+    report("base64 no longer decodes", codec.decode == nil and codec.decoded_length == nil)
 end
 
 ---2.aa Plugin data root (#27) and custom sound (#28): the mirror under
@@ -2209,6 +2201,8 @@ local function test_plugin_data(report, support)
     local store_path = join(APPDATA, "Goldberg SteamEmu Saves", appid, "achievements.json")
 
     local BUNDLED_WAV = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(9), 32)
+    local EXTRA_WAV = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(7), 16)
+    local LEGACY_WAV = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(5), 24)
 
     local files = {
         [game_a_exe] = "MZ",
@@ -2216,7 +2210,8 @@ local function test_plugin_data(report, support)
         [game_b_exe] = "MZ",
         [join(game_b_dir, "steam_api64.dll")] = "MZ emulator with load_dlls hook",
         [join(OVERLAY_SRC, "shortcut_news_overlay.dll")] = "MZ overlay dll",
-        [join(OVERLAY_SRC, "notification.wav")] = BUNDLED_WAV,
+        [join(OVERLAY_SRC, "sounds", "default.wav")] = BUNDLED_WAV,
+        [join(OVERLAY_SRC, "sounds", "extra.wav")] = EXTRA_WAV,
         [join(OVERLAY_SRC, "dxgi.dll")] = "MZ loader",
     }
     local dirs = {}
@@ -2254,6 +2249,7 @@ local function test_plugin_data(report, support)
     mark_dir(game_b_settings)
     mark_dir(game_b_load)
     mark_dir(OVERLAY_SRC)
+    mark_dir(join(OVERLAY_SRC, "sounds"))
     mark_dir(BACKEND)
 
     local function list_recursive(root)
@@ -2488,9 +2484,8 @@ local function test_plugin_data(report, support)
 
         for _, name in ipairs({
             "overlay_refresh",
-            "sound_status",
-            "sound_set",
-            "sound_reset",
+            "sound_list",
+            "sound_select",
             "sound_get",
             "data_status",
             "data_clear",
@@ -2502,6 +2497,7 @@ local function test_plugin_data(report, support)
             report("main exports " .. name, type(main[name]) == "function")
         end
 
+        -- Sound library (#28, 0.9.2): one shared folder, no per-game copies.
         local saved_status_getenv = utils.getenv
         local saved_status_os_getenv = os.getenv
         utils.getenv = function()
@@ -2510,97 +2506,172 @@ local function test_plugin_data(report, support)
         os.getenv = function()
             return nil
         end
-        local no_root = answer(main.sound_status("{}"))
+        local no_root = answer(main.sound_list("{}"))
         utils.getenv = saved_status_getenv
         os.getenv = saved_status_os_getenv
         report(
-            "sound_status reports a missing data root",
+            "sound_list reports a missing data root",
             no_root.ok == false and no_root.reason == "no-appdata",
             encoded(no_root)
         )
 
-        local status = answer(main.sound_status("{}"))
+        -- Playback seeds the library even when the settings panel never opened.
+        local boot_audio = answer(main.sound_get("{}"))
         report(
-            "sound_status starts without a custom sound",
-            status.ok == true and status.custom == false and status.installs == 1,
-            encoded(status)
+            "sound_get seeds the library on first playback",
+            boot_audio.ok == true and boot_audio.name == "default.wav"
+                and files[join(ROOT, "sounds", "default.wav")] == BUNDLED_WAV,
+            encoded(boot_audio)
         )
 
-        local wav = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(1), 64)
-        local wav_base64 = b64.encode(wav)
-        local set = answer(main.sound_set(encoded({
-            data = wav_base64,
-            name = join("C:", "Music", "Custom Sound.wav"),
-        })))
+        local listed = answer(main.sound_list("{}"))
+        local names = {}
+        for _, sound in ipairs(listed.sounds or {}) do
+            names[#names + 1] = sound.name
+        end
         report(
-            "sound_set accepts a WAV",
-            set.ok == true and set.custom == true and set.bytes == #wav and set.installs == 1,
-            encoded(set)
+            "sound_list seeds the shipped presets",
+            listed.ok == true and listed.dir == join(ROOT, "sounds")
+                and #names == 2 and names[1] == "default.wav" and names[2] == "extra.wav",
+            encoded(listed)
         )
-        report("sound_set stores the exact bytes", files[join(ROOT, "sound.wav")] == wav)
-        report("sound_set copies into the install", files[join(game_a_load, "notification.wav")] == wav)
-        report("sound_set keeps the basename", set.name == "Custom Sound.wav", tostring(set.name))
+        report(
+            "sound_list reports the WAV sizes",
+            listed.sounds[1].bytes == #BUNDLED_WAV and listed.sounds[2].bytes == #EXTRA_WAV,
+            encoded(listed)
+        )
+        report("sound_list starts without a selection", listed.selected == "", encoded(listed))
 
-        local got = answer(main.sound_get("{}"))
+        -- Seeding is one-shot: an existing folder is never touched.
+        files[join(ROOT, "sounds", "default.wav")] = "user-bytes"
+        answer(main.sound_list("{}"))
         report(
-            "sound_get returns the custom sound",
-            got.ok == true and got.custom == true and got.data == wav_base64 and got.bytes == #wav,
-            encoded(got)
+            "sound_list never overwrites an existing WAV",
+            files[join(ROOT, "sounds", "default.wav")] == "user-bytes"
+        )
+        files[join(ROOT, "sounds", "default.wav")] = BUNDLED_WAV
+
+        local selected = answer(main.sound_select(encoded({ name = "extra.wav" })))
+        report(
+            "sound_select stores a valid name",
+            selected.ok == true and selected.selected == "extra.wav",
+            encoded(selected)
+        )
+        local stored = json_decode(files[join(ROOT, "sound.json")]) or {}
+        report("sound_select writes sound.json", stored.selected == "extra.wav", files[join(ROOT, "sound.json")])
+        local listed_selected = answer(main.sound_list("{}"))
+        report(
+            "sound_list reports the selection",
+            listed_selected.selected == "extra.wav",
+            encoded(listed_selected)
         )
 
-        local status2 = answer(main.sound_status("{}"))
+        local traversal = answer(main.sound_select(encoded({ name = "../x.wav" })))
         report(
-            "sound_status reports the custom sound",
-            status2.custom == true and status2.name == "Custom Sound.wav" and status2.bytes == #wav,
-            encoded(status2)
+            "sound_select rejects a path",
+            traversal.ok == false and traversal.reason == "invalid-name",
+            encoded(traversal)
+        )
+        local mp3 = answer(main.sound_select(encoded({ name = "x.mp3" })))
+        report(
+            "sound_select rejects a non-WAV",
+            mp3.ok == false and mp3.reason == "invalid-name",
+            encoded(mp3)
+        )
+        local control = answer(main.sound_select(encoded({ name = "bad" .. string.char(1) .. ".wav" })))
+        report(
+            "sound_select rejects control characters",
+            control.ok == false and control.reason == "invalid-name",
+            encoded(control)
+        )
+        local absent = answer(main.sound_select(encoded({ name = "gone.wav" })))
+        report(
+            "sound_select rejects a missing file",
+            absent.ok == false and absent.reason == "not-found",
+            encoded(absent)
+        )
+        local no_name = answer(main.sound_select("{}"))
+        report(
+            "sound_select rejects a missing name",
+            no_name.ok == false and no_name.reason == "invalid-request",
+            encoded(no_name)
+        )
+        report(
+            "rejected selections leave the choice alone",
+            (json_decode(files[join(ROOT, "sound.json")]) or {}).selected == "extra.wav"
         )
 
-        local png = string.char(137) .. "PNG" .. string.rep(string.char(0), 32)
-        local not_wav = answer(main.sound_set(encoded({ data = b64.encode(png), name = "x.png" })))
-        report("sound_set rejects a PNG", not_wav.ok == false and not_wav.reason == "not-wav", encoded(not_wav))
-        local broken = answer(main.sound_set(encoded({ data = "!!!!", name = "x.wav" })))
+        local selected_audio = answer(main.sound_get("{}"))
         report(
-            "sound_set rejects broken base64",
-            broken.ok == false and broken.reason == "bad-base64",
-            encoded(broken)
+            "sound_get returns the selected WAV",
+            selected_audio.ok == true and selected_audio.name == "extra.wav"
+                and selected_audio.bytes == #EXTRA_WAV and selected_audio.data == b64.encode(EXTRA_WAV),
+            encoded(selected_audio)
         )
-        local big = answer(main.sound_set(encoded({ data = string.rep("AAAA", 700000), name = "big.wav" })))
-        report("sound_set rejects a sound over 2 MB", big.ok == false and big.reason == "too-big", encoded(big))
-        local long_name = answer(main.sound_set(encoded({ data = wav_base64, name = string.rep("a", 121) })))
+        local named_audio = answer(main.sound_get(encoded({ name = "default.wav" })))
         report(
-            "sound_set rejects a long name",
-            long_name.ok == false and long_name.reason == "invalid-request",
-            encoded(long_name)
+            "sound_get returns a requested WAV",
+            named_audio.ok == true and named_audio.name == "default.wav"
+                and named_audio.data == b64.encode(BUNDLED_WAV),
+            encoded(named_audio)
         )
-        report("rejected sounds leave the stored one alone", files[join(ROOT, "sound.wav")] == wav)
+        local fallback_audio = answer(main.sound_get(encoded({ name = "gone.wav" })))
+        report(
+            "sound_get falls back to the selection",
+            fallback_audio.ok == true and fallback_audio.name == "extra.wav",
+            encoded(fallback_audio)
+        )
 
-        local reset = answer(main.sound_reset("{}"))
+        -- 0.9.1 upload migration: root sound.wav plus { name, bytes, updated }.
+        files[join(ROOT, "sound.wav")] = LEGACY_WAV
+        files[join(ROOT, "sound.json")] = encoded({ name = "My Sound.wav", bytes = #LEGACY_WAV, updated = 1 })
+        local migrated = answer(main.sound_list("{}"))
+        local migrated_name = (json_decode(files[join(ROOT, "sound.json")]) or {}).selected
         report(
-            "sound_reset removes the custom sound",
-            reset.ok == true and reset.custom == false
-                and files[join(ROOT, "sound.wav")] == nil
-                and files[join(ROOT, "sound.json")] == nil,
-            encoded(reset)
+            "sound_list migrates the 0.9.1 upload",
+            migrated.ok == true and migrated.selected == "My Sound.wav"
+                and files[join(ROOT, "sounds", "My Sound.wav")] == LEGACY_WAV
+                and files[join(ROOT, "sound.wav")] == nil,
+            encoded(migrated)
         )
+        report("the migration records the new selection", migrated_name == "My Sound.wav", tostring(migrated_name))
+
+        files[join(ROOT, "sound.wav")] = LEGACY_WAV
+        files[join(ROOT, "sound.json")] = encoded({ name = "../evil.wav", bytes = #LEGACY_WAV, updated = 2 })
+        local migrated_bad = answer(main.sound_list("{}"))
         report(
-            "sound_reset restores the bundled sound",
-            files[join(game_a_load, "notification.wav")] == BUNDLED_WAV
+            "sound_list sanitises a bad legacy name",
+            migrated_bad.ok == true and migrated_bad.selected == "custom.wav"
+                and files[join(ROOT, "sounds", "custom.wav")] == LEGACY_WAV
+                and files[join(ROOT, "sound.wav")] == nil,
+            encoded(migrated_bad)
         )
-        local bundled = answer(main.sound_get("{}"))
+
+        -- A selection whose file disappears still resolves to default.wav.
+        files[join(ROOT, "sounds", "custom.wav")] = nil
+        files[join(ROOT, "sound.json")] = encoded({ selected = "custom.wav" })
+        local default_audio = answer(main.sound_get("{}"))
         report(
-            "sound_get falls back to the bundled sound",
-            bundled.ok == true and bundled.custom == false and bundled.bytes == #BUNDLED_WAV
-                and bundled.data == b64.encode(BUNDLED_WAV),
-            encoded(bundled)
+            "sound_get falls back to default.wav",
+            default_audio.ok == true and default_audio.name == "default.wav"
+                and default_audio.data == b64.encode(BUNDLED_WAV),
+            encoded(default_audio)
         )
-        files[join(OVERLAY_SRC, "notification.wav")] = nil
-        local missing = answer(main.sound_get("{}"))
+
+        -- Empty library: no selection and no default.
+        files[join(ROOT, "sounds", "default.wav")] = nil
+        files[join(ROOT, "sounds", "extra.wav")] = nil
+        files[join(ROOT, "sounds", "My Sound.wav")] = nil
+        files[join(ROOT, "sound.json")] = nil
+        local empty_audio = answer(main.sound_get("{}"))
         report(
-            "sound_get answers empty when no sound exists",
-            missing.ok == true and missing.custom == false and missing.bytes == 0 and missing.data == "",
-            encoded(missing)
+            "sound_get answers empty without a library",
+            empty_audio.ok == true and empty_audio.name == "" and empty_audio.bytes == 0 and empty_audio.data == "",
+            encoded(empty_audio)
         )
-        files[join(OVERLAY_SRC, "notification.wav")] = BUNDLED_WAV
+        files[join(ROOT, "sounds", "default.wav")] = BUNDLED_WAV
+        files[join(ROOT, "sounds", "extra.wav")] = EXTRA_WAV
+        files[join(ROOT, "sound.json")] = encoded({ selected = "extra.wav" })
 
         local config_path = join(game_a_load, "overlay.json")
         files[config_path] = encoded({ enabled = true, sound = true, gameName = "Data Game", volume = 0.5, testSeq = 3 })
@@ -2784,6 +2855,8 @@ local function test_plugin_data(report, support)
             data_module.read_json(join(game_dir, "achievements.json")) ~= nil
         )
 
+        -- 0.9.2: the install no longer copies a WAV and the data mirrors are gone.
+        files[join(game_b_load, "notification.wav")] = "stale-wav"
         data_module.write_json(join(b_dir, "icons.json"), { icons = {} })
         data_module.write_binary(join(b_dir, "icons", "a.png"), "png-bytes")
         local installed = answer(main.overlay_install(encoded({
@@ -2798,29 +2871,18 @@ local function test_plugin_data(report, support)
             installed.ok == true and data_module.installs()[b_appid] ~= nil,
             encoded(installed)
         )
+        report("overlay_install deletes the stale WAV", files[join(game_b_load, "notification.wav")] == nil)
         report(
-            "overlay_install mirrors overlay.json",
-            data_module.read_json(join(b_dir, "overlay.json")) ~= nil
+            "overlay_install leaves the data mirror alone",
+            files[join(b_dir, "overlay.json")] == nil
+                and files[join(b_dir, "icons.json")] ~= nil
+                and files[join(b_dir, "icons", "a.png")] == "png-bytes"
         )
         report(
-            "overlay_install restores the icon copy",
-            files[join(game_b_load, "icons.json")] ~= nil and files[join(game_b_load, "icons", "a.png")] == "png-bytes"
+            "overlay_install does not restore the icon copy",
+            files[join(game_b_load, "icons.json")] == nil
         )
-        report("overlay_install reports the bundled sound", installed.soundCustom == false, encoded(installed))
-
-        main.sound_set(encoded({ data = wav_base64, name = "Custom.wav" }))
-        local installed_custom = answer(main.overlay_install(encoded({
-            exePath = game_b_exe,
-            appid = b_appid,
-            steamAppId = b_steam_appid,
-            gameName = "Install Game",
-            sound = true,
-        })))
-        report(
-            "overlay_install copies the custom sound",
-            installed_custom.soundCustom == true and files[join(game_b_load, "notification.wav")] == wav,
-            encoded(installed_custom)
-        )
+        report("overlay_install has no soundCustom field", installed.soundCustom == nil, encoded(installed))
 
         files[join(game_b_load, "icons", "b.jpg")] = "jpg-bytes"
         local icons = answer(main.overlay_icons(encoded({
@@ -2831,8 +2893,26 @@ local function test_plugin_data(report, support)
             },
         })))
         report("overlay_icons writes the manifest", icons.ok == true, encoded(icons))
-        report("overlay_icons mirrors the manifest", files[join(b_dir, "icons.json")] ~= nil)
-        report("overlay_icons mirrors the cached art", files[join(b_dir, "icons", "b.jpg")] == "jpg-bytes")
+        report(
+            "overlay_icons writes the load_dlls manifest",
+            files[join(game_b_load, "icons.json")] ~= nil
+        )
+        report(
+            "overlay_icons keeps no data mirror",
+            files[join(b_dir, "icons", "b.jpg")] == nil
+                and files[join(b_dir, "icons", "a.png")] == "png-bytes"
+        )
+
+        -- A reinstall must clean a WAV a previous version left behind.
+        files[join(game_b_load, "notification.wav")] = "stale-wav"
+        main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        }))
+        report("overlay_install cleans a WAV on reinstall", files[join(game_b_load, "notification.wav")] == nil)
 
         local removed = answer(main.overlay_remove(encoded({ exePath = game_b_exe })))
         report(
@@ -2840,7 +2920,16 @@ local function test_plugin_data(report, support)
             removed.ok == true and data_module.installs()[b_appid] == nil,
             encoded(removed)
         )
-        report("overlay_remove keeps the data mirror", files[join(b_dir, "overlay.json")] ~= nil)
+        report("overlay_remove deletes the stale WAV", files[join(game_b_load, "notification.wav")] == nil)
+
+        -- overlay_status adopts an existing install into the registry.
+        files[join(game_b_load, "shortcut_news_overlay.dll")] = "MZ overlay dll"
+        local status = answer(main.overlay_status(encoded({ exePath = game_b_exe, appid = b_appid })))
+        report(
+            "overlay_status registers an existing install",
+            status.ok == true and status.dllPresent == true and data_module.installs()[b_appid] ~= nil,
+            encoded(status)
+        )
 
         -- Version storage (#29): one version.json per game folder.
         local version_missing = answer(main.version_get(encoded({ appid = appid })))
@@ -2980,6 +3069,61 @@ local function test_plugin_data(report, support)
             encoded(no_root_version)
         )
 
+        -- 0.9.2 cleanup: stale mirrors are deleted, then empty folders pruned.
+        local stale_appid = "3221911850"
+        local stale_dir = join(ROOT, stale_appid)
+        data_module.write_json(join(stale_dir, "achievements.json"), { a = { earned = true, earned_time = 1 } })
+        data_module.update_meta(stale_appid, { name = "Stale Game", entries = 1 })
+        data_module.write_json(join(stale_dir, "version.json"), { label = "1.0", buildId = "1" })
+        data_module.write_json(join(stale_dir, "overlay.json"), { enabled = true })
+        data_module.write_json(join(stale_dir, "icons.json"), { icons = {} })
+        data_module.write_binary(join(stale_dir, "icons", "old.png"), "old-png")
+
+        local empty_appid = "3221911851"
+        local empty_dir = join(ROOT, empty_appid)
+        mark_dir(empty_dir)
+        dirs[join(empty_dir, "icons")] = true
+
+        local only_mirror_appid = "3221911852"
+        local only_mirror_dir = join(ROOT, only_mirror_appid)
+        data_module.write_json(join(only_mirror_dir, "overlay.json"), { enabled = true })
+        data_module.write_json(join(only_mirror_dir, "icons.json"), { icons = {} })
+        data_module.write_binary(join(only_mirror_dir, "icons", "a.png"), "png-bytes")
+
+        local cleaned_state = answer(main.data_status("{}"))
+        local cleaned_ids = {}
+        for _, game in ipairs(cleaned_state.games or {}) do
+            cleaned_ids[game.appid] = true
+        end
+        report(
+            "data_status deletes the stale mirrors",
+            files[join(stale_dir, "overlay.json")] == nil
+                and files[join(stale_dir, "icons.json")] == nil
+                and files[join(stale_dir, "icons", "old.png")] == nil
+                and dirs[join(stale_dir, "icons")] == nil,
+            encoded(cleaned_state)
+        )
+        report(
+            "data_status keeps the real copy",
+            files[join(stale_dir, "achievements.json")] ~= nil
+                and files[join(stale_dir, "meta.json")] ~= nil
+                and files[join(stale_dir, "version.json")] ~= nil
+                and cleaned_ids[tonumber(stale_appid)] == true,
+            encoded(cleaned_state)
+        )
+        report(
+            "data_status prunes an empty game folder",
+            dirs[empty_dir] == nil and cleaned_ids[tonumber(empty_appid)] == nil
+        )
+        report(
+            "data_status prunes a mirrors-only game folder",
+            dirs[only_mirror_dir] == nil and cleaned_ids[tonumber(only_mirror_appid)] == nil
+        )
+        report("data.prune_games is a no-op on a clean tree", data_module.prune_games() == 0)
+        mark_dir(empty_dir)
+        dirs[join(empty_dir, "icons")] = true
+        report("data.prune_games counts removed folders", data_module.prune_games() == 1)
+
         local cleared_all = answer(main.data_clear("{}"))
         report(
             "data_clear can remove every game",
@@ -2987,7 +3131,11 @@ local function test_plugin_data(report, support)
             encoded(cleared_all)
         )
         report("data_clear leaves the install registry", next(data_module.installs()) ~= nil)
-        report("data_clear leaves the custom sound", files[join(ROOT, "sound.wav")] == wav)
+        report(
+            "data_clear leaves the sound library",
+            files[join(ROOT, "sounds", "default.wav")] == BUNDLED_WAV
+                and files[join(ROOT, "sounds", "extra.wav")] == EXTRA_WAV
+        )
     end)
 
     io.open = saved_io_open
