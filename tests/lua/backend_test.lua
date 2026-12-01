@@ -2,9 +2,9 @@
 ---
 ---Every check runs on stubbed modules, so no Steam install or user folder is
 ---touched. Covered here:
----* steam.lua: negative TTL for 401 (60 s, no HTTP call inside it), ?key=
----  redaction in logs/cache keys/failure bodies, eviction at MAX_ENTRIES and the
----  cache-generation guard from #11.
+---* steam.lua: negative TTL for 401 (60 s, no HTTP call inside it), per-key
+---  cache entries with ?key= redaction in logs/failure bodies, eviction at
+---  MAX_ENTRIES and the cache-generation guard from #11.
 ---* emulators.lua: newest store wins, priority tie-break, unknown file times
 ---  (missing fs.last_write_time, errors, zero/negative), paths with mtimeKnown
 ---  and the change stamp (#15, #17, #19).
@@ -432,8 +432,8 @@ local function env_stub(appdata, public)
     end
 end
 
--- 1. Steam negative cache: 401 is remembered for exactly 60 s, keyless cache
--- keys and redacted logs / bodies (#19, #11-adjacent).
+-- 1. Steam negative cache: 401 is remembered for exactly 60 s per API key,
+-- and logs / bodies stay redacted (#19, #11-adjacent).
 local function test_steam_negative_ttl(report, support)
     support.use_clock(1000)
     local clock = support.clock
@@ -479,17 +479,43 @@ local function test_steam_negative_ttl(report, support)
     local other_key = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=730&key=OTHERSECRET"
     local third = steam.request(other_key)
     report(
-        "the cache key ignores ?key=, so another key hits the same 401 entry",
-        http.calls == 1 and third.cached == true,
-        "calls=" .. tostring(http.calls)
+        "another API key is a cache miss, so one account never sees another's 401",
+        http.calls == 2 and third.cached == false and third.status == 401,
+        "calls=" .. tostring(http.calls) .. " cached=" .. tostring(third.cached)
+    )
+
+    local fourth = steam.request(other_key)
+    report(
+        "the 401 entry is remembered per key",
+        http.calls == 2 and fourth.cached == true and fourth.status == 401,
+        "calls=" .. tostring(http.calls) .. " cached=" .. tostring(fourth.cached)
     )
 
     clock.now = 1060
-    local fourth = steam.request(url)
+    local fifth = steam.request(url)
     report(
         "a 401 entry expires after exactly 60 s",
-        http.calls == 2 and fourth.cached == false,
-        "calls=" .. tostring(http.calls) .. " cached=" .. tostring(fourth.cached)
+        http.calls == 3 and fifth.cached == false,
+        "calls=" .. tostring(http.calls) .. " cached=" .. tostring(fifth.cached)
+    )
+
+    -- The owned-games answer is the security-relevant case: account A's cache
+    -- entry must never be served to account B.
+    http.handler = function(request_url)
+        return { status = 200, body = request_url }
+    end
+    local owned_a = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key=KEYA&steamid=1"
+    local owned_b = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key=KEYB&steamid=1"
+    local first_owned = steam.request(owned_a)
+    local before_owned = http.calls
+    local second_owned = steam.request(owned_b)
+    report(
+        "a positive answer is cached per key as well",
+        first_owned.ok == true
+            and second_owned.ok == true
+            and http.calls == before_owned + 1
+            and second_owned.body ~= first_owned.body,
+        "calls=" .. tostring(http.calls - before_owned)
     )
 
     local leaked = false
@@ -1357,7 +1383,146 @@ local function test_emulator_schema_location(report)
     restore(saved)
 end
 
--- 9. #15: utils first, CRT io/os fallback for old builds and non-ASCII paths.
+-- 9. A bare steam_api64.dll in a sibling library folder does not prove that
+-- the emulator owns it: returning it would write the schema into another game.
+-- A sibling that carries steam_settings still wins.
+local function test_emulator_dll_ownership(report)
+    local STEAM_ID = "1771300"
+    local SHORTCUT_ID = "999002"
+    local LIBRARY = "C:\\Library"
+    local GAME_DIR = LIBRARY .. "\\MyGame"
+    local EXE = GAME_DIR .. "\\Game.exe"
+    local SIBLING = LIBRARY .. "\\OtherGame"
+    local SIBLING_DLL = SIBLING .. "\\steam_api64.dll"
+    local SIBLING_SETTINGS = SIBLING .. "\\steam_settings"
+    local SIBLING_SCHEMA = SIBLING_SETTINGS .. "\\achievements.json"
+
+    local state = {
+        exists = { [EXE] = true, [SIBLING_DLL] = true },
+        created = {},
+        writes = {},
+    }
+
+    local saved = world({
+        fs = fs_stub({
+            exists = function(path)
+                return state.exists[path] == true
+            end,
+            list = function(dir)
+                if dir == LIBRARY then
+                    return {
+                        { path = GAME_DIR, is_directory = true },
+                        { path = SIBLING, is_directory = true },
+                    }
+                end
+                return {}
+            end,
+            create_directories = function(path)
+                state.created[#state.created + 1] = path
+                state.exists[path] = true
+                return true
+            end,
+        }),
+        json = json_stub(),
+        logger = quiet_logger(),
+        millennium = {
+            ready = function() end,
+            steam_path = function()
+                return "C:/Steam"
+            end,
+        },
+        steam = {
+            request = function()
+                return {}
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        emulators = {
+            read = function()
+                return { source = "", entries = 0, earned = {}, sources = {} }
+            end,
+            paths = function()
+                return {}
+            end,
+            stamp = function()
+                return { mtime = 0, source = "", sources = {} }
+            end,
+            clear_cache = function()
+                return 0
+            end,
+        },
+        utils = utils_stub({
+            getenv = env_stub("C:/App", "C:/Pub"),
+            read_file = function()
+                return nil
+            end,
+            write_file = function(path, contents)
+                state.writes[#state.writes + 1] = { path = path, contents = contents }
+                state.exists[path] = true
+                return true
+            end,
+        }),
+    })
+
+    local loaded, main = pcall(require, "main")
+    if not loaded then
+        restore(saved)
+        report("loads: backend/main.lua for the DLL ownership test", false, main)
+        return
+    end
+
+    local bare = main.emulator_probe({
+        shortcutAppId = SHORTCUT_ID,
+        steamAppId = STEAM_ID,
+        exePath = EXE,
+    })
+    report(
+        "a bare DLL in a sibling game folder is not the emulator",
+        contains(bare, '"dllExists":false') and not contains(bare, "OtherGame"),
+        bare
+    )
+
+    local refused = main.emulator_write_schema({
+        exePath = EXE,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "the repair writes nothing when no folder proves ownership",
+        contains(refused, '"reason":"no-emulator"') and #state.writes == 0 and #state.created == 0,
+        tostring(refused) .. " writes=" .. tostring(#state.writes)
+    )
+
+    -- The same sibling is a valid target once it proves ownership.
+    state.exists[SIBLING_SETTINGS] = true
+    local owned = main.emulator_probe({
+        shortcutAppId = SHORTCUT_ID,
+        steamAppId = STEAM_ID,
+        exePath = EXE,
+    })
+    report(
+        "a sibling folder with steam_settings is still found",
+        contains(owned, '"dllExists":true') and contains(owned, "OtherGame"),
+        owned
+    )
+
+    local written = main.emulator_write_schema({
+        exePath = EXE,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "the schema is written into the owned sibling folder",
+        contains(written, '"ok":true')
+            and #state.writes == 1
+            and state.writes[1].path == SIBLING_SCHEMA,
+        tostring(written) .. " writes=" .. tostring(#state.writes)
+    )
+
+    restore(saved)
+end
+
+-- 10. #15: utils first, CRT io/os fallback for old builds and non-ASCII paths.
 local function test_io_fallback(report)
     local STEAM = "C:/Игры/Steam"
     local LOGINUSERS = STEAM .. "/config/loginusers.vdf"
@@ -3180,6 +3345,7 @@ function M.run(report, support)
         { name = "account context", body = test_get_context },
         { name = "emulator probe", body = test_emulator_probe },
         { name = "emulator schema location", body = test_emulator_schema_location },
+        { name = "emulator dll ownership", body = test_emulator_dll_ownership },
         { name = "overlay migration", body = test_overlay_migration },
         { name = "overlay loader", body = test_overlay_loader },
         { name = "overlay icons", body = test_overlay_icons },

@@ -134,9 +134,40 @@ local function reason_for(status)
     return "http_error"
 end
 
+---The raw API key in a query string, nil for a public endpoint. Only the cache
+---key consumes the value; it is never logged and never stored.
+---@param path string
+---@return string|nil
+local function secret_value(path)
+    local value = string.match(path, "[?&]key=([^&]*)")
+    if value == nil then
+        value = string.match(path, "[?&]access_token=([^&]*)")
+    end
+    if value == nil or value == "" then
+        return nil
+    end
+    return value
+end
+
+---Non-reversible 32-bit fingerprint (djb2) of a secret, rendered as hex. Two
+---accounts must not share a cache entry, but the key itself must never appear in
+---the table. The two 16-bit halves keep string.format("%x") inside a C long.
+---@param value string
+---@return string
+local function fingerprint(value)
+    local hash = 5381
+    for index = 1, #value do
+        hash = (hash * 33 + string.byte(value, index)) % 4294967296
+    end
+    return string.format("%04x%04x", math.floor(hash / 65536), hash % 65536)
+end
+
 ---Cache key without the API key, so the secret never lands in logs or keys.
+---The fingerprint splits the cache per account without revealing either key.
 local function cache_key(host, path)
-    return host .. redact(path)
+    local secret = secret_value(path)
+    local suffix = secret and ("#" .. fingerprint(secret)) or ""
+    return host .. redact(path) .. suffix
 end
 
 local function cache_size()

@@ -679,6 +679,8 @@ local function find_emulator_dll(exe_dir)
     -- can hold a whole library, so only a handful of candidate folders are
     -- probed. fs.list is used when the client exposes it; the fixed names cover
     -- the known layouts (Unreal Bin\Win64Shared, _storage_, plain bin folders).
+    -- Only a folder that proves ownership (steam_emu.ini or steam_settings) may
+    -- answer; a bare DLL can belong to a sibling game.
     local parent = path_dirname(exe_dir)
     if not parent then
         return nil
@@ -705,7 +707,6 @@ local function find_emulator_dll(exe_dir)
         end
     end
 
-    local fallback = nil
     local checked = 0
     for _, dir in ipairs(candidates) do
         checked = checked + 1
@@ -717,13 +718,12 @@ local function find_emulator_dll(exe_dir)
                 local candidate = path_join(dir, name)
                 if path_exists(candidate) then
                     -- A folder with steam_emu.ini or steam_settings is the one
-                    -- the emulator actually owns; prefer it over a stray copy.
+                    -- the emulator actually owns. A bare DLL in a sibling
+                    -- folder can belong to another library game, so it never
+                    -- wins: the schema write would land in that game.
                     if path_exists(path_join(dir, "steam_emu.ini"))
                         or path_exists(path_join(dir, "steam_settings")) then
                         return candidate
-                    end
-                    if not fallback and name == "steam_api64.dll" then
-                        fallback = candidate
                     end
                 end
             end
@@ -734,7 +734,7 @@ local function find_emulator_dll(exe_dir)
     if nested then
         return nested
     end
-    return fallback
+    return nil
 end
 
 ---Explain how a shortcut's game talks to the local emulator and what is missing
