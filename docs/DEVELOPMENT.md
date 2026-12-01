@@ -126,8 +126,9 @@ changing often.
   `millennium` modules;
 - checks that plain HTTP URLs and hosts outside the whitelist are refused before
   `http.get` is called, and that a whitelisted endpoint is allowed;
-- runs `tests/lua/backend_test.lua` (negative cache, eviction, store file times,
-  account context, probe, `io` fallback) and
+- runs `tests/lua/backend_test.lua` (negative and per-key HTTP cache, eviction,
+  store file times, account context, probe, `test_emulator_dll_ownership`, `io`
+  fallback) and
   `tests/lua/emulator_formats_test.lua` (BOM/CRLF INI, comments, quoted values,
   metadata sections, locked rows, the RUNE time-only rule, OnlineFix keys,
   invalid AppIDs, the empty-result shape, a stubbed `os.getenv`);
@@ -146,8 +147,9 @@ shortcut while iterating on a parser.
 
 ### Rust
 
-Unit tests sit next to the code: state parsing, watch IDs, icon file names, the
-host-exe gate, the D3D12 bitmap format, and the vtable slots the hook expects.
+Unit tests sit next to the code: state parsing, watch IDs, icon file names and
+path containment, the host-exe gate, the D3D12 queue policy, the queue capture
+bound and dedupe, the D3D12 bitmap format, and the vtable slots the hook expects.
 
 ```bash
 cargo test --workspace --manifest-path overlay/Cargo.toml --release
@@ -258,9 +260,16 @@ game treats a rewritten one as tampering) and creating a second
 
 - `Present` and `Present1` are function detours installed from throwaway swap
   chains, one per swap chain class, before the game creates its own.
+- The renderer borrows the device from the presented back buffer (`GetDevice`)
+  and never calls `D3D12CreateDevice`; every resource and the queue must belong
+  to that device.
 - `ID3D12CommandQueue::ExecuteCommandLists` is detoured on a throwaway queue (the
-  vtable is shared); the first direct queue whose device owns the back buffer is
-  remembered.
+  vtable is shared). Captured queues are owned COM references — at most eight,
+  deduplicated, released when the device changes or a draw fails. The selection
+  policy is: the direct queue whose `GetDevice` matches the back buffer's device
+  first, an unverified direct queue second (a proxy queue refuses the query),
+  and never a queue known to belong to another device. An unverified pick logs
+  `dx12: queue identity unverified, drawing on a captured direct queue` once.
 - `dx12.rs` paints the toast bitmap with Direct2D into a WIC bitmap, uploads it
   into a texture and submits **one** command list to that queue per frame —
   upload, barrier the back buffer to `RENDER_TARGET`, draw, barrier back to
@@ -275,8 +284,9 @@ game treats a rewritten one as tampering) and creating a second
   `last present count % buffer count` otherwise.
 - Applying graphics settings may replace the device while the swap chain wrapper
   survives, so every frame checks that the back buffer still belongs to the
-  backend's device; a failed rebuild is retried after 10 s instead of disabling
-  the renderer.
+  backend's device; a device change drops the captured queues, and a failed
+  rebuild or a failed draw is retried after 10 s instead of disabling the
+  renderer.
 
 A Vulkan title logs `present: unknown swapchain device, overlay disabled` once.
 The implicit Vulkan layer is the 0.9.0 task.
@@ -324,12 +334,15 @@ CDN URLs (https only, Steam hosts only, up to 500 entries). At startup the overl
 downloads the missing images through WinINet into
 `icons\<apiname>.<ext>`: it checks the PNG/JPEG/GIF/WebP signature, caps a file
 at 1 MB, uses 8 s timeouts, and only talks to Steam CDN hosts.
-`state::icon_for` tries the schema first and then the cache; `sample_icon`
-(Test toast) falls back to the first cached file. The watcher re-checks the
-manifest every ~5 s and re-runs the download when it changes; a toast without an
-icon also kicks a refresh for the next one. `overlay.log` records
-`icons: manifest=N cached=N downloaded=N failed=N`. Without a key or offline the
-toast keeps the gray placeholder.
+`state::icon_for` tries the schema first and then the cache. Schema icon paths
+are untrusted: only a plain relative path that canonicalises inside
+`steam_settings` is used; absolute, `..`, drive and UNC paths are refused and
+`overlay.log` gets one `icons: rejected path` line per distinct value (at most
+eight). `sample_icon` (Test toast) falls back to the first cached file. The
+watcher re-checks the manifest every ~5 s and re-runs the download when it
+changes; a toast without an icon also kicks a refresh for the next one.
+`overlay.log` records `icons: manifest=N cached=N downloaded=N failed=N`.
+Without a key or offline the toast keeps the gray placeholder.
 
 ### Plugin data folder and the custom sound
 
@@ -463,19 +476,27 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
 
 ## CI
 
-`.github/workflows/build.yml` has two jobs:
+`.github/workflows/build.yml` has three jobs. The workflow token is
+`contents: read`; only the release job raises it.
 
 1. **build-overlay** (windows-latest): `cargo test` and `cargo build --release`,
    then stages the overlay DLL, the loader and the WAV as an artifact.
-2. **build** (ubuntu-latest): downloads that artifact, guards version consistency
+2. **build** (ubuntu-latest): downloads that artifact, runs a guard step that
+   fails if any `uses:` is not a full 40-hex commit, guards version consistency
    (`package.json`, `plugin.json`, the `backend/steam.lua` User-Agent and the tag),
    installs pnpm 12 and Node 24, runs `pnpm install --frozen-lockfile`,
    `pnpm test`, a Lua syntax check with LuaJIT, `pnpm test:lua`,
    `pnpm run typecheck` and `pnpm run build`, then packages
    `build/steam-shortcut-news.zip` with `plugin.json`, `LICENSE`, `README.md`,
-   `backend/`, `.millennium/Dist/` and `overlay/` and verifies every required
-   entry and the single top-level folder. A tag `vX.Y.Z` attaches the zip to the
-   GitHub release.
+   `backend/`, `.millennium/Dist/` and `overlay/`, verifies every required
+   entry and the single top-level folder, and uploads the plugin artifact.
+3. **release** (ubuntu-latest, `needs: build`, tag-only via
+   `startsWith(github.ref, 'refs/tags/v')`): the only job with `contents: write`;
+   it downloads the plugin artifact into `build/` and publishes the zip with
+   `softprops/action-gh-release`.
+
+Every `uses:` is pinned to a full commit SHA with the version in a trailing
+comment.
 
 ## Layout
 

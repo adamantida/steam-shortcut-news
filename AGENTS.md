@@ -87,7 +87,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `docs/` | Architecture, development and roadmap; `CONTRACTS-0.2.0.md` is historical |
 | `assets/readme/` | README hero and architecture SVGs plus two real proof screenshots |
 | `install.ps1` / `install.cmd` | Dev installer: build, stage, swap the plugin folder in Steam |
-| `.github/workflows/build.yml` | CI: overlay build, tests, version guard, package, release asset |
+| `.github/workflows/build.yml` | CI: overlay build, tests, version guard, package; read-only token, SHA-pinned actions, separate tag-only release job |
 | `build/release-notes-<version>.md` | Local release notes (gitignored, never committed) |
 
 ## 3. The callable surface
@@ -233,9 +233,12 @@ When reviewing (yours or a subagent's) diff:
   toast until the 0.10.0 layer lands.
 - Never rewrite a swap chain vtable (DD2 treated that as tampering), never
   create a second `ID3D12Device` or queue (DD2 removed the device), and never
-  block the game's present thread on a fence — the D3D12 path submits one
-  command list to the game's own queue and skips the frame while the previous
-  one is still executing.
+  block the game's present thread on a fence. The D3D12 renderer borrows the
+  device from the presented back buffer and never calls `D3D12CreateDevice`;
+  captured queues are owned COM references (max 8, deduplicated), cleared when
+  the device changes or a draw fails, and a queue that belongs to another device
+  is never used. It submits one command list to the game's own queue and skips
+  the frame while the previous one is still executing.
 - A D3D12 draw also needs `IASetPrimitiveTopology` on the command list: the
   pipeline state only names the topology *type*, and without it the quad
   silently rasterises nothing while clears still work.
@@ -260,6 +263,9 @@ When reviewing (yours or a subagent's) diff:
   AppID. Read-only, always.
 - The repair writes only `steam_settings\achievements.json`, never overwrites
   an existing file, and records the decision per shortcut.
+- A sibling emulator folder must prove ownership (`steam_emu.ini` or
+  `steam_settings`); a bare `steam_api64.dll` in another library folder is not
+  the emulator, and the repair refuses with `no-emulator`.
 - RUNE saves are tied to the emulator/account that wrote them; copying them into
   the Goldberg store does not work (verified on DD2). The migration buttons are
   only offered when Goldberg/GSE is the running emulator.
@@ -273,6 +279,10 @@ When reviewing (yours or a subagent's) diff:
 - panel → `overlay_icons` writes `load_dlls\icons.json` (https, Steam CDN hosts
   only) → overlay downloads with WinINet into `load_dlls\icons\<apiname>.<ext>`
   → `state::icon_for` falls back to the cache.
+- Schema icon paths are untrusted: only a plain relative path that canonicalises
+  inside `steam_settings` is used; absolute, `..`, drive and UNC paths are
+  refused (one log line per distinct value, max 8) and the CDN cache is the
+  fallback.
 - The watcher re-checks the manifest every ~5 s, so a sync during play is picked
   up without a restart. Without an API key/offline the gray placeholder stays.
 - Toast text is laid out, not cut: every text block is a DirectWrite layout with
@@ -291,8 +301,9 @@ When reviewing (yours or a subagent's) diff:
   `steam-shortcut-news.old-*` copy makes Steam fail to start (0.7.3 incident).
 - `install.ps1` must copy every shipped overlay file, including
   `overlay\dxgi.dll`; it refuses to run while Steam is open unless `-Force`.
-- The API key lives in the Steam client's localStorage; cache keys and log lines
-  are redacted. Never log the key.
+- The API key lives in the Steam client's localStorage; cache entries are split
+  per API key by a non-reversible fingerprint, log lines are redacted, and the
+  raw key is never stored or logged.
 
 **Environment**
 
