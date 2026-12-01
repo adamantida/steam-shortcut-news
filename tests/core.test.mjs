@@ -2052,6 +2052,58 @@ test("getShortcuts returns [] only after a successful empty read (#9)", () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* library: the launch path must belong to the shortcut (0.9.3)        */
+/* ------------------------------------------------------------------ */
+
+test("shortcutExeFrom rejects an answer that names another game", () => {
+    const shortcutExeFrom = exported(libraryModule, "shortcutExeFrom");
+    assert.equal(
+        shortcutExeFrom(3120000000, { strShortcutExe: '"C:\\Games\\Elin\\Elin.exe"' }),
+        "C:\\Games\\Elin\\Elin.exe",
+        "a matching object answers with the unquoted path",
+    );
+    assert.equal(
+        shortcutExeFrom(3120000000, { appid: 3221911840, strShortcutExe: "C:\\Games\\DD2\\DD2.exe" }),
+        "",
+        "another game's details are refused",
+    );
+    assert.equal(
+        shortcutExeFrom(3120000000, { unAppID: 3221911840, strExePath: "C:\\Games\\DD2\\DD2.exe" }),
+        "",
+        "the store's own id field is honoured too",
+    );
+    assert.equal(
+        shortcutExeFrom(3120000000, { appid: 3120000000, strShortcutExe: "C:\\Games\\Elin\\Elin.exe" }),
+        "C:\\Games\\Elin\\Elin.exe",
+        "a matching id is accepted",
+    );
+    assert.equal(shortcutExeFrom(3120000000, null), "");
+    assert.equal(
+        shortcutExeFrom(3120000000, { strShortcutExe: "C:\\Games\\Elin\\Elin.exe" }),
+        "C:\\Games\\Elin\\Elin.exe",
+        "legacy objects without an id still answer",
+    );
+});
+
+test("getShortcutExe prefers the per-AppID overview over the details store", () => {
+    const getShortcutExe = exported(libraryModule, "getShortcutExe");
+    try {
+        globalThis.appStore = {
+            GetAppOverviewByAppID: (id) =>
+                id === 3120000000 ? { appid: id, strShortcutExe: "C:\\Games\\Elin\\Elin.exe" } : null,
+        };
+        globalThis.appDetailsStore = {
+            GetAppDetails: () => ({ appid: 3221911840, strShortcutExe: "C:\\Games\\DD2\\DD2.exe" }),
+        };
+        assert.equal(getShortcutExe(3120000000), "C:\\Games\\Elin\\Elin.exe", "the overview wins");
+        assert.equal(getShortcutExe(3120000001), "", "a details answer for another game is not used");
+    } finally {
+        delete globalThis.appStore;
+        delete globalThis.appDetailsStore;
+    }
+});
+
+/* ------------------------------------------------------------------ */
 /* use-store: value-stable snapshots (#26)                             */
 /* ------------------------------------------------------------------ */
 

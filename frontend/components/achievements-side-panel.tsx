@@ -596,6 +596,25 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!fixProbe?.exePath || !view || appid === null) {
             return;
         }
+        // The panel outlives a navigation. Write only when the open page and the
+        // launch path still belong to the shortcut this offer was made for;
+        // otherwise a stale offer would write into the previous game's folder.
+        const liveAppid = currentAppId();
+        if (liveAppid !== null && liveAppid !== appid) {
+            setAppid(liveAppid);
+            setFixProbe(null);
+            setFixStage("idle");
+            setFixMessage(strings.fixStalePath);
+            return;
+        }
+        const liveExe = getShortcutExe(appid);
+        if (!liveExe || liveExe.toLowerCase() !== fixProbe.exePath.toLowerCase()) {
+            setFixProbe(null);
+            setFixStage("idle");
+            setFixMessage(strings.fixStalePath);
+            setProbeTick((value) => value + 1);
+            return;
+        }
         setFixStage("working");
         const result = await writeEmulatorSchema(fixProbe.exePath, view.achievements);
         if (result.ok) {
@@ -728,6 +747,12 @@ export function AchievementsSidePanel(): JSX.Element | null {
         void probeEmulatorFix(appid, steamAppId, exe).then((result) => {
             if (cancelled || !result || !result.ok) {
                 debugLog("emulator fix probe failed", result ? result.reason : "no answer");
+                return;
+            }
+            // A probe that answered for another path is not this game's offer.
+            if (result.exePath && result.exePath.toLowerCase() !== exe.toLowerCase()) {
+                debugLog("emulator fix: probe answered for another path", result.exePath);
+                setFixProbe(null);
                 return;
             }
             // The offer is about the missing achievement schema; AppID and saves stay untouched.

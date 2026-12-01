@@ -138,6 +138,7 @@ export type UiStrings = {
     readonly fixDone: (count: number) => string;
     readonly fixExists: string;
     readonly fixFailed: string;
+    readonly fixStalePath: string;
     readonly fixNoExe: string;
     readonly overlayTitle: string;
     readonly overlayBody: string;
@@ -647,6 +648,7 @@ const EN: UiStrings = {
         "Done: wrote " + String(count) + " achievements. Restart the game; progress appears after the first unlock.",
     fixExists: "The achievement file already exists, nothing was changed.",
     fixFailed: "Could not create the achievement file.",
+    fixStalePath: "The game path changed — check it again.",
     fixNoExe: "Could not find the game folder for this shortcut.",
     overlayTitle: "In-game notifications",
     overlayBody: "In-game achievement notifications are off. Enable the built-in overlay to see unlocks over the game.",
@@ -909,6 +911,7 @@ const RU: UiStrings = {
     fixDone: (count) => "Готово: записано " + String(count) + " достижений. Перезапусти игру — прогресс появится после первого анлока.",
     fixExists: "Файл достижений уже есть, ничего не изменено.",
     fixFailed: "Не удалось создать файл достижений.",
+    fixStalePath: "Путь к игре изменился — проверьте его ещё раз.",
     fixNoExe: "Не удалось определить папку игры для этого ярлыка.",
     overlayTitle: "Уведомления в игре",
     overlayBody: "Уведомления о достижениях в игре выключены. Включите встроенный оверлей, чтобы видеть анлоки поверх игры.",
@@ -1092,6 +1095,7 @@ export type AchievementPanelStrings = {
     fixDone: (count: number) => string;
     fixExists: string;
     fixFailed: string;
+    fixStalePath: string;
     fixNoExe: string;
 
 };
@@ -1124,6 +1128,7 @@ function panelStrings(table: UiStrings): AchievementPanelStrings {
         fixDone: table.fixDone,
         fixExists: table.fixExists,
         fixFailed: table.fixFailed,
+        fixStalePath: table.fixStalePath,
         fixNoExe: table.fixNoExe,
     };
 }

@@ -72,40 +72,89 @@ export function getAppName(appid: number): string {
     return `App ${appid}`;
 }
 
+/** A Steam object that may describe one shortcut's launch path. */
+export type ShortcutExeSource = {
+    strShortcutExe?: unknown;
+    strExePath?: unknown;
+    /** Whichever AppID field the object carries; used to reject a wrong answer. */
+    appid?: unknown;
+    unAppID?: unknown;
+    nAppID?: unknown;
+    m_unAppID?: unknown;
+};
+
+function cleanExe(value: unknown): string {
+    if (typeof value !== "string") {
+        return "";
+    }
+    const text = value.trim().replace(/^"/, "").replace(/"$/, "");
+    return text.length > 3 ? text : "";
+}
+
 /**
- * Launch path of one shortcut, used to find the game folder for an emulator fix.
- * Steam keeps it in the app details store; the overview is the fallback.
+ * The launch path a Steam object describes, but only when the object belongs to
+ * `appid`. Steam's details store can answer with the last loaded app's details
+ * (Dragon's Dogma 2's path showed up for every other shortcut), so an object
+ * that names a different AppID is rejected instead of trusted.
  */
-export function getShortcutExe(appid: number): string {
-    const clean = (value: unknown): string => {
-        if (typeof value !== "string") {
+export function shortcutExeFrom(appid: number, source: ShortcutExeSource | null | undefined): string {
+    if (!source || typeof source !== "object") {
+        return "";
+    }
+    for (const id of [source.appid, source.unAppID, source.nAppID, source.m_unAppID]) {
+        if (typeof id === "number" && Number.isFinite(id) && id > 0 && id !== appid) {
             return "";
         }
-        const text = value.trim().replace(/^"/, "").replace(/"$/, "");
-        return text.length > 3 ? text : "";
-    };
+    }
+    return cleanExe(source.strShortcutExe) || cleanExe(source.strExePath);
+}
 
+/**
+ * Launch path of one shortcut, used to find the game folder for an emulator fix.
+ * The per-AppID overview answers first; the details store is only trusted when
+ * the object proves it belongs to this AppID; the library list is the fallback.
+ */
+export function getShortcutExe(appid: number): string {
     try {
-        const store = (window as unknown as {
-            appDetailsStore?: {
-                GetAppDetails?: (id: number) => { strShortcutExe?: string; strExePath?: string } | null;
-                GetAppData?: (id: number) => { strShortcutExe?: string; strExePath?: string } | null;
+        const overview = (window as unknown as {
+            appStore?: {
+                GetAppOverviewByAppID?: (id: number) => ShortcutExeSource | null | undefined;
+                allApps?: Array<ShortcutExeSource & { appid?: number }>;
             };
-        }).appDetailsStore;
-        const details = store?.GetAppDetails?.(appid) ?? store?.GetAppData?.(appid) ?? null;
-        const exe = clean(details?.strShortcutExe) || clean(details?.strExePath);
+        }).appStore?.GetAppOverviewByAppID?.(appid);
+        const exe = shortcutExeFrom(appid, overview);
         if (exe) {
             return exe;
         }
     } catch {
-        // fall through to the overview
+        // fall through to the details store
     }
 
     try {
-        const overview = (window as unknown as {
-            appStore?: { GetAppOverviewByAppID?: (id: number) => { strShortcutExe?: string; strExePath?: string } | null };
-        }).appStore?.GetAppOverviewByAppID?.(appid);
-        return clean(overview?.strShortcutExe) || clean(overview?.strExePath);
+        const store = (window as unknown as {
+            appDetailsStore?: {
+                GetAppDetails?: (id: number) => ShortcutExeSource | null | undefined;
+                GetAppData?: (id: number) => ShortcutExeSource | null | undefined;
+            };
+        }).appDetailsStore;
+        const details = store?.GetAppDetails?.(appid) ?? store?.GetAppData?.(appid) ?? null;
+        const exe = shortcutExeFrom(appid, details);
+        if (exe) {
+            return exe;
+        }
+    } catch {
+        // fall through to the library list
+    }
+
+    try {
+        const apps = (window as unknown as {
+            appStore?: { allApps?: Array<ShortcutExeSource & { appid?: number }> };
+            collectionStore?: { allAppsCollection?: { allApps?: Array<ShortcutExeSource & { appid?: number }> } };
+        });
+        const collection = apps.collectionStore?.allAppsCollection?.allApps ?? [];
+        const store = apps.appStore?.allApps ?? [];
+        const found = [...collection, ...store].find((entry) => entry && entry.appid === appid);
+        return shortcutExeFrom(appid, found);
     } catch {
         return "";
     }

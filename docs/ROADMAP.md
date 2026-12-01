@@ -3,16 +3,28 @@
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
 release changed and why, followed by what is next.
 
-## Current: 0.9.2
+## Current: 0.9.3
 
-The notification sound became a library: `%APPDATA%\shcut-news\sounds` holds the
-presets the plugin ships plus any `.wav` you drop in, and the overlay reads the
-selected file directly — no per-game copy, one choice for every game. The data
-folder stopped duplicating what a game folder already has: the icon manifest, the
-icon cache and `overlay.json` live only in `load_dlls`, stale mirrors and empty
-per-game folders are pruned, and the base64 upload path is gone.
+The emulator fix wrote its file into Dragon's Dogma 2 no matter which game was
+open: the launch path came from a Steam store that could answer with the last
+loaded app's details, and the panel could write a stale offer. The path now comes
+from the per-AppID overview, an answer that names another game is rejected, and
+the panel re-checks the live route and path before writing.
 
 ## Release history
+
+### 0.9.3 — the emulator fix writes into the right game
+
+- `getShortcutExe` asks `GetAppOverviewByAppID` first and validates any details
+  answer against the AppID it claims; a mismatched object is treated as no
+  answer, so one game's path can no longer leak into another's offer.
+- The panel re-reads `currentAppId()` and the launch path when the player
+  confirms. A stale offer is dropped and re-probed with a message instead of
+  writing into the previous game's folder.
+- The probe answer is ignored when the backend echoes a path other than the one
+  asked about.
+- New `fixStalePath` string in EN and RU; regression tests for the path
+  resolution in `tests/core.test.mjs`.
 
 ### 0.9.2 — sound library and no duplicated data
 
