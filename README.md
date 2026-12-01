@@ -54,21 +54,44 @@ The Lua backend proxies a small Steam Web API whitelist with a TTL cache and rea
 
 **Requirements:** Windows, the Steam desktop client, [Millennium](https://steambrew.app) 3.x, and a free [Steam Web API key](https://steamcommunity.com/dev/apikey) for achievements.
 
+There are two parts — the Steam client plugin and the in-game overlay. The release zip ships both; a fresh clone only gives you the first.
+
+- **The Steam client plugin.** Download the release zip from the [releases page](https://github.com/adamantida/steam-shortcut-news/releases), extract the `steam-shortcut-news\` folder into `millennium\plugins\` and restart Steam. The game page, news, achievements and the client-window toast work.
+- **The in-game overlay.** It needs `overlay\shortcut_news_overlay.dll` and `overlay\dxgi.dll` in the installed plugin folder, then one click per game in the panel. The release zip ships both DLLs. A git clone does not: they are build output and are gitignored, and `install.cmd` skips `overlay\` when they are missing. To get the overlay from source, build them first:
+
 ```bash
 git clone https://github.com/adamantida/steam-shortcut-news
 cd steam-shortcut-news
+cargo build --workspace --manifest-path overlay/Cargo.toml --release
+cp overlay/target/release/{shortcut_news_overlay,dxgi}.dll overlay/
 install.cmd
 ```
+
+Without those two files the plugin still installs, but only the Steam-window toast works; the installer names the file it skipped.
 
 The installer runs `pnpm install`, builds the bundle, stages it in `%TEMP%` and swaps it into `millennium/plugins/steam-shortcut-news` with two renames on the Steam volume. Before the swap it copies the previous install to `%APPDATA%\shcut-news\backup\<version>`; a failed swap restores the install from the `.scn-old` rollback folder (or from that copy) and removes the working copies. It refuses to start when `millennium/plugins` already holds more than one `steam-shortcut-news*` folder, because two copies make Steam fail to start.
 
 `install.cmd -DryRun` prints every path and action without changing anything. A Steam restart is required. To install by hand, copy `plugin.json`, `backend\`, `.millennium\` and (for in-game toasts) `overlay\` into that folder and restart Steam. Options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
+## Uninstall
+
+Quit Steam completely, then run this from the repository:
+
+```bash
+install.cmd -Uninstall
+```
+
+`-Uninstall` removes exactly `millennium\plugins\steam-shortcut-news` — never a game folder. It keeps `%APPDATA%\shcut-news` (the sound library, achievement copies, saved versions and installer backups) and prints where it is; add `-PurgeData` to delete that folder too. `install.cmd -Uninstall -DryRun` prints the plan without changing anything.
+
+The uninstaller does not touch files the overlay installed into a game. Remove those per game from the Shortcut News panel's overlay section, or delete `steam_settings\load_dlls\shortcut_news_overlay.dll` and the `dxgi.dll` proxy from the game root by hand. Achievement stores, saves and `steam_api64.dll` are never touched.
+
+If you no longer have the repository, delete the plugin folder and, if you want, `%APPDATA%\shcut-news` by hand; game folders are still untouched.
+
 ## Configure
 
 | Setting | What it does | Default |
 |---|---|---|
-| Web API key | Authenticates achievement requests. **Save and test** checks it against your library. | empty |
+| Web API key | Authenticates achievement requests. **Save and test** checks it against your library. Stored unencrypted in the client's local storage and sent only to `api.steampowered.com`. | empty |
 | Language | Language for news, achievement text and store search. | client language, else English |
 | Automatic matching | Resolve a shortcut name to an AppID without asking. | on |
 | Hidden achievements | Show achievements Steam hides behind a spoiler. | off |
@@ -97,7 +120,7 @@ The sound library is a plain folder: `%APPDATA%\shcut-news\sounds`. The plugin s
 - Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files.
 - The shortcut's AppID has to match the store copy the emulator wrote for; the plugin does not guess from file names.
 - Automatic matching treats a lone `X`, `V` or `I` as part of the title, not as a sequel number: "Mega Man X" will not auto-match "Mega Man 10".
-- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll` or an emulator's own DLLs. Files it can create, each after an explicit confirmation, are `steam_settings\achievements.json`, the overlay files under `steam_settings\load_dlls`, and — only for emulators without `load_dlls` — a `dxgi.dll` proxy next to the game exe.
+- The plugin never writes into Steam's database and never ships or replaces `steam_api64.dll` or an emulator's own DLLs. Files it can create, each after an explicit confirmation, are `steam_settings\achievements.json`, a missing `steam_settings\steam_appid.txt` (only while that schema is created, never overwriting one), the overlay files under `steam_settings\load_dlls`, and — only for emulators without `load_dlls` — a `dxgi.dll` proxy next to the game exe. For GSE it also edits `steam_settings\configs.overlay.ini` to disable GSE's own overlay; if that edit cannot be written the install fails.
 - The `dxgi.dll` proxy is 64-bit only, never overwrites a foreign `dxgi.dll` (ReShade and similar) and keeps forwarding every system dxgi export. It is why RUNE, CODEX and the regular Goldberg build can load the overlay at all.
 - The in-game renderer draws D3D11 and D3D12. Vulkan titles keep the Steam-client toast; the implicit layer is planned for 0.10.0.
 - The notification sound must be a `.wav` (the overlay plays it through WinMM); any length works, but a huge file is read on every toast. The plugin does not scale the volume: the toast is either on or off.
@@ -126,6 +149,7 @@ No Steam client is needed for the tests. The overlay builds with `cargo build --
 - [Architecture](docs/ARCHITECTURE.md): modules, data flow, caches, Steam hooks, storage.
 - [Development](docs/DEVELOPMENT.md): toolchain, tests, local install, emulator layout, overlay internals.
 - [Roadmap](docs/ROADMAP.md): what changed in each release and why.
+- [Release notes](docs/releases/): what changed in each release, what does not work and how to remove it.
 
 ## License
 

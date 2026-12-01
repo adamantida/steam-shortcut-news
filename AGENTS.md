@@ -15,7 +15,7 @@ Codex, Claude Code, …); the rules are the same for all of them.
    `pnpm install && pnpm test && pnpm run typecheck` and
    `lua tests/lua/run.lua`.
 4. Claim the files you will touch (`claim_scope`), edit, then `release_scope`.
-5. Finish with §6; update docs and `build/release-notes-<version>.md` in the
+5. Finish with §6; update docs and `docs/releases/<version>.md` in the
    same change when behaviour changes.
 
 ## 1. What this project is
@@ -47,7 +47,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | --- | --- |
 | `backend/main.lua` | Plugin lifecycle, every frontend callable (28 entries in the returned table), file helpers, SteamID lookup |
 | `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
-| `backend/emulators.lua` | Five fixed store paths, newest-file choice, 10 s cache, `stamp` (file times only) |
+| `backend/emulators.lua` | Five fixed store paths, newest-file choice, 20 s cache (longer than the panel's 15 s probe poll), `stamp` (file times only) |
 | `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
 | `backend/base64.lua` | Base64 encode for the client toast sound — pure, no I/O |
 | `backend/data.lua` | The plugin's own data root (`%APPDATA%\shcut-news`), atomic JSON/binary writes, installs registry |
@@ -58,17 +58,17 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `frontend/components/unlock-toast.tsx` | Steam-style client-window toast: queue, slide-in host, settings preview |
 | `frontend/components/settings.tsx` | Settings panel: key, language, toggles, cache and reset actions |
 | `frontend/core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs |
-| `frontend/core/backend.ts` | Typed `callable(...)` bindings — every new backend function needs a line here |
+| `frontend/core/backend.ts` | Typed `callable(...)` bindings — every new backend function needs a line here. Every call is bounded: 15 s default, 25 s for `api_get`/`emulator_stamp`/`read_emulator_achievements`, 60 s for writes, with a trailing per-call override |
 | `frontend/core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
 | `frontend/core/overlay.ts` | Overlay status/install/remove/test, icon sync, save and achievement migration |
-| `frontend/core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn` |
+| `frontend/core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, and `achievementsLoadKey` (the panel's primitive dependency key) |
 | `frontend/core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated `steam_settings\achievements.json` write |
 | `frontend/core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `frontend/core/dom.ts`, `steam-layout.ts` | Placeholder detection/marking/restore; hashed Steam CSS-module lookup for the right column |
 | `frontend/core/strings.ts` | EN + RU UI tables; every key must exist in both |
-| `frontend/core/store.ts`, `use-store.ts`, `context.ts`, `library.ts`, `router.ts` | localStorage config/mappings, React bindings, Steam context, shortcuts, route |
-| `overlay/src/lib.rs` | `DllMain`, host-exe gate, hook install, watcher start, `deactivate()` |
-| `overlay/src/hook.rs` | Present/Present1 and `ExecuteCommandLists` detours, queue capture |
+| `frontend/core/store.ts`, `use-store.ts`, `context.ts`, `library.ts`, `router.ts` | localStorage config/mappings, React bindings, Steam context, shortcuts, route; `saveConfig`/`saveMapping` answer `false` when storage refuses |
+| `overlay/src/lib.rs` | `DllMain` (records `INSTANCE`, disables thread-library calls, spawns the gated init thread), `overlay_start` export, `start_once`, host-exe gate, hook install, watcher start, `deactivate()` |
+| `overlay/src/hook.rs` | Present/Present1 detours from throwaway flip chains (D3D12 dummy first, D3D11 `FLIP_DISCARD` fallback), D3D12-only `ExecuteCommandLists` detour and queue capture |
 | `overlay/src/render.rs` | Present dispatch, D3D11 + D2D toast renderer, HLSL toast shader |
 | `overlay/src/dx12.rs` | Native D3D12 renderer: toast texture, own pipeline, one command list on the game's queue |
 | `overlay/src/toast_image.rs` | Paints the toast into a WIC bitmap for the D3D12 (and future Vulkan) renderer |
@@ -77,20 +77,23 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `overlay/src/icons.rs` | `icons.json` manifest, WinINet download, icon cache |
 | `overlay/src/log.rs` | `crate::log::write` — the only logging path from the DLL |
 | `overlay/src/bin/dx12_demo.rs`, `overlay_demo.rs` | Standalone renderers used to verify the D3D12/D3D11 path without a game |
-| `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards, overlay load |
+| `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards (including the six-argument `DXGID3D10*` shims), overlay load and the `overlay_start` call |
 | `tests/core.test.mjs` | Frontend core behaviour (Node test runner) |
-| `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`) |
+| `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
+| `tests/sound.test.mjs` | WAV validation and the sound callable answers |
+| `tests/rss.test.mjs` | The SteamDB feed parser: entities, RFC-822 dates, `build#<id>`, broken/empty XML, limit |
 | `tests/loader.test.mjs` | Proves the TS test loader resolves every module with runtime imports |
+| `tests/docs.test.mjs` | Doc guards: callable surface, `frontend/core` map, test-suite map, README release badge |
 | `tests/helpers/` | `register.mjs`, `ts-resolver.mjs`, `setup.mjs`, `steambrew-stub.mjs`, `react-stub.mjs` |
 | `tests/lua/run.lua` | Byte-compiles every backend module, whitelist checks, wires the two Lua suites |
-| `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules (cache, eviction, probe, context, io fallback) |
+| `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules (cache, eviction, probe, context, io fallback, callable guards, atomic store write, GSE ini edit) |
 | `tests/lua/emulator_formats_test.lua` | GSE/Goldberg JSON and INI parser tests + fixtures |
-| `docs/` | Architecture, development and roadmap; `CONTRACTS-0.2.0.md` is historical |
+| `docs/` | Architecture, development, roadmap and `releases/` notes; `CONTRACTS-0.2.0.md` is historical |
 | `assets/readme/` | README hero and architecture SVGs plus two real proof screenshots |
-| `install.ps1` / `install.cmd` | Dev installer: build, stage in `%TEMP%`, swap with two same-volume renames, backup under `%APPDATA%\shcut-news\backup\<version>`, refuses duplicate plugin folders, `-DryRun` |
-| `.github/workflows/build.yml` | CI: overlay build, tests, version guard, package; read-only token, SHA-pinned actions, separate tag-only release job |
-| `build/release-notes-<version>.md` | Local release notes (gitignored, never committed) |
+| `install.ps1` / `install.cmd` | Dev installer: build, stage in `%TEMP%`, swap with two same-volume renames, backup under `%APPDATA%\shcut-news\backup\<version>`, refuses duplicate plugin folders, `-DryRun`, and `-Uninstall` (keeps the data root by default, prints where it is, `-PurgeData` deletes it) |
+| `.github/workflows/build.yml` | CI: overlay build, AST parse of both PowerShell scripts plus install/uninstall dry runs, tests, version guard (including the README badge text and alt text), package; read-only token, SHA-pinned actions, tag-only release job publishing `docs/releases/<version>.md` via `body_path` |
+| `docs/releases/<version>.md` | Release notes, tracked; the tag job publishes this file as the GitHub release body |
 
 ## 3. The callable surface
 
@@ -112,7 +115,9 @@ on_frontend_loaded  on_load  on_unload   (Millennium lifecycle, not frontend cal
 `frontend/core/backend.ts` mirrors the first twenty-five; `overlay.ts`,
 `emulator-fix.ts`, `context.ts`, `api.ts` and `resolve.ts` are their only
 callers. Adding a callable means: Lua function → table entry → `backend.ts`
-binding → caller → test.
+binding → caller → test. The returned table wraps every frontend callable so a
+raise answers JSON instead of reaching Millennium's bridge (`cache_clear`
+answers `0`); the three lifecycle entries are not wrapped.
 
 ## 4. Documentation: read before you write
 
@@ -122,7 +127,7 @@ Read in this order, and re-read the relevant section before changing behaviour:
 2. `docs/ARCHITECTURE.md` — modules, data flow, caches, Steam hooks, storage.
 3. `docs/DEVELOPMENT.md` — toolchain, tests, overlay internals, emulator layout.
 4. `docs/ROADMAP.md` — what changed in each release and why.
-5. `build/release-notes-<version>.md` — the current release notes (local file).
+5. `docs/releases/<version>.md` — the current release notes (tracked).
 
 Documentation is part of the deliverable: if behaviour changes, update the
 relevant doc **and** the release notes in the same change.
@@ -162,8 +167,9 @@ Run from the repository root unless noted.
 | Rust build | `cargo build --workspace --manifest-path overlay/Cargo.toml --release` |
 | Stage the overlay for the installer | `cp overlay/target/release/{shortcut_news_overlay,dxgi}.dll overlay/` |
 | Installer syntax | `powershell -NoProfile -Command "$errors=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'install.ps1'),[ref]$null,[ref]$errors); if ($errors.Count) { foreach ($e in $errors) { Write-Host $e.Message }; exit 1 }"` |
-| Installer smoke check | `install.ps1 -DryRun` from PowerShell (`install.cmd -DryRun` forwards it) — prints every path and action, changes nothing, works while Steam is open |
-| Version consistency | `package.json`, `plugin.json` and the `backend/steam.lua` UA must all say the tag version |
+| Installer smoke check | `install.ps1 -DryRun` and `install.ps1 -Uninstall -DryRun` from PowerShell (`install.cmd` forwards both) — print every path and action, change nothing, work while Steam is open |
+| Version consistency | `package.json`, `plugin.json`, the `backend/steam.lua` UA and the `README.md` release badge (text and alt text) must all say the tag version |
+| Documentation guards | `node --test tests/docs.test.mjs` (also run by `pnpm test`) — callable surface, `frontend/core` map, test-suite map, README badge |
 
 Environment notes: Node 24+ (CI uses 24; Node 26 prints a harmless
 `DEP0205` warning), pnpm 12, Lua 5.1/LuaJIT, stable Rust with the MSVC target.
@@ -221,12 +227,19 @@ When reviewing (yours or a subagent's) diff:
   size-checked/binary-safe helper; never `read_text`/`write_text` a binary.
 - **No writes outside the plugin's storage.** The allowed targets are
   `steam_settings\achievements.json`, `steam_settings\load_dlls\*`, one
-  `dxgi.dll` in the game root (only for emulators without `load_dlls`) and the
-  plugin's own `%APPDATA%\shcut-news\*`. Never touch `steam_api64.dll`,
-  emulator DLLs, saves or Steam's database.
+  `dxgi.dll` in the game root (only for emulators without `load_dlls`), the
+  plugin's own `%APPDATA%\shcut-news\*`, and two narrow exceptions:
+  `steam_settings\steam_appid.txt` only while the schema is being created and
+  only when it is missing (never overwriting it), and
+  `steam_settings\configs.overlay.ini` for GSE only, only to set
+  `enable_experimental_overlay=0`; a failed edit fails the install with
+  `write-failed`. Never touch `steam_api64.dll`, emulator DLLs, saves or
+  Steam's database.
 - **No secrets in logs.** The backend redacts `key`, `access_token` and `token`.
 - **Strings stay in sync** and the RU table is a translation, not a copy.
-- **Version bumps touch all three files** and match the release tag.
+- **Version bumps touch all four places** — `package.json`, `plugin.json`, the
+  `backend/steam.lua` User-Agent and the `README.md` release badge (text and
+  alt text) — and match the release tag.
 - **Tests assert behaviour, not implementation details** (no snapshots of log
   text, no assertions on Steam's hashed class names).
 - **The UI never invents data.** Unknown ownership, an empty store and a failed
@@ -238,6 +251,13 @@ When reviewing (yours or a subagent's) diff:
 
 - The overlay draws D3D11 and D3D12. Vulkan games still keep the Steam-client
   toast until the 0.10.0 layer lands.
+- The flip `Present` class is hooked through a throwaway dummy chain: a D3D12
+  device, queue and flip chain first (the queue carries the
+  `ExecuteCommandLists` detour), then a D3D11 `FLIP_DISCARD` dummy for the same
+  class when `D3D12CreateDevice` fails. Only the D3D12 backend detours the
+  queue, and a failed queue detour only logs — it must not tear down the
+  Present hook. `SHORTCUT_NEWS_NO_D3D12=1` forces the D3D11 fallback for
+  testing.
 - Never rewrite a swap chain vtable (DD2 treated that as tampering), never
   create a second render device or queue (DD2 removed the device), and never
   block the game's present thread on a fence. The D3D12 renderer borrows the
@@ -274,14 +294,25 @@ When reviewing (yours or a subagent's) diff:
   exe (fallback in `overlay_path`).
 - RUNE keeps the genuine Valve `steam_api64.dll` and substitutes
   `Steam\steamclient64.dll`; it has no `load_dlls`. That is why the proxy exists.
+- `DllMain` records the module handle, disables thread-library calls and spawns
+  the init thread; that thread's first statement is a `LoadLibraryW(kernel32)` +
+  `FreeLibrary` gate that parks until `DllMain` returns, so COM and D3D work
+  never run under the loader lock. The proxy calls the `overlay_start` export
+  right after loading; both paths meet in `start_once`, where a non-blocking
+  claim decides the winner and the loser returns. The log line says
+  `init: via loader export` or `init: via DllMain thread`.
+- The two six-argument `DXGID3D10CreateDevice`/`DXGID3D10CreateLayeredDevice`
+  shims forward all six parameters; a four-slot stub would hand the caller a
+  garbage out-device pointer.
 
 **Emulator stores**
 
 - GSE/Goldberg key stores by the AppID the game process saw, which for a
   shortcut is the shortcut AppID; the panel reads both the real and shortcut
   AppID. Read-only, always.
-- The repair writes only `steam_settings\achievements.json`, never overwrites
-  an existing file, and records the decision per shortcut.
+- The repair writes `steam_settings\achievements.json` and, only while creating
+  it, a missing `steam_settings\steam_appid.txt`; it never overwrites an
+  existing file and records the decision per shortcut.
 - A sibling emulator folder must prove ownership (`steam_emu.ini` or
   `steam_settings`); a bare `steam_api64.dll` in another library folder is not
   the emulator, and the repair refuses with `no-emulator`.
@@ -291,7 +322,14 @@ When reviewing (yours or a subagent's) diff:
 - `data_restore` writes the plugin's copy back into the Goldberg/GSE store with
   a `.bak-<time>` backup and refuses when the running emulator is neither. It
   is the only path that writes an achievement store, and it is always a button
-  the player presses.
+  the player presses. The write itself is atomic: JSON bytes go to a temporary,
+  the handle's write/close results and the temporary's size must all prove the
+  bytes, then the old store is parked as `.old` and restored when the swap
+  fails.
+- `emulators.lua` caches one answer per AppID for 20 s — longer than the panel's
+  15 s probe poll, so a poll hits the cache instead of re-reading five stores.
+  `data_restore` and a successful achievement migration clear it after writing,
+  so the next read sees the new store.
 
 **Toast icon pipeline**
 
@@ -323,9 +361,13 @@ When reviewing (yours or a subagent's) diff:
   keeps its staging, swap and rollback copies outside the scan path.
 - `install.ps1` must copy every shipped overlay file, including
   `overlay\dxgi.dll`; it refuses to run while Steam is open unless `-Force`.
-- The API key lives in the Steam client's localStorage; cache entries are split
-  per API key by a non-reversible fingerprint, log lines are redacted, and the
-  raw key is never stored or logged.
+  `-Uninstall` removes only `<Steam>\millennium\plugins\steam-shortcut-news`,
+  keeps `%APPDATA%\shcut-news` by default (printing where it is) and deletes it
+  only with `-PurgeData`; it never touches a game folder.
+- The API key lives unencrypted in the Steam client's localStorage and is only
+  sent to `api.steampowered.com`; cache entries are split per API key by a
+  non-reversible fingerprint, log lines are redacted, and the raw key is never
+  stored or logged.
 
 **Environment**
 
@@ -373,18 +415,20 @@ is small enough that a wrong parallel split costs more than it saves.
 ## 11. Release process
 
 1. Bump the version in `package.json`, `plugin.json` and the `USER_AGENT` in
-   `backend/steam.lua` (all three must match), and the release badge in
-   `README.md`.
-2. Write `build/release-notes-<version>.md` (honest: what changed, what does not
-   work, how to remove it).
+   `backend/steam.lua` (all three must match), and the release badge and its
+   alt text in `README.md`.
+2. Write `docs/releases/<version>.md` (tracked; honest: what changed, what
+   does not work, how to remove it). The tag-only release job publishes this
+   file as the GitHub release body and fails when it is missing.
 3. Update `README.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`,
    `docs/ROADMAP.md`.
 4. Run every suite from §6 and the manual checks you can (D3D11 toast, D3D12
    toast in DD2, `install.ps1`).
 5. `git add -A && git commit`, `git tag vX.Y.Z`, `git push origin main`,
    `git push origin vX.Y.Z`.
-6. Wait for CI (`gh run watch <id> --exit-status`), then
-   `gh release edit vX.Y.Z --notes-file build/release-notes-X.Y.Z.md`.
+6. Wait for CI (`gh run watch <id> --exit-status`). The release job publishes
+   `docs/releases/<version>.md` as the release body; check it with
+   `gh release view vX.Y.Z`.
 7. Verify the release zip contains `overlay/shortcut_news_overlay.dll`,
    `overlay/dxgi.dll`, `overlay/sounds/default.wav`, `backend/main.lua`,
    `.millennium/Dist/index.js`, `README.md` and `LICENSE`.

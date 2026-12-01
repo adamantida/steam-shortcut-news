@@ -54,12 +54,13 @@ imported too. Current files:
 
 | File | Covers |
 |---|---|
-| `tests/core.test.mjs` | Pure helpers, matching, achievements merge, placement predicate, storage, `requestRaw`, context backoff, ownership visibility, in-flight achievement dedupe |
-| `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation |
-| `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text |
+| `tests/core.test.mjs` | Pure helpers, matching, achievements merge, placement predicate, storage (`saveConfig` refusal), `requestRaw`, context backoff, ownership visibility, in-flight achievement dedupe, callable timeouts, version-pass bounds, tri-state `unlocked` |
+| `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation, and `achievementsLoadKey` ignores display-only settings while every field the load reads changes it |
+| `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text, the key-storage notice and the refused-save notice |
 | `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |
 | `tests/rss.test.mjs` | The SteamDB feed parser: entities, RFC-822 dates, `build#<id>`, broken/empty XML, limit |
 | `tests/loader.test.mjs` | The loader itself: every module with runtime imports resolves and keeps its exports |
+| `tests/docs.test.mjs` | Doc guards: the callable surface against `backend/main.lua`, the `frontend/core` map, the test-suite map and the README release badge |
 
 #### The loader and its stubs
 
@@ -131,7 +132,11 @@ changing often.
   store file times, account context, probe, `test_emulator_dll_ownership`, `io`
   fallback, a byte-exact overlay DLL copy, a failed handle write and a failed
   flush, a short read, a version-only folder under the no-`fs.list_recursive`
-  fallback, and a failed JSON replace that keeps the previous file) and
+  fallback, a failed JSON replace that keeps the previous file, the callable
+  wrappers (a quiet and a hostile world, `cache_clear` answering 0), the
+  schema-then-`steam_appid.txt` order, the GSE `configs.overlay.ini` edit gating,
+  the atomic achievement-store write, the 20 s store cache, `steam_api64.dll`
+  read once per status call and case-insensitive INI sections) and
   `tests/lua/emulator_formats_test.lua` (BOM/CRLF INI, comments, quoted values,
   metadata sections, locked rows, the RUNE time-only rule, OnlineFix keys,
   invalid AppIDs, the empty-result shape, a stubbed `os.getenv`);
@@ -155,7 +160,9 @@ path containment, the host-exe gate, the D3D12 queue policy, the queue capture
 bound and dedupe, the D3D12 bitmap format, the vtable slots the hook expects,
 the publish-before-enable order (and the cleared slot after a failed enable),
 the ThreadFreeze walk (one advance per thread, caller and other processes
-skipped) and the D2D device-loss decision.
+skipped), the D2D device-loss decision, the two flip backends (and that only
+D3D12 detours the queue), the `start_once` claim and the six-argument
+`DXGID3D10*` shims.
 
 ```bash
 cargo test --workspace --manifest-path overlay/Cargo.toml --release
@@ -173,13 +180,23 @@ The installer builds, stages and swaps the plugin folder:
 ```bash
 install.cmd
 install.cmd -SteamPath "D:\Steam"
-install.cmd -Force            # copy while Steam is running
-install.cmd -DryRun           # print every path and action, change nothing
+install.cmd -Force                # copy while Steam is running
+install.cmd -DryRun               # print every path and action, change nothing
+install.cmd -Uninstall            # remove the plugin folder, keep %APPDATA%\shcut-news
+install.cmd -Uninstall -PurgeData # ... and delete %APPDATA%\shcut-news
+install.cmd -Uninstall -DryRun    # print the removal plan, change nothing
 ```
 
 It refuses to run while `steam.exe` is open unless `-Force` is passed; `-DryRun`
 works with Steam open because it changes nothing, and it does not build the
 plugin, so it needs no build output.
+
+`-Uninstall` removes only `<Steam>\millennium\plugins\steam-shortcut-news` and
+keeps `%APPDATA%\shcut-news` (the sound library, achievement copies, saved
+versions and installer backups), printing where it is. `-PurgeData` — only
+valid with `-Uninstall` — deletes that folder too. It never touches a game
+folder: the per-game overlay files are removed from the panel, one game at a
+time.
 
 Nothing the installer creates for its own bookkeeping lives in Millennium's
 plugin scan path (`<Steam>\millennium\plugins`), because Millennium loads every
@@ -226,8 +243,15 @@ loader in `overlay/loader/`. The loader records its module handle in `DllMain`
 and does everything else lazily on the first forwarded call: it loads
 `System32\dxgi.dll` by full path, resolves all 20 exports, then loads the overlay
 from its own `steam_settings\load_dlls`, falling back to the exe folder's copy
-(RE Engine copies `dxgi.dll` into `_storage_`). Before touching D3D it checks
-the host exe name from `overlay.json`.
+(RE Engine copies `dxgi.dll` into `_storage_`), and calls the overlay's
+`overlay_start` export. The overlay's `DllMain` only records `INSTANCE`, calls
+`DisableThreadLibraryCalls` and spawns an init thread whose first statement is a
+`LoadLibraryW(kernel32)` + `FreeLibrary` gate that parks until `DllMain`
+returns. Both paths meet in `start_once`, where a non-blocking claim decides the
+winner and the loser returns; `overlay.log` says `init: via loader export` or
+`init: via DllMain thread`. The two `DXGID3D10*` exports are forwarded with all
+six parameters. Before touching D3D the overlay checks the host exe name from
+`overlay.json`.
 
 `Present` is detoured as a function (`retour`), not by rewriting a vtable, for
 both swap chain classes. A D3D12 game's command queue is learned from an
@@ -251,6 +275,15 @@ the same thread until the 127-count limit. It reserves its handle list (and the
 filtered target list) before the first `SuspendThread`, so nothing allocates
 while the other threads are frozen and a suspended thread cannot deadlock the
 allocator.
+
+`install_flip` tries a D3D12 dummy first — device, queue and flip chain, with
+`ExecuteCommandLists` detoured on the dummy queue's shared vtable — then a D3D11
+`FLIP_DISCARD` dummy for the same `Present` class when `D3D12CreateDevice` fails
+(a pre-DX12 GPU, a VM). The Present hooks are installed by either backend; only
+the D3D12 one detours the queue, and a failed queue detour only logs, because
+aborting the flip hook there used to leave a modern D3D11 game with no overlay
+while `hook::active()` still answered true. `SHORTCUT_NEWS_NO_D3D12=1` forces the
+D3D11 path for testing on a D3D12 machine.
 
 ### Build and verify
 
@@ -488,6 +521,14 @@ saves when its `account_steamid` matches. Restoring the original
 save" menu back. The migration buttons are only offered when Goldberg is the
 emulator that runs the game.
 
+`emulators.write_earned` writes the store atomically: the JSON bytes go to
+`<store>.tmp`, the handle's `write`/`close` results and the temporary's size are
+checked, then the old store is moved to `<store>.old` and the temporary renamed
+into place; a failed rename restores `.old`, and a failed temporary write leaves
+the store untouched. `data_restore` and a successful achievement migration clear
+the 20 s store cache after writing, so the panel's next 15 s poll reads the new
+store.
+
 ### Launching a game for an overlay test
 
 `steam.exe -applaunch <shortcut appid>` can resolve a non-Steam shortcut to a
@@ -562,10 +603,15 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
 `contents: read`; only the release job raises it.
 
 1. **build-overlay** (windows-latest): `cargo test` and `cargo build --release`,
-   then stages the overlay DLL, the loader and the WAV as an artifact.
+   parses `install.ps1` and `scripts/open-plugin-settings.ps1` with the
+   PowerShell AST parser, checks that `install.cmd` still invokes `install.ps1`,
+   and dry-runs `install.ps1` (and its `-Uninstall` mode) against a scratch
+   Steam folder, then stages the overlay DLL, the loader and the WAV as an
+   artifact.
 2. **build** (ubuntu-latest): downloads that artifact, runs a guard step that
    fails if any `uses:` is not a full 40-hex commit, guards version consistency
-   (`package.json`, `plugin.json`, the `backend/steam.lua` User-Agent and the tag),
+   (`package.json`, `plugin.json`, the `backend/steam.lua` User-Agent, the
+   `README.md` release badge and the tag),
    installs pnpm 12 and Node 24, runs `pnpm install --frozen-lockfile`,
    `pnpm test`, a Lua syntax check with LuaJIT, `pnpm test:lua`,
    `pnpm run typecheck` and `pnpm run build`, then packages
@@ -574,8 +620,10 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
    entry and the single top-level folder, and uploads the plugin artifact.
 3. **release** (ubuntu-latest, `needs: build`, tag-only via
    `startsWith(github.ref, 'refs/tags/v')`): the only job with `contents: write`;
-   it downloads the plugin artifact into `build/` and publishes the zip with
-   `softprops/action-gh-release`.
+   it checks out the tag, resolves `docs/releases/<version>.md`, fails when that
+   file is missing, downloads the plugin artifact into `build/` and publishes
+   the zip with `softprops/action-gh-release` using the notes file as
+   `body_path`. Release notes are tracked; a tag without them cannot publish.
 
 Every `uses:` is pinned to a full commit SHA with the version in a trailing
 comment.
@@ -591,7 +639,7 @@ frontend/components/     UI
 frontend/index.tsx       plugin entry point
 overlay/                 Rust overlay + dxgi loader + demo binaries
 tests/                   Node suites, Lua suites, loader helpers, fixtures
-docs/                    architecture, development, roadmap
+docs/                    architecture, development, roadmap, release notes
 assets/readme/           README hero, diagram and proof screenshots
 install.ps1, install.cmd installer
 .github/workflows/       CI
