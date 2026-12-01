@@ -54,8 +54,10 @@ imported too. Current files:
 
 | File | Covers |
 |---|---|
-| `tests/core.test.mjs` | Pure helpers, matching, achievements merge, placement predicate, storage |
+| `tests/core.test.mjs` | Pure helpers, matching, achievements merge, placement predicate, storage, `requestRaw` |
 | `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text |
+| `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |
+| `tests/rss.test.mjs` | The SteamDB feed parser: entities, RFC-822 dates, `build#<id>`, broken/empty XML, limit |
 | `tests/loader.test.mjs` | The loader itself: every module with runtime imports resolves and keeps its exports |
 
 #### The loader and its stubs

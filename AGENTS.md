@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.0 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.1 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -45,7 +45,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 
 | Path | What lives there |
 | --- | --- |
-| `backend/main.lua` | Plugin lifecycle, every frontend callable (26 entries in the returned table), file helpers, SteamID lookup |
+| `backend/main.lua` | Plugin lifecycle, every frontend callable (29 entries in the returned table), file helpers, SteamID lookup |
 | `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
 | `backend/emulators.lua` | Five fixed store paths, newest-file choice, 10 s cache, `stamp` (file times only) |
 | `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
@@ -103,10 +103,11 @@ overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
 sound_status  sound_set  sound_reset  sound_get
 data_status  data_clear  data_restore
+version_get  version_set  version_list
 on_frontend_loaded  on_load  on_unload   (Millennium lifecycle, not frontend callables)
 ```
 
-`frontend/core/backend.ts` mirrors the first twenty-three; `overlay.ts`,
+`frontend/core/backend.ts` mirrors the first twenty-six; `overlay.ts`,
 `emulator-fix.ts`, `context.ts`, `api.ts` and `resolve.ts` are their only
 callers. Adding a callable means: Lua function → table entry → `backend.ts`
 binding → caller → test.

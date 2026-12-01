@@ -342,6 +342,31 @@ at a time for five seconds, slides in from the right and opens the achievements
 tab on click. The card is drawn by the plugin rather than Valve's notification
 API to keep the desktop look predictable.
 
+Since 0.9.1 the same host also renders update toasts. `core/version-watch.ts`
+runs once at start and then every 30 minutes: it reads every `version.json`
+record with a saved build, resolves the Steam AppID through the mapping, fetches
+the SteamDB feed and emits one neutral event per newer build. The announced build
+is written back only after the host accepted the event, so a build nobody could
+hear is retried. The card has no gold edge — gold stays reserved for earned
+achievements — and its click opens the Updates tab.
+
+## 6a. Patch notes and versions
+
+The Updates tab prefers SteamDB's `PatchnotesRSS` because it is the only public
+source of build numbers: `core/rss.ts` parses the feed (entities, RFC-822 dates,
+`build#<id>` guids, `media:thumbnail`) without a dependency and never throws on
+a broken body. `frontend/core/api.ts` gains `requestRaw`, which shares the
+in-flight dedup and 20 s timeout with the JSON path but hands the body back as
+text. When SteamDB refuses (its edge answers a browser user agent with 403) or
+is offline, the tab falls back to `ISteamNews` + `isUpdatePost` and labels the
+source.
+
+The saved version lives in `%APPDATA%\shcut-news\<appid>\version.json`:
+`label` (what the player typed), `buildId` (the SteamDB build they are on),
+`checkedAt` and `notifiedBuild`. `core/version.ts` compares build numbers
+numerically and distinguishes `current`, `update`, `manual` and `unknown`; an
+empty record is never reported as "up to date".
+
 ## 7. In-game overlay
 
 Steam's overlay never sees emulator unlocks, so the plugin ships its own
@@ -424,7 +449,8 @@ game reinstall and must not live inside the game folder:
    ├─ meta.json           { name, appid, steamAppId, updated, entries }
    ├─ icons.json          copy of the manifest last written to load_dlls
    ├─ icons\<apiname>.<ext>
-   └─ overlay.json        mirror of the per-game overlay config
+   ├─ overlay.json        mirror of the per-game overlay config
+   └─ version.json        label, buildId, checkedAt, notifiedBuild (0.9.1)
 ```
 
 The folder is a mirror and a backup, never the file an emulator reads: the

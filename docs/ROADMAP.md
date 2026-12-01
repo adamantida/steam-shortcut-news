@@ -3,18 +3,35 @@
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
 release changed and why, followed by what is next.
 
-## Current: 0.9.0
+## Current: 0.9.1
 
-The plugin keeps its own data in `%APPDATA%\shcut-news` instead of scattering it
-into game folders: a per-game copy of achievement progress, the icon manifest and
-art, a mirror of the overlay config, and a registry of installed games. The panel
-shows that copy (marked "plugin copy") when every emulator store is empty, and
-**Restore to Goldberg** writes it back with a backup. The notification sound can
-be replaced from the settings: the WAV is validated, stored once in the data
-root, and copied into every installed game, so the overlay picks it up without a
-restart and the Steam-window toast plays the same bytes.
+The Updates tab now reads SteamDB's build feed, so a build number shows up even
+when the developer posted nothing to Steam news; when SteamDB refuses or is
+offline the tab falls back to Steam's feed and says so. A version can be saved
+per shortcut (a label plus the build it belongs to), a newer build adds a dot to
+the tab, and the client shows one neutral toast per build. 0.9.0's data folder
+and custom sound are unchanged.
 
 ## Release history
+
+### 0.9.1 — SteamDB builds, manual versions and update toasts
+
+- `backend/steam.lua` whitelists `steamdb.info/api/PatchnotesRSS/` with a
+  10-minute TTL. The feed's edge answers a browser user agent with 403, so the
+  request keeps the plugin's own UA; only the RSS path is allowed, never the site.
+- `frontend/core/rss.ts` parses the feed without a dependency: entities,
+  RFC-822 dates, `build#<id>` guids and `media:thumbnail`; a broken or empty
+  body is an empty list, never an exception.
+- `requestRaw` shares the in-flight dedup and the 20 s timeout with the JSON
+  path and hands the body back as text; `fetchPatchNotes` uses it.
+- The Updates tab prefers SteamDB and falls back to Steam news (`isUpdatePost`)
+  with a source chip; the tab carries a dot when a newer build exists.
+- `version_get` / `version_set` / `version_list` store `version.json` per
+  shortcut; the tab edits the label inline and records the current build.
+- `version-watch.ts` checks every 30 minutes and raises one neutral toast per
+  build, writing `notifiedBuild` only after the host accepted the event.
+- `UpdateToastCard` is the first non-gold toast: gold stays reserved for earned
+  achievements.
 
 ### 0.9.0 — plugin data folder and custom notification sound
 
@@ -257,14 +274,6 @@ restart and the Steam-window toast plays the same bytes.
   entries, progress bar.
 
 ## Next
-
-### Patch notes and versions (0.9.1)
-
-Issue #29. The Updates tab reads SteamDB's `PatchnotesRSS` (new whitelist entry,
-10-minute TTL) so build numbers show up even when the developer posts nothing to
-Steam news, and falls back to the Steam feed when SteamDB refuses. A version can
-be recorded per shortcut, manually or from the latest build, and a newer build
-raises a badge and one client toast.
 
 ### Vulkan games (0.10.0)
 

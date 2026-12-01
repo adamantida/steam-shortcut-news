@@ -27,6 +27,9 @@ local M = {}
 local ROOT_NAME = "shcut-news"
 local INSTALLS_FILE = "installs.json"
 local INSTALLS_VERSION = 1
+local VERSION_FILE = "version.json"
+local VERSION_LABEL_LIMIT = 80
+local VERSION_BUILD_LIMIT = 20
 
 local function trim(text)
     return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
@@ -699,6 +702,154 @@ function M.games()
                 bytes = bytes,
                 updated = tonumber(meta.updated) or 0,
                 entries = entries_count,
+            }
+        end
+    end
+    return result
+end
+
+---Validate and trim the fields a caller may store. Only keys present in
+---`fields` are returned, so a merge never touches what was not sent. A
+---provided but malformed value makes the whole set invalid (nil).
+---@param fields table|nil
+---@return table|nil
+function M.version_fields(fields)
+    if type(fields) ~= "table" then
+        return nil
+    end
+    local result = {}
+
+    if fields.label ~= nil then
+        if type(fields.label) ~= "string" then
+            return nil
+        end
+        local label = trim(fields.label)
+        if #label > VERSION_LABEL_LIMIT or string.find(label, "%c") then
+            return nil
+        end
+        result.label = label
+    end
+
+    if fields.buildId ~= nil then
+        if type(fields.buildId) ~= "string" then
+            return nil
+        end
+        local build = fields.buildId
+        if #build > VERSION_BUILD_LIMIT or (build ~= "" and not string.match(build, "^%d+$")) then
+            return nil
+        end
+        result.buildId = build
+    end
+
+    if fields.checkedAt ~= nil then
+        local checked = fields.checkedAt
+        if type(checked) ~= "number" or checked ~= math.floor(checked) or checked < 0 then
+            return nil
+        end
+        result.checkedAt = checked
+    end
+
+    if fields.notifiedBuild ~= nil then
+        if type(fields.notifiedBuild) ~= "string" then
+            return nil
+        end
+        local notified = fields.notifiedBuild
+        if notified ~= "" and not string.match(notified, "^%d+$") then
+            return nil
+        end
+        result.notifiedBuild = notified
+    end
+
+    return result
+end
+
+---Stored version for one game. Nil when the AppID is invalid or version.json
+---does not exist; missing fields read as empty values.
+---@param appid any
+---@return table|nil
+function M.version(appid)
+    local identifier = normalize_appid(appid)
+    if not identifier then
+        return nil
+    end
+    local dir = M.game_dir(identifier)
+    if not dir then
+        return nil
+    end
+    local record = M.read_json(path_join(dir, VERSION_FILE))
+    if type(record) ~= "table" then
+        return nil
+    end
+    local checked = tonumber(record.checkedAt)
+    if not checked or checked < 0 or checked ~= math.floor(checked) then
+        checked = 0
+    end
+    return {
+        label = type(record.label) == "string" and record.label or "",
+        buildId = type(record.buildId) == "string" and record.buildId or "",
+        checkedAt = checked,
+        notifiedBuild = type(record.notifiedBuild) == "string" and record.notifiedBuild or "",
+    }
+end
+
+---Merge version fields into <appid>\version.json atomically. A record with
+---neither a label nor a build ID has nothing to store: an existing file is
+---removed and the empty record is returned. Nil means invalid input or a
+---write failure.
+---@param appid any
+---@param fields table|nil
+---@return table|nil
+function M.save_version(appid, fields)
+    local identifier = normalize_appid(appid)
+    if not identifier then
+        return nil
+    end
+    local values = M.version_fields(fields)
+    if not values then
+        return nil
+    end
+    local dir = M.game_dir(identifier)
+    if not dir then
+        return nil
+    end
+
+    local path = path_join(dir, VERSION_FILE)
+    local record = M.version(identifier) or {
+        label = "",
+        buildId = "",
+        checkedAt = 0,
+        notifiedBuild = "",
+    }
+    for key, value in pairs(values) do
+        record[key] = value
+    end
+
+    if record.label == "" and record.buildId == "" then
+        if path_exists(path) and not delete_file(path) then
+            return nil
+        end
+        return record
+    end
+
+    if not M.write_json(path, record) then
+        return nil
+    end
+    return record
+end
+
+---Every stored version, one row per game folder that has a version.json.
+---@return table[]
+function M.versions()
+    local result = {}
+    for _, appid in ipairs(M.game_ids()) do
+        local record = M.version(appid)
+        if record then
+            result[#result + 1] = {
+                appid = tonumber(appid) or 0,
+                label = record.label,
+                buildId = record.buildId,
+                checkedAt = record.checkedAt,
+                notifiedBuild = record.notifiedBuild,
             }
         end
     end

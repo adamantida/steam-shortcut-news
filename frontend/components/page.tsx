@@ -1,11 +1,14 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { clearApiCaches, fetchAppDetails, fetchNews } from "../core/api";
+import { clearApiCaches, fetchAppDetails, fetchNews, fetchPatchNotes } from "../core/api";
 import { debugLog, warn } from "../core/debug";
 import type { ApiFailure } from "../core/errors";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
+import { patchNoteToNewsItem, type PatchNote } from "../core/rss";
 import { takeSelection, takeTab } from "../core/selection";
+import { formatVersionLabel, latestBuildOf, versionState, type VersionRecord } from "../core/version";
+import { readVersion as readVersionRecord, saveVersion as saveVersionRecord } from "../core/version-watch";
 import { parseAppIdInput, steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
 import { loadMapping, saveMapping } from "../core/store";
 import type { UiStrings } from "../core/strings";
@@ -22,6 +25,7 @@ import {
     MUTED,
     RADIUS_ICON,
     SPACE,
+    SUCCESS,
     SURFACE,
     SURFACE_RAISED,
     TEXT,
@@ -99,7 +103,14 @@ function StatusGlyph(props: { color: string }): JSX.Element {
 }
 
 /** #24: a real tab, focusable and announced with its selected state. */
-function TabButton(props: { active: boolean; onClick: () => void; children: React.ReactNode }): JSX.Element {
+function TabButton(props: {
+    active: boolean;
+    onClick: () => void;
+    /** A dot for "there is something new behind this tab". */
+    badge?: boolean;
+    badgeLabel?: string;
+    children: React.ReactNode;
+}): JSX.Element {
     const activate = (): void => props.onClick();
     return (
         <Focusable
@@ -121,7 +132,22 @@ function TabButton(props: { active: boolean; onClick: () => void; children: Reac
                 fontWeight: props.active ? 600 : 400,
             }}
         >
-            {props.children}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: SPACE.xs }}>
+                {props.children}
+                {props.badge ? (
+                    <span
+                        title={props.badgeLabel}
+                        aria-label={props.badgeLabel}
+                        style={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: "50%",
+                            background: ACCENT,
+                            display: "inline-block",
+                        }}
+                    />
+                ) : null}
+            </span>
         </Focusable>
     );
 }
@@ -264,6 +290,19 @@ export function ShortcutNewsPage(): JSX.Element {
     const [newsError, setNewsError] = useState<ApiFailure | null>(null);
     const [newsRefresh, setNewsRefresh] = useState(0);
 
+    // #29: SteamDB patch notes and the saved version record for the selection.
+    const [patchNotes, setPatchNotes] = useState<PatchNote[]>([]);
+    const [patchNotesOwner, setPatchNotesOwner] = useState<number | null>(null);
+    const [patchNotesLoading, setPatchNotesLoading] = useState(false);
+    const [patchNotesError, setPatchNotesError] = useState<ApiFailure | null>(null);
+    const [versionRecord, setVersionRecord] = useState<VersionRecord | null>(null);
+    const [versionOwner, setVersionOwner] = useState<number | null>(null);
+    const [versionEditorOpen, setVersionEditorOpen] = useState(false);
+    const [versionDraft, setVersionDraft] = useState("");
+    const [versionBusy, setVersionBusy] = useState(false);
+    const [versionNotice, setVersionNotice] = useState<string | null>(null);
+    const [versionNoticeError, setVersionNoticeError] = useState(false);
+
     const [achievementView, setAchievementView] = useState<AchievementView | null>(null);
     const [achievementGameId, setAchievementGameId] = useState<number | null>(null);
     const [achievementsLoading, setAchievementsLoading] = useState(false);
@@ -274,6 +313,8 @@ export function ShortcutNewsPage(): JSX.Element {
     const [manualBusy, setManualBusy] = useState(false);
 
     const newsToken = useRef(0);
+    const patchNotesToken = useRef(0);
+    const versionToken = useRef(0);
     const achievementsToken = useRef(0);
 
     const selectedShortcut = useMemo(
@@ -403,6 +444,61 @@ export function ShortcutNewsPage(): JSX.Element {
             newsToken.current += 1;
         };
     }, [selectedShortcut, selectedSteamAppId, config.autoResolve, config.language, newsRefresh]);
+
+    // #29: SteamDB patch notes load as soon as a shortcut is selected, so the
+    // Updates tab badge is right before the tab is even opened.
+    useEffect(() => {
+        patchNotesToken.current += 1;
+        const token = patchNotesToken.current;
+
+        setPatchNotes([]);
+        setPatchNotesError(null);
+        setPatchNotesOwner(null);
+        if (!selectedSteamAppId) {
+            setPatchNotesLoading(false);
+            return;
+        }
+
+        setPatchNotesLoading(true);
+        void (async () => {
+            const result = await fetchPatchNotes(selectedSteamAppId);
+            if (token !== patchNotesToken.current) {
+                return;
+            }
+            setPatchNotesOwner(selectedSteamAppId);
+            setPatchNotesLoading(false);
+            if (result.error) {
+                // The tab falls back to the Steam news feed, so this is not an error state.
+                setPatchNotesError(result.error);
+                return;
+            }
+            setPatchNotes(result.data);
+        })();
+    }, [selectedSteamAppId, newsRefresh]);
+
+    // The saved version record for the selected shortcut; a different game starts clean.
+    useEffect(() => {
+        versionToken.current += 1;
+        const token = versionToken.current;
+
+        setVersionRecord(null);
+        setVersionOwner(null);
+        setVersionEditorOpen(false);
+        setVersionNotice(null);
+        setVersionNoticeError(false);
+        if (!selectedShortcut) {
+            return;
+        }
+        const appid = selectedShortcut.appid;
+        void (async () => {
+            const record = await readVersionRecord(appid);
+            if (token !== versionToken.current) {
+                return;
+            }
+            setVersionRecord(record);
+            setVersionOwner(appid);
+        })();
+    }, [selectedShortcut]);
 
     // Achievements: clear the previous game's view before every load, and only accept
     // the answer of the latest token.
@@ -552,6 +648,53 @@ export function ShortcutNewsPage(): JSX.Element {
             return next;
         });
     }, [currentMapping]);
+
+    // #29: the newest SteamDB build and the saved record decide the badge and banner.
+    // "unknown" stays distinct from "current": no data never means "up to date".
+    const latestBuild = latestBuildOf(patchNotes);
+    const savedVersion = selectedShortcut && versionOwner === selectedShortcut.appid ? versionRecord : null;
+    const versionStatus = versionState(savedVersion, latestBuild ? latestBuild.buildId : "");
+    const hasUpdate = versionStatus === "update" && latestBuild !== null;
+    const versionText = formatVersionLabel(savedVersion) || ui.versionNotSet;
+    const steamDbFailed = patchNotesError !== null
+        || (currentMapping !== null && patchNotesOwner === currentMapping.steamAppId && patchNotes.length === 0);
+
+    const openVersionEditor = useCallback(() => {
+        setVersionDraft(savedVersion ? savedVersion.label : "");
+        setVersionNotice(null);
+        setVersionNoticeError(false);
+        setVersionEditorOpen(true);
+    }, [savedVersion]);
+
+    const commitVersion = useCallback(async () => {
+        if (!selectedShortcut) {
+            return;
+        }
+        setVersionBusy(true);
+        // Saving marks "the build I run": the newest known one, or the previous
+        // choice when SteamDB could not answer this time.
+        const buildId = latestBuild ? latestBuild.buildId : savedVersion ? savedVersion.buildId : "";
+        const now = Math.floor(Date.now() / 1000);
+        const label = versionDraft.trim();
+        const ok = await saveVersionRecord(selectedShortcut.appid, { label, buildId, checkedAt: now });
+        setVersionBusy(false);
+        if (!ok) {
+            setVersionNoticeError(true);
+            setVersionNotice(ui.versionSaveFailed);
+            return;
+        }
+        setVersionNoticeError(false);
+        setVersionNotice(ui.versionSaved);
+        setVersionEditorOpen(false);
+        setVersionOwner(selectedShortcut.appid);
+        setVersionRecord({
+            appid: selectedShortcut.appid,
+            label,
+            buildId,
+            checkedAt: now,
+            notifiedBuild: savedVersion ? savedVersion.notifiedBuild : "",
+        });
+    }, [selectedShortcut, latestBuild, savedVersion, versionDraft, ui]);
 
     if (shortcuts === null) {
         return (
@@ -728,7 +871,12 @@ export function ShortcutNewsPage(): JSX.Element {
                     <TabButton active={tab === "news"} onClick={() => setTab("news")}>
                         {ui.news}
                     </TabButton>
-                    <TabButton active={tab === "updates"} onClick={() => setTab("updates")}>
+                    <TabButton
+                        active={tab === "updates"}
+                        badge={hasUpdate}
+                        badgeLabel={ui.updatesBadge}
+                        onClick={() => setTab("updates")}
+                    >
                         {ui.updates}
                     </TabButton>
                     <TabButton active={tab === "achievements"} onClick={() => setTab("achievements")}>
@@ -769,23 +917,109 @@ export function ShortcutNewsPage(): JSX.Element {
                 ) : null}
 
                 {tab === "updates" ? (
-                    !currentMapping ? (
-                        <MutedCard text={ui.noMatchNewsEmpty} />
-                    ) : newsOwner !== currentMapping.steamAppId ? (
-                        <LoadingLine text={ui.loadingUpdates} />
-                    ) : (
-                        <>
-                            {newsLoading ? <LoadingLine text={ui.loadingUpdates} /> : null}
-                            {!newsLoading && newsError ? (
-                                <FailureCard
-                                    text={ui.failureText(newsError)}
-                                    retryLabel={ui.retry}
-                                    onRetry={() => void refreshAll()}
-                                />
+                    <div style={{ display: "flex", flexDirection: "column", gap: SPACE.sm }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: SPACE.xs }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                {currentMapping ? (
+                                    <span className="scn-chip scn-chip--accent">
+                                        {steamDbFailed ? ui.updatesSourceSteam : ui.updatesSourceSteamDb}
+                                    </span>
+                                ) : null}
+                                <span style={{ color: MUTED, fontSize: TYPE.meta }}>
+                                    {latestBuild
+                                        ? ui.versionLatest(
+                                            latestBuild.buildId,
+                                            latestBuild.date ? ui.date(latestBuild.date) : "",
+                                        )
+                                        : ui.versionLatestUnknown}
+                                </span>
+                            </div>
+                            <div
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: SPACE.sm,
+                                    flexWrap: "wrap",
+                                    color: TEXT,
+                                    fontSize: TYPE.body,
+                                }}
+                            >
+                                <span>
+                                    {ui.versionLabel}: {versionText}
+                                </span>
+                                <DialogButton
+                                    className="scn-button"
+                                    onClick={openVersionEditor}
+                                    disabled={!selectedShortcut || versionBusy}
+                                >
+                                    {ui.versionEdit}
+                                </DialogButton>
+                            </div>
+                            {versionEditorOpen ? (
+                                <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                    <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+                                        <TextField
+                                            value={versionDraft}
+                                            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                                setVersionDraft(event.currentTarget.value)
+                                            }
+                                        />
+                                    </div>
+                                    <DialogButton
+                                        className="scn-button"
+                                        onClick={() => void commitVersion()}
+                                        disabled={versionBusy}
+                                    >
+                                        {versionBusy ? ui.checking : ui.versionSave}
+                                    </DialogButton>
+                                    <DialogButton className="scn-button" onClick={() => setVersionEditorOpen(false)}>
+                                        {ui.cancel}
+                                    </DialogButton>
+                                </div>
                             ) : null}
-                            {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={ui.noUpdates} /> : null}
-                        </>
-                    )
+                            {hasUpdate && latestBuild ? (
+                                <div className="scn-chip scn-chip--gold" style={{ alignSelf: "flex-start" }}>
+                                    {ui.versionUpdateBanner(latestBuild.buildId)}
+                                </div>
+                            ) : null}
+                            {versionStatus === "current" ? (
+                                <div style={{ color: MUTED, fontSize: TYPE.meta }}>{ui.versionCurrent}</div>
+                            ) : null}
+                            {versionNotice ? (
+                                <div style={{ color: versionNoticeError ? DANGER : SUCCESS, fontSize: TYPE.meta }}>
+                                    {versionNotice}
+                                </div>
+                            ) : null}
+                        </div>
+
+                        {!currentMapping ? (
+                            <MutedCard text={ui.versionManualNote} />
+                        ) : patchNotesLoading || patchNotesOwner !== currentMapping.steamAppId ? (
+                            <LoadingLine text={ui.loadingUpdates} />
+                        ) : steamDbFailed ? (
+                            <>
+                                <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
+                                    {patchNotesError ? ui.versionNoData : ui.patchNotesEmpty}
+                                </div>
+                                {newsLoading ? <LoadingLine text={ui.loadingUpdates} /> : null}
+                                {!newsLoading && newsError ? (
+                                    <FailureCard
+                                        text={ui.failureText(newsError)}
+                                        retryLabel={ui.retry}
+                                        onRetry={() => void refreshAll()}
+                                    />
+                                ) : null}
+                                {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={ui.noUpdates} /> : null}
+                            </>
+                        ) : (
+                            <NewsList
+                                items={patchNotes.map(patchNoteToNewsItem)}
+                                big
+                                emptyText={ui.patchNotesEmpty}
+                                fallbackImage={steamHeaderImage(currentMapping.steamAppId)}
+                            />
+                        )}
+                    </div>
                 ) : null}
 
                 {tab === "achievements" ? (

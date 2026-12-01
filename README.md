@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.0-e4a74a?style=flat-square" alt="Release 0.9.0"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.1-e4a74a?style=flat-square" alt="Release 0.9.1"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -78,6 +78,8 @@ The installer runs `pnpm install`, builds the bundle, copies the plugin into `mi
 
 Per-game overrides live on the full page: any shortcut can be pointed at a Steam AppID by hand, with a warning when the AppID is a DLC or a non-game app.
 
+The **Updates** tab shows the SteamDB build feed for the matched Steam game (build number and date) and falls back to Steam's own news feed, saying which source it used, when SteamDB refuses or is offline. **Your version** can be typed by hand — a label like `1.2.3` — and saving it also records the latest build, so a newer build adds a dot to the tab and raises one notification. Shortcuts without a Steam match keep the manual label only.
+
 The API key is kept in the Steam client's local storage — the same place steam-easygrid keeps its SteamGridDB key — and is only ever sent to `api.steampowered.com` through the plugin's own Lua backend, which strips it from cache keys and log lines.
 
 The plugin keeps its own copies in `%APPDATA%\shcut-news`: the custom sound, a registry of installed games, and per-game copies of achievement progress, the icon manifest and art, and the overlay config. Settings → **Plugin data** shows the folder, the size and every game, and can clear the copies. Removing the overlay from a game never deletes them, and the panel falls back to the copy (marked "plugin copy") when the emulator store is empty; **Restore to Goldberg** writes it back.
@@ -95,6 +97,7 @@ The plugin keeps its own copies in `%APPDATA%\shcut-news`: the custom sound, a r
 - The `dxgi.dll` proxy is 64-bit only, never overwrites a foreign `dxgi.dll` (ReShade and similar) and keeps forwarding every system dxgi export. It is why RUNE, CODEX and the regular Goldberg build can load the overlay at all.
 - The in-game renderer draws D3D11 and D3D12. Vulkan titles keep the Steam-client toast; the implicit layer is planned for 0.10.0.
 - A custom notification sound must be a `.wav` of at most 2 MB (the overlay plays it through WinMM). The plugin does not scale the volume: the toast is either on or off.
+- The Updates tab uses SteamDB's public patch-notes RSS, a third-party service. It only reads that feed — never the site — and falls back to Steam's news when the feed refuses. Build numbers are SteamDB's, not a publisher version string.
 - The copies in `%APPDATA%\shcut-news` are a backup and a display source, never the file the emulator reads. If the game folder is deleted, the copy survives; if the emulator store is deleted, the panel shows the copy until you restore it.
 - A D3D12 title is hooked through the same `Present` detour: the overlay learns the game's own direct command queue and submits one small command list before the flip. It never creates a second device and never blocks the present thread.
 - HDR and 10-bit swap chains are drawn in the game's format, but the toast bitmap is plain BGRA, so on such a chain the card may look slightly different from the D3D11 path.

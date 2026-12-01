@@ -68,6 +68,10 @@ const SAMPLES = {
     dataRestoreFailed: ["no-copy"],
     pluginCopyUpdated: ["2024-01-02"],
     bytes: [1536],
+    versionLatest: ["27045800", "2026-12-01"],
+    versionUpdateBanner: ["27045800"],
+    updateToastTitle: ["Game"],
+    updateToastBuild: ["27045800"],
 };
 
 function staticKeys(table) {
@@ -266,6 +270,25 @@ test("a plugin copy is labelled as a copy, never as the emulator store", () => {
     assert.notEqual(EN.pluginCopyBadge, RU.pluginCopyBadge);
     assert.equal(EN.pluginCopyUpdated("2024-01-02"), "saved 2024-01-02");
     assert.match(RU.pluginCopyUpdated("2024-01-02"), /^сохранено /);
+});
+
+test("update strings name the build without borrowing the achievement wording", () => {
+    assert.equal(EN.updateToastTitle("Game"), "Game: an update is available");
+    assert.equal(RU.updateToastTitle("Игра"), "Игра: доступно обновление");
+    assert.equal(EN.updateToastBuild("27045800"), "New build 27045800");
+    assert.match(RU.updateToastBuild("27045800"), /сборка/);
+
+    assert.equal(EN.versionLatest("27045800", "2026-12-01"), "Latest: build 27045800 · 2026-12-01");
+    assert.equal(EN.versionLatest("27045800", ""), "Latest: build 27045800", "no dangling separator without a date");
+    assert.match(RU.versionUpdateBanner("27045800"), /обновление/);
+    assert.match(EN.versionUpdateBanner("27045800"), /27045800/);
+
+    assert.notEqual(EN.versionLabel, RU.versionLabel);
+    assert.notEqual(EN.versionNotSet, RU.versionNotSet);
+    assert.notEqual(EN.updatesSourceSteamDb, RU.updatesSourceSteamDb);
+    assert.notEqual(EN.versionNoData, RU.versionNoData);
+    assert.notEqual(EN.patchNotesEmpty, RU.patchNotesEmpty);
+    assert.notEqual(EN.updatesBadge, RU.updatesBadge);
 });
 
 test("byte sizes follow the language", () => {

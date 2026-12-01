@@ -33,6 +33,11 @@ export const sound_set = callable<[{ payload: string }], string>("sound_set");
 export const sound_reset = callable<[{ payload: string }], string>("sound_reset");
 export const sound_get = callable<[{ payload: string }], string>("sound_get");
 
+/** 0.9.1: the per-shortcut version record the Updates tab keeps. */
+export const version_get = callable<[{ payload: string }], string>("version_get");
+export const version_set = callable<[{ payload: string }], string>("version_set");
+export const version_list = callable<[{ payload: string }], string>("version_list");
+
 /** 0.9.0: the plugin's own data root (%APPDATA%\shcut-news) and its install registry. */
 export const data_status = callable<[{ payload: string }], string>("data_status");
 export const data_clear = callable<[{ payload: string }], string>("data_clear");

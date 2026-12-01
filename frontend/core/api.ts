@@ -10,6 +10,7 @@ import {
     type ApiFailure,
     type ApiResult,
 } from "./errors";
+import { PATCH_NOTE_LIMIT, parsePatchNotes, type PatchNote } from "./rss";
 import {
     mergeStoreResults,
     type AppDetails,
@@ -22,6 +23,8 @@ import {
 
 const API = "https://api.steampowered.com";
 const STORE = "https://store.steampowered.com";
+/** The only public source of build numbers; the backend whitelists this host. */
+const STEAMDB = "https://steamdb.info/api/PatchnotesRSS/";
 
 /** Every proxied request gives up after this long. */
 const TIMEOUT_MS = 20_000;
@@ -209,19 +212,76 @@ export function interpret<T>(raw: unknown): ApiResult<T> {
 }
 
 /**
- * One proxied request: deduplicated per URL while in flight, timed out after 20 s.
- * The URL contains the key; it is never logged, and failure text is redacted.
+ * Envelope handling for a request whose body is not JSON: the same status and
+ * reason classification as interpret(), but the body is handed over as text.
+ * A legacy backend that returns the body itself (no envelope) still works.
  */
-async function request<T>(url: string): Promise<ApiResult<T>> {
+function interpretRaw(raw: unknown): ApiResult<string> {
+    let parsed: unknown = raw;
+    if (typeof raw === "string") {
+        try {
+            parsed = JSON.parse(raw);
+        } catch {
+            // Not JSON at all: this is the body (RSS, plain text).
+            return ok(raw);
+        }
+    }
+
+    if (isEnvelope(parsed)) {
+        if (!parsed.ok) {
+            return fail(failureFromEnvelope(parsed));
+        }
+        if (typeof parsed.body === "string") {
+            return ok(parsed.body);
+        }
+        if (parsed.body === null || parsed.body === undefined) {
+            return ok("");
+        }
+        // A decoded JSON body: hand it back as text so request<T> parses it exactly
+        // as before, and a raw caller at least gets the JSON source.
+        try {
+            return ok(JSON.stringify(parsed.body));
+        } catch {
+            return fail(parseFailure("Steam sent an unexpected answer"));
+        }
+    }
+
+    const legacy = asObject(parsed);
+    if (legacy && typeof legacy.error === "string") {
+        return fail(
+            failureFromMessage(
+                legacy.error,
+                typeof legacy.status === "number" && legacy.status > 0 ? legacy.status : undefined,
+            ),
+        );
+    }
+    if (parsed !== null && typeof parsed === "object") {
+        // A decoded JSON body: request<T> parses it again, so behaviour is unchanged.
+        try {
+            return ok(JSON.stringify(parsed));
+        } catch {
+            return fail(parseFailure("Steam sent an unexpected answer"));
+        }
+    }
+    return typeof parsed === "string"
+        ? ok(parsed)
+        : fail(parseFailure("Steam sent an unexpected answer"));
+}
+
+/**
+ * One proxied request whose body stays text (RSS, plain text). The URL contains
+ * the key; it is never logged, and failure text is redacted.
+ */
+export async function requestRaw(url: string): Promise<ApiResult<string>> {
     const existing = inFlight.get(url);
     if (existing) {
-        return existing as unknown as Promise<ApiResult<T>>;
+        return existing as unknown as Promise<ApiResult<string>>;
     }
 
     const task = (async (): Promise<ApiResult<unknown>> => {
         try {
             const raw = await withTimeout(Promise.resolve(api_get({ url })), TIMEOUT_MS);
-            return interpret<T>(raw) as ApiResult<unknown>;
+            return interpretRaw(raw) as ApiResult<unknown>;
         } catch (error) {
             if (error instanceof RequestTimeout) {
                 return fail(classifyFailure(0, "Steam did not answer within 20 seconds"));
@@ -239,13 +299,25 @@ async function request<T>(url: string): Promise<ApiResult<T>> {
 
     inFlight.set(url, task);
     try {
-        return (await task) as unknown as ApiResult<T>;
+        return (await task) as unknown as ApiResult<string>;
     } finally {
         // clearApiCaches() may have replaced this entry with a newer request.
         if (inFlight.get(url) === task) {
             inFlight.delete(url);
         }
     }
+}
+
+/**
+ * One proxied JSON request: deduplicated per URL while in flight, timed out
+ * after 20 s, parsed from the raw body requestRaw() already fetched.
+ */
+async function request<T>(url: string): Promise<ApiResult<T>> {
+    const raw = await requestRaw(url);
+    if (raw.error) {
+        return fail(raw.error);
+    }
+    return parsePayload<T>(raw.data);
 }
 
 /** Clear the in-flight map and Steam's proxy cache. Never throws; false means the backend could not answer. */
@@ -731,6 +803,27 @@ export async function fetchEmulatorStamps(
         source: best.source,
         stamps,
     };
+}
+
+/**
+ * SteamDB patch notes for one Steam AppID, newest first.
+ *
+ * The backend proxy only accepts this host with the plugin's own User-Agent (a
+ * browser UA gets 403) and caches the answer for 10 minutes. An invalid AppID is
+ * an empty list, not an error, so the tab can fall back without inventing data.
+ */
+export async function fetchPatchNotes(
+    appid: number,
+    limit: number = PATCH_NOTE_LIMIT,
+): Promise<ApiResult<PatchNote[]>> {
+    if (!Number.isSafeInteger(appid) || appid <= 0) {
+        return ok([]);
+    }
+    const result = await requestRaw(STEAMDB + "?appid=" + String(appid));
+    if (result.error) {
+        return fail(result.error);
+    }
+    return ok(parsePatchNotes(result.data, limit));
 }
 
 /**

@@ -26,6 +26,7 @@ import {
 import { SPACE, TEXT } from "./core/theme";
 import { ensureUiStyles, removeUiStyles } from "./core/ui-css";
 import { useUiStrings } from "./core/use-language";
+import { startVersionWatch, stopVersionWatch } from "./core/version-watch";
 
 /** #20: the boundary's fallback is rendered in the client language. */
 function LocalizedBoundary(props: { label: string; children?: ReactNode }): JSX.Element {
@@ -682,6 +683,9 @@ export default definePlugin(() => {
     void log("plugin registered");
     debugLog("plugin registered");
 
+    // #29: one check now and every 30 minutes; the toast host picks the events up.
+    startVersionWatch();
+
     try {
         routerHook.addRoute(ROUTE, ShortcutNewsPage);
         debugLog("route registered", ROUTE);
@@ -722,6 +726,7 @@ export default definePlugin(() => {
         ),
         onDismount() {
             disposed = true;
+            stopVersionWatch();
             removeReloadGuard();
             try {
                 routerHook.removeRoute(ROUTE);

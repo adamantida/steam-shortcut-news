@@ -2227,6 +2227,96 @@ local function data_restore_body(payload)
     return json.encode({ ok = true, entries = migrated, path = target_path, backup = backup })
 end
 
+---The stored version for one shortcut. Empty values when nothing is stored.
+---@param payload string JSON { appid }
+---@return string JSON { ok, appid, label, buildId, checkedAt, notifiedBuild }
+local function version_get_body(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local appid = request_appid({ appid = request.appid })
+    if not appid then
+        return json.encode({ ok = false, reason = "invalid-appid" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    local record = data.version(appid) or {
+        label = "",
+        buildId = "",
+        checkedAt = 0,
+        notifiedBuild = "",
+    }
+    return json.encode({
+        ok = true,
+        appid = tonumber(appid) or 0,
+        label = record.label,
+        buildId = record.buildId,
+        checkedAt = record.checkedAt,
+        notifiedBuild = record.notifiedBuild,
+    })
+end
+
+---Merge a manually entered version into the plugin data folder. Only the
+---fields present in the payload are changed.
+---@param payload string JSON { appid, label?, buildId?, checkedAt?, notifiedBuild? }
+---@return string JSON { ok, appid, label, buildId, checkedAt, notifiedBuild } or { ok=false, reason }
+local function version_set_body(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local appid = request_appid({ appid = request.appid })
+    if not appid then
+        return json.encode({ ok = false, reason = "invalid-appid" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+
+    local values = data.version_fields({
+        label = request.label,
+        buildId = request.buildId,
+        checkedAt = request.checkedAt,
+        notifiedBuild = request.notifiedBuild,
+    })
+    if not values then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+
+    local record = data.save_version(appid, values)
+    if not record then
+        return json.encode({ ok = false, reason = "write-failed" })
+    end
+    return json.encode({
+        ok = true,
+        appid = tonumber(appid) or 0,
+        label = record.label,
+        buildId = record.buildId,
+        checkedAt = record.checkedAt,
+        notifiedBuild = record.notifiedBuild,
+    })
+end
+
+---Every shortcut that has a stored version.
+---@param payload string|nil JSON {}
+---@return string JSON { ok, versions } or { ok=false, reason }
+local function version_list_body(payload)
+    local request = optional_payload(payload)
+    if not request then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local root = data.root()
+    if not root then
+        return json.encode({ ok = false, reason = "no-appdata" })
+    end
+    return json.encode({ ok = true, versions = data.versions() })
+end
+
 ---@param payload string|nil
 ---@return string
 function sound_status(payload)
@@ -2273,6 +2363,24 @@ end
 ---@return string
 function data_restore(payload)
     return safe_call("data_restore", data_restore_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function version_get(payload)
+    return safe_call("version_get", version_get_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function version_set(payload)
+    return safe_call("version_set", version_set_body, payload)
+end
+
+---@param payload string|nil
+---@return string
+function version_list(payload)
+    return safe_call("version_list", version_list_body, payload)
 end
 
 ---Drop every cached HTTP and emulator response. Returns the HTTP entries removed.
@@ -2486,6 +2594,9 @@ return {
     data_status = data_status,
     data_clear = data_clear,
     data_restore = data_restore,
+    version_get = version_get,
+    version_set = version_set,
+    version_list = version_list,
     get_context = get_context,
     on_frontend_loaded = on_frontend_loaded,
     on_load = on_load,

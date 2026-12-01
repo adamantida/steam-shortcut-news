@@ -20,6 +20,9 @@ import * as library from "../frontend/core/library.ts";
 import * as emulatorFix from "../frontend/core/emulator-fix.ts";
 import * as overlay from "../frontend/core/overlay.ts";
 import * as router from "../frontend/core/router.ts";
+import * as rss from "../frontend/core/rss.ts";
+import * as version from "../frontend/core/version.ts";
+import * as versionWatch from "../frontend/core/version-watch.ts";
 
 import { callable, setCallable, resetCallables } from "./helpers/steambrew-stub.mjs";
 import * as steambrewStub from "./helpers/steambrew-stub.mjs";
@@ -44,6 +47,19 @@ test("api.ts loads through the resolver", () => {
         "fetchGlobalPercentages",
         "fetchAppDetails",
         "fetchEmulatorProgress",
+    ]);
+});
+
+test("rss.ts, version.ts and version-watch.ts load through the resolver", () => {
+    assertFunctions(rss, "rss", ["parsePatchNotes", "parseRfc822", "decodeEntities", "patchNoteToNewsItem"]);
+    assertFunctions(version, "version", ["compareBuildIds", "versionState", "formatVersionLabel", "latestBuildOf"]);
+    assertFunctions(versionWatch, "version-watch", [
+        "readVersion",
+        "readVersionList",
+        "saveVersion",
+        "checkForUpdates",
+        "startVersionWatch",
+        "stopVersionWatch",
     ]);
 });
 

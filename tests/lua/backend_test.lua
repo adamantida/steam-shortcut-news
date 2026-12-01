@@ -2495,6 +2495,9 @@ local function test_plugin_data(report, support)
             "data_status",
             "data_clear",
             "data_restore",
+            "version_get",
+            "version_set",
+            "version_list",
         }) do
             report("main exports " .. name, type(main[name]) == "function")
         end
@@ -2838,6 +2841,144 @@ local function test_plugin_data(report, support)
             encoded(removed)
         )
         report("overlay_remove keeps the data mirror", files[join(b_dir, "overlay.json")] ~= nil)
+
+        -- Version storage (#29): one version.json per game folder.
+        local version_missing = answer(main.version_get(encoded({ appid = appid })))
+        report(
+            "version_get returns empty values without a file",
+            version_missing.ok == true and version_missing.appid == tonumber(appid)
+                and version_missing.label == "" and version_missing.buildId == ""
+                and version_missing.checkedAt == 0 and version_missing.notifiedBuild == "",
+            encoded(version_missing)
+        )
+
+        local version_saved = answer(main.version_set(encoded({
+            appid = appid,
+            label = "  Season 2  ",
+            buildId = "123456",
+            checkedAt = support.clock.now,
+        })))
+        report(
+            "version_set writes a version",
+            version_saved.ok == true and version_saved.appid == tonumber(appid)
+                and version_saved.label == "Season 2" and version_saved.buildId == "123456"
+                and version_saved.checkedAt == support.clock.now
+                and files[join(game_dir, "version.json")] ~= nil,
+            encoded(version_saved)
+        )
+
+        local version_merged = answer(main.version_set(encoded({ appid = appid, notifiedBuild = "123456" })))
+        report(
+            "version_set merges without clearing other fields",
+            version_merged.ok == true and version_merged.label == "Season 2"
+                and version_merged.buildId == "123456" and version_merged.checkedAt == support.clock.now
+                and version_merged.notifiedBuild == "123456",
+            encoded(version_merged)
+        )
+
+        local version_read = answer(main.version_get(encoded({ appid = appid })))
+        report(
+            "version_get round-trips the record",
+            version_read.ok == true and version_read.label == "Season 2"
+                and version_read.buildId == "123456" and version_read.notifiedBuild == "123456",
+            encoded(version_read)
+        )
+
+        local long_label = answer(main.version_set(encoded({ appid = appid, label = string.rep("x", 81) })))
+        report(
+            "version_set rejects an 81-character label",
+            long_label.ok == false and long_label.reason == "invalid-request",
+            encoded(long_label)
+        )
+        local bad_build = answer(main.version_set(encoded({ appid = appid, buildId = "12a" })))
+        report(
+            "version_set rejects a non-numeric build",
+            bad_build.ok == false and bad_build.reason == "invalid-request",
+            encoded(bad_build)
+        )
+        local bad_time = answer(main.version_set(encoded({ appid = appid, checkedAt = -1 })))
+        report(
+            "version_set rejects a negative check time",
+            bad_time.ok == false and bad_time.reason == "invalid-request",
+            encoded(bad_time)
+        )
+        local bad_control = answer(main.version_set(encoded({ appid = appid, label = "bad" .. string.char(1) })))
+        report(
+            "version_set rejects control characters",
+            bad_control.ok == false and bad_control.reason == "invalid-request",
+            encoded(bad_control)
+        )
+        report(
+            "rejected versions leave the record alone",
+            (data_module.version(appid) or {}).label == "Season 2"
+        )
+
+        local second_appid = "3221911843"
+        data_module.update_meta(second_appid, { name = "Second Game" })
+        local second_saved = answer(main.version_set(encoded({
+            appid = second_appid,
+            label = "Build 7",
+            buildId = "7",
+        })))
+        report("version_set writes a second game", second_saved.ok == true, encoded(second_saved))
+
+        local versions = answer(main.version_list("{}"))
+        report(
+            "version_list lists every stored version",
+            versions.ok == true and type(versions.versions) == "table" and #versions.versions == 2
+                and versions.versions[1].appid == tonumber(appid)
+                and versions.versions[2].appid == tonumber(second_appid)
+                and versions.versions[1].label == "Season 2"
+                and versions.versions[2].label == "Build 7",
+            encoded(versions)
+        )
+
+        local empty_appid = "3221911844"
+        local empty_saved = answer(main.version_set(encoded({ appid = empty_appid, checkedAt = 42 })))
+        report(
+            "version_set stores nothing without a label or build",
+            empty_saved.ok == true and empty_saved.label == "" and empty_saved.buildId == ""
+                and files[join(ROOT, empty_appid, "version.json")] == nil,
+            encoded(empty_saved)
+        )
+
+        local cleared_version = answer(main.version_set(encoded({
+            appid = second_appid,
+            label = "",
+            buildId = "",
+        })))
+        report(
+            "clearing the label and build removes the file",
+            cleared_version.ok == true and files[join(ROOT, second_appid, "version.json")] == nil,
+            encoded(cleared_version)
+        )
+        report("data.versions drops a cleared version", #data_module.versions() == 1)
+
+        local bad_version_appid = answer(main.version_get(encoded({ appid = "nope" })))
+        report(
+            "version_get rejects an invalid appid",
+            bad_version_appid.ok == false and bad_version_appid.reason == "invalid-appid",
+            encoded(bad_version_appid)
+        )
+        report("data.version ignores an invalid appid", data_module.version("nope") == nil)
+        report("data.version is nil without a file", data_module.version(empty_appid) == nil)
+
+        local saved_version_getenv = utils.getenv
+        local saved_version_os_getenv = os.getenv
+        utils.getenv = function()
+            return nil
+        end
+        os.getenv = function()
+            return nil
+        end
+        local no_root_version = answer(main.version_list("{}"))
+        utils.getenv = saved_version_getenv
+        os.getenv = saved_version_os_getenv
+        report(
+            "version_list reports a missing data root",
+            no_root_version.ok == false and no_root_version.reason == "no-appdata",
+            encoded(no_root_version)
+        )
 
         local cleared_all = answer(main.data_clear("{}"))
         report(

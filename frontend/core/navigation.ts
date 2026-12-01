@@ -59,3 +59,10 @@ export function openAchievementsPage(appid?: number | null): void {
     rememberTab("achievements");
     navigateTo(NEWS_ROUTE);
 }
+
+/** Open the full page directly on the Updates tab for one shortcut. */
+export function openUpdatesPage(appid?: number | null): void {
+    rememberSelection(appid);
+    rememberTab("updates");
+    navigateTo(NEWS_ROUTE);
+}

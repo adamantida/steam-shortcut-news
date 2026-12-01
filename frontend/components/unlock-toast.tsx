@@ -1,10 +1,11 @@
 import { Focusable } from "@steambrew/client";
 import type { KeyboardEvent } from "react";
 import { useEffect, useState } from "react";
-import { openAchievementsPage } from "../core/navigation";
+import { openAchievementsPage, openUpdatesPage } from "../core/navigation";
 import {
     BORDER,
     BORDER_GOLD,
+    BORDER_SOFT,
     FONT_FAMILY,
     GOLD,
     HEADING,
@@ -21,14 +22,14 @@ import {
     TYPE,
 } from "../core/theme";
 import { playNotificationSound } from "../core/sound";
-import { subscribeToUnlocks, type UnlockEvent } from "../core/unlocks";
+import { subscribeToUnlocks, subscribeToUpdates, type UnlockEvent, type UpdateEvent } from "../core/unlocks";
 import { useAchievementPanelStrings, useUiStrings } from "../core/use-language";
 import { useConfig } from "../core/use-store";
 
-type ToastItem = {
-    id: number;
-    event: UnlockEvent;
-};
+/** The host queues two kinds: an achievement unlock and a new build. */
+type ToastItem =
+    | { id: number; kind: "unlock"; event: UnlockEvent }
+    | { id: number; kind: "update"; event: UpdateEvent };
 
 let nextToastId = 1;
 
@@ -185,7 +186,115 @@ export function AchievementToastCard(props: {
 }
 
 /**
- * Steam-style achievement toast host. It listens to the unlock bus, queues
+ * The neutral update toast: same Steam popup shape, but no gold edge and no
+ * achievement icon — an update is information, not something earned. The click
+ * opens the Updates tab of the plugin page (an external browser would be a
+ * different surface than the one the player is looking at).
+ */
+export function UpdateToastCard(props: {
+    event: UpdateEvent;
+    onClick?: () => void;
+    /** Accessible name for the click action. */
+    actionLabel?: string;
+}): JSX.Element {
+    const { event, onClick, actionLabel } = props;
+    const ui = useUiStrings();
+
+    return (
+        <Focusable
+            role="button"
+            aria-label={actionLabel ?? ui.updates}
+            onClick={onClick}
+            onActivate={onClick}
+            onKeyDown={(event_: KeyboardEvent<HTMLDivElement>) => {
+                if (!onClick || !isActivationKey(event_)) {
+                    return;
+                }
+                event_.preventDefault();
+                onClick();
+            }}
+            style={{
+                position: "relative",
+                display: "flex",
+                alignItems: "center",
+                gap: SPACE.md,
+                width: TOAST_WIDTH,
+                maxWidth: "100%",
+                height: TOAST_HEIGHT,
+                boxSizing: "border-box",
+                padding: "12px 14px 12px 16px",
+                borderRadius: RADIUS_TOAST,
+                border: BORDER,
+                background: "linear-gradient(135deg, " + SURFACE_RAISED + " 0%, " + SURFACE_DEEP + " 100%)",
+                boxShadow: SHADOW,
+                overflow: "hidden",
+                cursor: onClick ? "pointer" : "default",
+                color: HEADING,
+                fontFamily: FONT_FAMILY,
+            }}
+        >
+            {/* No gold stripe: the achievement toast keeps the only gold in the client. */}
+            <div
+                aria-hidden="true"
+                style={{
+                    flexShrink: 0,
+                    width: TOAST_ICON,
+                    height: TOAST_ICON,
+                    borderRadius: RADIUS_ICON,
+                    border: BORDER_SOFT,
+                    overflow: "hidden",
+                    background: ICON_PLACEHOLDER,
+                }}
+            />
+            <div style={{ minWidth: 0, flex: 1 }}>
+                <div
+                    style={{
+                        fontSize: TYPE.caption,
+                        fontWeight: 700,
+                        letterSpacing: "1.2px",
+                        textTransform: "uppercase",
+                        color: MUTED,
+                        marginBottom: 2,
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                    }}
+                >
+                    {ui.updates}
+                </div>
+                <div
+                    style={{
+                        fontSize: TYPE.title,
+                        fontWeight: 600,
+                        lineHeight: "19px",
+                        color: HEADING,
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                    }}
+                >
+                    {ui.updateToastTitle(event.gameName)}
+                </div>
+                <div
+                    style={{
+                        fontSize: TYPE.meta,
+                        lineHeight: "15px",
+                        color: MUTED,
+                        marginTop: 2,
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                    }}
+                >
+                    {ui.updateToastBuild(event.buildId)}
+                </div>
+            </div>
+        </Focusable>
+    );
+}
+
+/**
+ * Steam-style toast host. It listens to the unlock and update buses, queues
  * bursts instead of stacking them, and slides in from the right edge with the
  * shared .scn-toast animation.
  */
@@ -197,7 +306,11 @@ export function UnlockToastHost(): JSX.Element | null {
     const [exiting, setExiting] = useState(false);
 
     useEffect(() => subscribeToUnlocks((event) => {
-        setItems((queue) => [...queue, { id: nextToastId++, event }]);
+        setItems((queue) => [...queue, { id: nextToastId++, kind: "unlock", event }]);
+    }), []);
+
+    useEffect(() => subscribeToUpdates((event) => {
+        setItems((queue) => [...queue, { id: nextToastId++, kind: "update", event }]);
     }), []);
 
     // Show one toast at a time; the queue keeps a burst readable.
@@ -236,7 +349,6 @@ export function UnlockToastHost(): JSX.Element | null {
         return null;
     }
 
-    const { event } = current;
     // "+N" counts the notifications waiting behind the one on screen.
     const queued = items.length;
 
@@ -246,9 +358,15 @@ export function UnlockToastHost(): JSX.Element | null {
     };
 
     const open = (): void => {
+        const item = current;
         dismiss();
-        if (event.appid > 0) {
-            openAchievementsPage(event.appid);
+        if (item.event.appid <= 0) {
+            return;
+        }
+        if (item.kind === "unlock") {
+            openAchievementsPage(item.event.appid);
+        } else {
+            openUpdatesPage(item.event.appid);
         }
     };
 
@@ -267,7 +385,11 @@ export function UnlockToastHost(): JSX.Element | null {
             }}
         >
             <div className={cn("scn-toast", exiting && "scn-toast--out")} style={{ position: "relative" }}>
-                <AchievementToastCard event={event} onClick={open} />
+                {current.kind === "unlock" ? (
+                    <AchievementToastCard event={current.event} onClick={open} />
+                ) : (
+                    <UpdateToastCard event={current.event} onClick={open} />
+                )}
                 {queued > 0 ? (
                     <span
                         aria-hidden="true"

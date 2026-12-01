@@ -1332,6 +1332,77 @@ test("request classifies api_get rejections instead of calling them network (#10
     }
 });
 
+test("requestRaw keeps the body as text and request<T> still parses JSON", async () => {
+    const requestRaw = exported(api, "requestRaw");
+    const fetchPatchNotes = exported(api, "fetchPatchNotes");
+    const fetchGlobalPercentages = exported(api, "fetchGlobalPercentages");
+    const feed = [
+        "<rss><channel><item>",
+        '<guid isPermaLink="false">build#27045800</guid>',
+        "<title>Game update</title>",
+        "<link>https://steamdb.info/patchnotes/27045800/</link>",
+        "<pubDate>Tue, 01 Dec 2026 00:59:55 +0000</pubDate>",
+        "<description>SteamDB Build 27045800</description>",
+        "</item></channel></rss>",
+    ].join("");
+
+    resetCallables();
+    try {
+        // A text body (RSS) comes back untouched, envelope or not.
+        setCallable("api_get", async () => okEnvelope("<rss><channel></channel></rss>"));
+        const raw = await requestRaw("https://steamdb.info/api/PatchnotesRSS/?appid=730");
+        assert.equal(raw.error, null);
+        assert.equal(raw.data, "<rss><channel></channel></rss>");
+
+        setCallable("api_get", async () => "<rss/>");
+        assert.equal((await requestRaw("https://steamdb.info/api/PatchnotesRSS/?appid=731")).data, "<rss/>");
+
+        // JSON callers are unaffected: request<T> parses the very same body.
+        setCallable("api_get", async () => okEnvelope({ achievementpercentages: { achievements: [] } }));
+        const global = await fetchGlobalPercentages(730);
+        assert.equal(global.error, null);
+        assert.deepEqual(global.data.achievementpercentages.achievements, []);
+
+        // An envelope whose body was already decoded is serialised again, not dropped.
+        setCallable("api_get", async () => ({
+            ok: true,
+            status: 200,
+            body: { achievementpercentages: { achievements: [] } },
+            error: "",
+        }));
+        const decoded = await fetchGlobalPercentages(732);
+        assert.equal(decoded.error, null);
+        assert.deepEqual(decoded.data.achievementpercentages.achievements, []);
+
+        // Failures keep the same classification as before the split.
+        setCallable("api_get", async () => failEnvelope("forbidden", "Access denied by Steam", 403));
+        const denied = await requestRaw("https://steamdb.info/api/PatchnotesRSS/?appid=733");
+        assert.ok(denied.error, "a 403 is a failure");
+        assert.equal(denied.error.status, 403);
+        assert.doesNotMatch(denied.error.message, /forbidden/i, "no raw reason word in the message");
+
+        // fetchPatchNotes parses the feed; an invalid AppID is never requested.
+        let calls = 0;
+        setCallable("api_get", async (args) => {
+            calls += 1;
+            assert.match(requestedUrl(args), /^https:\/\/steamdb\.info\/api\/PatchnotesRSS\/\?appid=730$/);
+            return okEnvelope(feed);
+        });
+        const notes = await fetchPatchNotes(730);
+        assert.equal(notes.error, null);
+        assert.equal(notes.data.length, 1);
+        assert.equal(notes.data[0].buildId, "27045800");
+        assert.equal(calls, 1);
+
+        const invalid = await fetchPatchNotes(0);
+        assert.equal(invalid.error, null);
+        assert.deepEqual(invalid.data, []);
+        assert.equal(calls, 1, "an invalid AppID is never requested");
+    } finally {
+        resetCallables();
+    }
+});
+
 /* ------------------------------------------------------------------ */
 /* runtime helpers: storage, callables, config                         */
 /* ------------------------------------------------------------------ */

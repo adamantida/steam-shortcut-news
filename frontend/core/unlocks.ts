@@ -12,11 +12,26 @@ export type UnlockEvent = {
     source: string;
 };
 
+/** One newly detected build, ready for the neutral update toast. */
+export type UpdateEvent = {
+    /** Shortcut AppID the update belongs to. */
+    appid: number;
+    /** Real Steam AppID whose SteamDB feed reported the build. */
+    steamAppId: number;
+    gameName: string;
+    /** SteamDB build number that is now available. */
+    buildId: string;
+};
+
 type UnlockListener = (event: UnlockEvent) => void;
+type UpdateListener = (event: UpdateEvent) => void;
 
 const listeners = new Set<UnlockListener>();
+const updateListeners = new Set<UpdateListener>();
 /** One toast per shortcut + API name per session; the emulator can rewrite the file. */
 const announced = new Set<string>();
+/** One update toast per shortcut + build per session. */
+const announcedUpdates = new Set<string>();
 
 /** Subscribe to newly earned achievements. Returns the unsubscribe function. */
 export function subscribeToUnlocks(listener: UnlockListener): () => void {
@@ -76,6 +91,46 @@ export function newEarnedNames(previous: Set<string>, next: Set<string>): string
         }
     }
     return fresh;
+}
+
+/** Subscribe to newly detected builds. Returns the unsubscribe function. */
+export function subscribeToUpdates(listener: UpdateListener): () => void {
+    updateListeners.add(listener);
+    return (): void => {
+        updateListeners.delete(listener);
+    };
+}
+
+/**
+ * Announce one available build. The same build is announced once per session,
+ * even when the 30-minute watcher and a manual refresh both find it. Returns
+ * false when nothing was listening, so the watcher does not mark an unheard
+ * build as announced.
+ */
+export function emitUpdate(event: UpdateEvent): boolean {
+    const key = event.appid + ":" + event.buildId;
+    if (announcedUpdates.has(key)) {
+        return false;
+    }
+
+    let delivered = false;
+    for (const listener of Array.from(updateListeners)) {
+        delivered = true;
+        try {
+            listener(event);
+        } catch {
+            // a broken listener must not break the others
+        }
+    }
+    if (delivered) {
+        announcedUpdates.add(key);
+    }
+    return delivered;
+}
+
+/** Forget every announced build (used by tests). */
+export function resetAnnouncedUpdates(): void {
+    announcedUpdates.clear();
 }
 
 /** Forget every announced unlock (used by tests and the reset action). */

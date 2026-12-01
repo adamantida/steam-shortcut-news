@@ -235,6 +235,22 @@ export type UiStrings = {
     readonly dataRestoreHint: string;
     readonly pluginCopyBadge: string;
 
+    // Updates tab: SteamDB patch notes and the manual version record (0.9.1)
+    readonly updatesSourceSteamDb: string;
+    readonly updatesSourceSteam: string;
+    readonly updatesBadge: string;
+    readonly versionLabel: string;
+    readonly versionNotSet: string;
+    readonly versionEdit: string;
+    readonly versionSave: string;
+    readonly versionLatestUnknown: string;
+    readonly versionManualNote: string;
+    readonly versionCurrent: string;
+    readonly versionSaved: string;
+    readonly versionSaveFailed: string;
+    readonly versionNoData: string;
+    readonly patchNotesEmpty: string;
+
     // Language-bound helpers (#23 ownership text is source-aware)
     readonly failureText: (failure: FailureLike | null | undefined) => string;
     readonly ownedText: (owned: boolean | null, source?: ProgressSource | null) => string | null;
@@ -252,6 +268,10 @@ export type UiStrings = {
     readonly dataRestoreFailed: (reason: string) => string;
     readonly pluginCopyUpdated: (date: string) => string;
     readonly bytes: (size: number) => string;
+    readonly versionLatest: (buildId: string, date: string) => string;
+    readonly versionUpdateBanner: (buildId: string) => string;
+    readonly updateToastTitle: (gameName: string) => string;
+    readonly updateToastBuild: (buildId: string) => string;
 };
 
 // ---------------------------------------------------------------------------
@@ -729,6 +749,21 @@ const EN: UiStrings = {
     dataRestoreHint: "This progress is the plugin's own copy. Restoring writes it back to the Goldberg achievement store; the old file is backed up first.",
     pluginCopyBadge: "plugin copy",
 
+    updatesSourceSteamDb: "Source: SteamDB",
+    updatesSourceSteam: "Source: Steam news",
+    updatesBadge: "new build",
+    versionLabel: "Your version",
+    versionNotSet: "not set",
+    versionEdit: "change",
+    versionSave: "Save version",
+    versionLatestUnknown: "Latest build: unknown",
+    versionManualNote: "Automatic build checks need a Steam match for this shortcut.",
+    versionCurrent: "You are on the latest known build.",
+    versionSaved: "Version saved.",
+    versionSaveFailed: "The version could not be saved.",
+    versionNoData: "SteamDB did not answer, so the list below is the Steam news feed.",
+    patchNotesEmpty: "SteamDB has no patch notes for this game yet.",
+
     failureText: (failure) => failureTextIn(failure, "english"),
     ownedText: (owned, source) => ownedTextIn(owned, source, "english"),
     progressSummary: (source, unlockedCount, total) => progressSummaryIn(source, unlockedCount, total, "english"),
@@ -751,6 +786,10 @@ const EN: UiStrings = {
     dataRestoreFailed: (reason) => restoreFailureText(reason, "english"),
     pluginCopyUpdated: (date) => "saved " + date,
     bytes: (size) => formatBytes(size, "english"),
+    versionLatest: (buildId, date) => "Latest: build " + buildId + (date ? " · " + date : ""),
+    versionUpdateBanner: (buildId) => "Update available: build " + buildId,
+    updateToastTitle: (gameName) => gameName + ": an update is available",
+    updateToastBuild: (buildId) => "New build " + buildId,
 };
 
 // ---------------------------------------------------------------------------
@@ -976,6 +1015,21 @@ const RU: UiStrings = {
     dataRestoreHint: "Это копия плагина. Восстановление запишет прогресс обратно в хранилище достижений Goldberg; старый файл сначала сохраняется в резервную копию.",
     pluginCopyBadge: "копия плагина",
 
+    updatesSourceSteamDb: "Источник: SteamDB",
+    updatesSourceSteam: "Источник: новости Steam",
+    updatesBadge: "новый билд",
+    versionLabel: "Ваша версия",
+    versionNotSet: "не указана",
+    versionEdit: "изменить",
+    versionSave: "Сохранить версию",
+    versionLatestUnknown: "Последний билд: неизвестен",
+    versionManualNote: "Для авто-проверки билдов нужно совпадение ярлыка со Steam.",
+    versionCurrent: "У вас последний известный билд.",
+    versionSaved: "Версия сохранена.",
+    versionSaveFailed: "Не удалось сохранить версию.",
+    versionNoData: "SteamDB не ответил, поэтому список ниже — из новостей Steam.",
+    patchNotesEmpty: "У SteamDB пока нет патчей для этой игры.",
+
     failureText: (failure) => failureTextIn(failure, "russian"),
     ownedText: (owned, source) => ownedTextIn(owned, source, "russian"),
     progressSummary: (source, unlockedCount, total) => progressSummaryIn(source, unlockedCount, total, "russian"),
@@ -996,6 +1050,10 @@ const RU: UiStrings = {
     dataRestoreFailed: (reason) => restoreFailureText(reason, "russian"),
     pluginCopyUpdated: (date) => "сохранено " + date,
     bytes: (size) => formatBytes(size, "russian"),
+    versionLatest: (buildId, date) => "Последняя: build " + buildId + (date ? " · " + date : ""),
+    versionUpdateBanner: (buildId) => "Вышло обновление: build " + buildId,
+    updateToastTitle: (gameName) => gameName + ": доступно обновление",
+    updateToastBuild: (buildId) => "Новая сборка " + buildId,
 };
 
 // ---------------------------------------------------------------------------
