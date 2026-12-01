@@ -490,9 +490,11 @@ export function ShortcutNewsPage(): JSX.Element {
         setVersionEditorOpen(false);
         setVersionNotice(null);
         setVersionNoticeError(false);
-        // A save started for the previous game must not leave the new one busy;
-        // its own late answer is dropped by the stillOn() guard.
+        // A save or a manual verification started for the previous game must not
+        // leave the new one busy; its own late answer is dropped by the stillOn()
+        // guard.
         setVersionBusy(false);
+        setManualBusy(false);
         if (!selectedShortcut) {
             return;
         }

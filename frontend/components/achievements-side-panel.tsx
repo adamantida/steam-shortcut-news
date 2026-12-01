@@ -662,7 +662,14 @@ export function AchievementsSidePanel(): JSX.Element | null {
             return;
         }
         setFixStage("working");
+        const runAppid = appid;
         const result = await writeEmulatorSchema(fixProbe.exePath, view.achievements);
+        // The panel outlives a navigation: the answer belongs to the shortcut this
+        // offer was made for, so a late "schema written" - or its failure, which
+        // also ends the busy stage - must not paint onto the next game's card.
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         if (result.ok) {
             rememberEmulatorFix(appid, "done");
             info("emulator fix wrote schema", result.path || fixProbe.exePath);
