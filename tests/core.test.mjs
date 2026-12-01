@@ -38,6 +38,7 @@ const contextModule = await load("../frontend/core/context.ts");
 const libraryModule = await load("../frontend/core/library.ts");
 const useStoreModule = await load("../frontend/core/use-store.ts");
 const pluginData = await load("../frontend/core/plugin-data.ts");
+const versionWatch = await load("../frontend/core/version-watch.ts");
 
 /** Assert a module loaded and exports a function, then return it. */
 function exported(module, name) {
@@ -487,6 +488,10 @@ test("buildAchievements: refused with no emulator keeps the list and rarity but 
     assert.equal(result.progressSource, null);
     assert.equal(result.achievements.length, 2);
     assert.equal(result.achievements.filter((achievement) => achievement.unlocked).length, 0);
+    assert.ok(
+        result.achievements.every((achievement) => achievement.unlocked === null),
+        "unknown progress is null, not locked (#56)",
+    );
     assert.ok(Math.abs(result.achievements[0].globalPercent - 42.5) < 1e-9);
 });
 
@@ -495,6 +500,27 @@ test("buildAchievements: a missing player payload is not fake progress", () => {
     assert.equal(result.progressSource, null);
     assert.equal(result.achievements.length, 2);
     assert.equal(result.achievements.filter((achievement) => achievement.unlocked).length, 0);
+    assert.ok(result.achievements.every((achievement) => achievement.unlocked === null));
+});
+
+test("buildAchievements: unknown progress is null, never a fake locked (#56)", () => {
+    const unknown = buildProgress(SCHEMA, PLAYER_REFUSED, GLOBAL);
+    assert.equal(unknown.progressSource, null);
+    for (const achievement of unknown.achievements) {
+        assert.equal(achievement.unlocked, null, "an unproven achievement stays unknown");
+        assert.ok(!("unlockTime" in achievement), "unknown progress has no unlock time");
+    }
+
+    // A proven source still answers true/false: null never leaks into a known view.
+    const known = buildProgress(SCHEMA, PLAYER_NONE, GLOBAL);
+    assert.equal(known.progressSource, "steam");
+    assert.deepEqual(known.achievements.map((achievement) => achievement.unlocked), [false, false]);
+
+    // The emulator store is a source too: a matched row is earned or locked, not unknown.
+    const local = buildProgress(SCHEMA, PLAYER_REFUSED, GLOBAL, EMULATOR);
+    assert.equal(local.progressSource, "emulator");
+    assert.equal(indexed(local.achievements).ACH_WIN.unlocked, true);
+    assert.equal(indexed(local.achievements).ACH_SECRET.unlocked, false);
 });
 
 test("buildAchievements: no API key means no list to show", () => {
@@ -506,6 +532,7 @@ test("buildAchievements: no API key means no list to show", () => {
 test("buildAchievements: empty emulator store is not progress", () => {
     const result = buildProgress(SCHEMA, PLAYER_REFUSED, GLOBAL, { source: "gse", entries: 0, earned: {} });
     assert.equal(result.progressSource, null);
+    assert.ok(result.achievements.every((achievement) => achievement.unlocked === null));
 });
 
 test("buildAchievements: Steam progress beats an emulator entry", () => {
@@ -545,6 +572,7 @@ test("buildAchievements: a store that only knows other games is not this game's 
     const result = buildProgress(SCHEMA, PLAYER_REFUSED, GLOBAL, emulator);
     assert.equal(result.progressSource, null);
     assert.equal(result.achievements.filter((achievement) => achievement.unlocked).length, 0);
+    assert.ok(result.achievements.every((achievement) => achievement.unlocked === null));
 });
 
 test("buildAchievements: Steam wins over a matching local store even with 0 rows", () => {
@@ -2390,6 +2418,51 @@ test("readStableConfig and readStableMapping keep identity while values are equa
     assert.equal(readStableConfig(), configC, "a no-op save must not invalidate the config snapshot");
 });
 
+test("saveConfig reports a refused storage write instead of claiming it applied (#51)", () => {
+    installStorage();
+    const saveConfig = exported(store, "saveConfig");
+    const saveMapping = exported(store, "saveMapping");
+    const loadConfig = exported(store, "loadConfig");
+
+    assert.equal(saveConfig(baseConfig({ apiKey: "SAVED-KEY" })), true, "a write that landed answers true");
+    assert.equal(loadConfig().apiKey, "SAVED-KEY");
+
+    const previous = globalThis.localStorage;
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    const warnings = [];
+    const realWarn = console.warn;
+    try {
+        console.warn = (...args) => warnings.push(args.map(String).join(" "));
+        globalThis.localStorage = {
+            length: 0,
+            key: () => null,
+            getItem: (key) => previous.getItem(key),
+            setItem: () => {
+                throw new Error("quota exceeded");
+            },
+            removeItem: () => {},
+            clear: () => {},
+        };
+
+        assert.equal(saveConfig(baseConfig({ apiKey: "LOST-KEY" })), false, "a refused write answers false");
+        assert.equal(loadConfig().apiKey, "SAVED-KEY", "storage still holds the last config that landed");
+        assert.equal(
+            saveMapping({ "1": { appid: 1, steamAppId: 2, name: "Portal", source: "manual", confirmed: true } }),
+            false,
+            "the mapping write reports the same failure",
+        );
+        assert.ok(warnings.some((line) => line.includes("localStorage")), "the failure is logged");
+        assert.ok(warnings.every((line) => !line.includes("LOST-KEY")), "the API key never reaches the log");
+    } finally {
+        console.warn = realWarn;
+        if (descriptor) {
+            Object.defineProperty(globalThis, "localStorage", descriptor);
+        } else {
+            globalThis.localStorage = previous;
+        }
+    }
+});
+
 /* ------------------------------------------------------------------ */
 /* ui-css: one shared stylesheet per document                          */
 /* ------------------------------------------------------------------ */
@@ -2656,4 +2729,232 @@ test("emulator progress keeps the plugin-copy metadata", async () => {
     const plain = await api.fetchEmulatorAchievements(123);
     assert.equal(plain.data.cached, undefined, "a real store is not a copy");
     assert.equal(plain.data.updated, undefined);
+});
+
+/* ------------------------------------------------------------------ */
+/* backend: one timeout for every binding (#57)                        */
+/* ------------------------------------------------------------------ */
+
+test("a hanging backend callable answers a timeout failure instead of hanging (#57)", async () => {
+    const backend = await load("../frontend/core/backend.ts");
+    resetCallables();
+    let calls = 0;
+    setCallable("overlay_status", () => {
+        calls += 1;
+        return new Promise(() => {});
+    });
+    try {
+        const started = Date.now();
+        await assert.rejects(
+            backend.overlay_status({ payload: "{}" }, 25),
+            (error) => error instanceof Error && error.message.includes("did not answer within"),
+            "a binding that never answers rejects with the timeout failure",
+        );
+        assert.ok(Date.now() - started < 2000, "the call is bounded by the timeout, not by the backend");
+        assert.equal(calls, 1, "a timeout never retries the call");
+        assert.equal(backend.CALL_TIMEOUT_MS, 15000, "the shipped bound is 15 s");
+    } finally {
+        resetCallables();
+    }
+});
+
+test("a timed-out overlay status read is unknown, not a hang (#57)", async (t) => {
+    installStorage();
+    const overlayStatus = exported(overlay, "overlayStatus");
+    resetCallables();
+    let calls = 0;
+    setCallable("overlay_status", () => {
+        calls += 1;
+        return new Promise(() => {});
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+        const pending = overlayStatus("C:/game/TestGame.exe");
+        t.mock.timers.tick(15000);
+        assert.equal(await pending, null, "a status read that timed out is unknown");
+        assert.equal(calls, 1, "the timed-out read is not repeated");
+    } finally {
+        t.mock.timers.reset();
+        resetCallables();
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* version-watch: bounded SteamDB passes (#54)                         */
+/* ------------------------------------------------------------------ */
+
+/** One SteamDB item, in the shape parsePatchNotes reads. */
+const VERSION_FEED = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<rss version="2.0"><channel><title>SteamDB Patch Notes</title>',
+    "<item>",
+    '  <guid isPermaLink="false">build#27045800</guid>',
+    "  <title>Game update for 1 December 2026</title>",
+    "  <link>https://steamdb.info/patchnotes/27045800/</link>",
+    "  <pubDate>Tue, 01 Dec 2026 00:59:55 +0000</pubDate>",
+    "  <description>SteamDB Build 27045800</description>",
+    "</item></channel></rss>",
+].join("\n");
+
+/** The appid= of every requested URL, in request order. */
+function requestedAppIds(urls) {
+    return urls.map((url) => Number(String(url).split("appid=")[1] ?? 0));
+}
+
+test("a version pass checks at most 25 records and the next pass starts with the rest (#54)", async () => {
+    installStorage();
+    const checkForUpdates = exported(versionWatch, "checkForUpdates");
+    const saveMapping = exported(store, "saveMapping");
+    resetCallables();
+    assert.equal(versionWatch.MAX_RECORDS_PER_PASS, 25, "the shipped cap is 25 records");
+
+    const versions = [];
+    const mapping = {};
+    for (let index = 1; index <= 30; index += 1) {
+        const appid = 500000 + index;
+        versions.push({ appid, label: "", buildId: "27000000", checkedAt: 1, notifiedBuild: "" });
+        mapping[String(appid)] = {
+            appid,
+            steamAppId: 800000 + index,
+            name: "Game " + index,
+            source: "manual",
+            confirmed: true,
+        };
+    }
+    saveMapping(mapping);
+    setCallable("version_list", () => JSON.stringify({ ok: true, versions }));
+    const urls = [];
+    setCallable("api_get", (args) => {
+        urls.push(requestedUrl(args));
+        return okEnvelope(VERSION_FEED);
+    });
+
+    try {
+        await checkForUpdates();
+        assert.equal(urls.length, 25, "the cap bounds one pass");
+        const first = new Set(requestedAppIds(urls));
+        assert.ok(!first.has(800030), "the tail of the list is left for the next pass");
+
+        urls.length = 0;
+        await checkForUpdates();
+        assert.equal(urls.length, 25, "the next pass is bounded too");
+        const second = new Set(requestedAppIds(urls));
+        for (let index = 26; index <= 30; index += 1) {
+            assert.ok(second.has(800000 + index), "a capped record is checked by the next pass: " + index);
+        }
+    } finally {
+        resetCallables();
+    }
+});
+
+test("a version pass answers at its deadline and leaves the rest for the next pass (#54)", async () => {
+    installStorage();
+    const checkForUpdates = exported(versionWatch, "checkForUpdates");
+    const saveMapping = exported(store, "saveMapping");
+    resetCallables();
+    saveMapping({
+        "600001": { appid: 600001, steamAppId: 900001, name: "Slow One", source: "manual", confirmed: true },
+        "600002": { appid: 600002, steamAppId: 900002, name: "Slow Two", source: "manual", confirmed: true },
+    });
+    setCallable("version_list", () =>
+        JSON.stringify({
+            ok: true,
+            versions: [
+                { appid: 600001, label: "", buildId: "27000000", checkedAt: 1, notifiedBuild: "" },
+                { appid: 600002, label: "", buildId: "27000000", checkedAt: 1, notifiedBuild: "" },
+            ],
+        }),
+    );
+    let release = null;
+    const gate = new Promise((resolve) => {
+        release = resolve;
+    });
+    let calls = 0;
+    setCallable("api_get", async () => {
+        calls += 1;
+        await gate;
+        return okEnvelope(VERSION_FEED);
+    });
+
+    try {
+        const started = Date.now();
+        const updates = await checkForUpdates({ deadlineMs: 40 });
+        assert.deepEqual(updates, [], "a pass that hit its deadline invents no update");
+        assert.ok(Date.now() - started < 2000, "the pass answers at the deadline instead of waiting for SteamDB");
+        assert.equal(calls, 1, "the second record was not requested after the deadline");
+    } finally {
+        release();
+        await new Promise((resolve) => setImmediate(resolve));
+        resetCallables();
+    }
+});
+
+test("one version pass requests each Steam AppID once for two saved shortcuts (#54)", async () => {
+    installStorage();
+    const checkForUpdates = exported(versionWatch, "checkForUpdates");
+    const saveMapping = exported(store, "saveMapping");
+    resetCallables();
+    saveMapping({
+        "700001": { appid: 700001, steamAppId: 910001, name: "Same Game", source: "manual", confirmed: true },
+        "700002": { appid: 700002, steamAppId: 910001, name: "Same Game", source: "manual", confirmed: true },
+    });
+    setCallable("version_list", () =>
+        JSON.stringify({
+            ok: true,
+            versions: [
+                { appid: 700001, label: "", buildId: "27000000", checkedAt: 1, notifiedBuild: "" },
+                { appid: 700002, label: "", buildId: "27000000", checkedAt: 1, notifiedBuild: "" },
+            ],
+        }),
+    );
+    const urls = [];
+    setCallable("api_get", (args) => {
+        urls.push(requestedUrl(args));
+        return okEnvelope(VERSION_FEED);
+    });
+
+    try {
+        const updates = await checkForUpdates();
+        assert.equal(urls.length, 1, "the second record reuses the first answer");
+        assert.equal(updates.length, 2, "both shortcuts still hear about the build");
+        assert.deepEqual(updates.map((update) => update.appid).sort((left, right) => left - right), [700001, 700002]);
+    } finally {
+        resetCallables();
+    }
+});
+
+test("a second version pass does not start while one is running (#54)", async () => {
+    installStorage();
+    const runVersionCheckOnce = exported(versionWatch, "runVersionCheckOnce");
+    const saveMapping = exported(store, "saveMapping");
+    resetCallables();
+    saveMapping({ "710001": { appid: 710001, steamAppId: 920001, name: "Slow", source: "manual", confirmed: true } });
+    let lists = 0;
+    setCallable("version_list", () => {
+        lists += 1;
+        return JSON.stringify({
+            ok: true,
+            versions: [{ appid: 710001, label: "", buildId: "27000000", checkedAt: 1, notifiedBuild: "" }],
+        });
+    });
+    let release = null;
+    const gate = new Promise((resolve) => {
+        release = resolve;
+    });
+    setCallable("api_get", async () => {
+        await gate;
+        return okEnvelope(VERSION_FEED);
+    });
+    setCallable("version_set", () => JSON.stringify({ ok: true }));
+
+    try {
+        const first = runVersionCheckOnce();
+        await waitFor(() => lists === 1, "the first version pass");
+        assert.equal(await runVersionCheckOnce(), 0, "an overlapping pass is skipped, not queued");
+        assert.equal(lists, 1, "the skipped pass did not read the records");
+        release();
+        await first;
+    } finally {
+        resetCallables();
+    }
 });
