@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.3-e4a74a?style=flat-square" alt="Release 0.9.3"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.4-e4a74a?style=flat-square" alt="Release 0.9.4"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">

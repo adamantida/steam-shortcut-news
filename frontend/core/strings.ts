@@ -139,6 +139,9 @@ export type UiStrings = {
     readonly fixExists: string;
     readonly fixFailed: string;
     readonly fixStalePath: string;
+    readonly fixRuneManaged: (emulator: string) => string;
+    readonly fixNoEmulator: string;
+    readonly fixStoreEmpty: string;
     readonly fixNoExe: string;
     readonly overlayTitle: string;
     readonly overlayBody: string;
@@ -649,6 +652,9 @@ const EN: UiStrings = {
     fixExists: "The achievement file already exists, nothing was changed.",
     fixFailed: "Could not create the achievement file.",
     fixStalePath: "The game path changed — check it again.",
+    fixRuneManaged: (emulator) => emulator + " records achievements itself — the panel reads them once the game unlocks one.",
+    fixNoEmulator: "This copy has no Steam emulator, so achievements cannot be recorded.",
+    fixStoreEmpty: "The emulator is set up, but its store is still empty — start the game and unlock something.",
     fixNoExe: "Could not find the game folder for this shortcut.",
     overlayTitle: "In-game notifications",
     overlayBody: "In-game achievement notifications are off. Enable the built-in overlay to see unlocks over the game.",
@@ -912,6 +918,9 @@ const RU: UiStrings = {
     fixExists: "Файл достижений уже есть, ничего не изменено.",
     fixFailed: "Не удалось создать файл достижений.",
     fixStalePath: "Путь к игре изменился — проверьте его ещё раз.",
+    fixRuneManaged: (emulator) => emulator + " записывает достижения сам — панель прочитает их, когда игра выдаст первое.",
+    fixNoEmulator: "В этой сборке нет Steam-эмулятора, поэтому достижения не записываются.",
+    fixStoreEmpty: "Эмулятор настроен, но его хранилище пока пустое — запустите игру и получите достижение.",
     fixNoExe: "Не удалось определить папку игры для этого ярлыка.",
     overlayTitle: "Уведомления в игре",
     overlayBody: "Уведомления о достижениях в игре выключены. Включите встроенный оверлей, чтобы видеть анлоки поверх игры.",
@@ -1096,6 +1105,9 @@ export type AchievementPanelStrings = {
     fixExists: string;
     fixFailed: string;
     fixStalePath: string;
+    fixRuneManaged: (emulator: string) => string;
+    fixNoEmulator: string;
+    fixStoreEmpty: string;
     fixNoExe: string;
 
 };
@@ -1129,6 +1141,9 @@ function panelStrings(table: UiStrings): AchievementPanelStrings {
         fixExists: table.fixExists,
         fixFailed: table.fixFailed,
         fixStalePath: table.fixStalePath,
+        fixRuneManaged: table.fixRuneManaged,
+        fixNoEmulator: table.fixNoEmulator,
+        fixStoreEmpty: table.fixStoreEmpty,
         fixNoExe: table.fixNoExe,
     };
 }

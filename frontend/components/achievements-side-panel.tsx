@@ -363,6 +363,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [fatal, setFatal] = useState(false);
     const [refresh, setRefresh] = useState(0);
     const [fixProbe, setFixProbe] = useState<EmulatorProbe | null>(null);
+    // The last probe answer, kept even when it is not an offer: it explains an
+    // empty progress card (no emulator, RUNE-managed, store still empty).
+    const [probeInfo, setProbeInfo] = useState<EmulatorProbe | null>(null);
     const [fixStage, setFixStage] = useState<"idle" | "confirm" | "working" | "done" | "error">("idle");
     const [fixMessage, setFixMessage] = useState("");
     const [overlayState, setOverlayState] = useState<OverlayStatus | null>(null);
@@ -646,6 +649,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     // A different shortcut starts with a clean offer.
     useEffect(() => {
         setFixProbe(null);
+        setProbeInfo(null);
         setFixStage("idle");
         setFixMessage("");
         setOverlayMessage("");
@@ -755,6 +759,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 setFixProbe(null);
                 return;
             }
+            setProbeInfo(result);
             // The offer is about the missing achievement schema; AppID and saves stay untouched.
             // A stored "done" must not hide the offer after the user deletes the file again.
             const gseLike = localSource === "gse"
@@ -855,6 +860,25 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const featured = unlocked.length === 2 ? unlocked.slice(0, 2) : unlocked.slice(0, 1);
     const remainingUnlocked = unlocked.slice(featured.length);
 
+    // One honest line for an empty progress card: no emulator, RUNE-managed or
+    // an emulator whose store the game has not written yet.
+    const fixHint = ((): string => {
+        if (!probeInfo || !probeInfo.ok) {
+            return "";
+        }
+        if ((probeInfo.storeEntries ?? 0) > 0) {
+            return "";
+        }
+        const kind = (probeInfo.emulatorType || "").toLowerCase();
+        if (kind === "rune" || kind === "codex") {
+            return strings.fixRuneManaged(kind.toUpperCase());
+        }
+        if (!probeInfo.dllExists) {
+            return strings.fixNoEmulator;
+        }
+        return strings.fixStoreEmpty;
+    })();
+
     return (
         <Section strings={strings}>
             <>
@@ -904,6 +928,12 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                 {fixMessage}
                             </div>
                         )}
+                    </div>
+                ) : null}
+
+                {!fixProbe && !fixDismissed && fixHint ? (
+                    <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: "15px", marginBottom: SPACE.sm }}>
+                        {fixHint}
                     </div>
                 ) : null}
 

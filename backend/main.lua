@@ -580,6 +580,80 @@ end
 ---reads steam_emu.ini and steam_settings, so the schema has to go there.
 ---@param exe_dir string
 ---@return string|nil
+---Look for the emulator DLL in the layouts repacks actually use: Unity keeps
+---it under <Game>_Data\Plugins\x86_64, Unreal under
+---Engine\Binaries\ThirdParty\Steamworks\<version>\Win64. Both sit deeper than
+---the sibling scan above. Bounded: only known folder names are tried and
+---fs.list results are capped, so a huge library never turns into a full walk.
+---@param exe_dir string
+---@return string|nil
+local function find_nested_emulator(exe_dir)
+    local names = { "steam_api64.dll", "steam_api.dll" }
+
+    local function try(dir)
+        if type(dir) ~= "string" or dir == "" then
+            return nil
+        end
+        for _, name in ipairs(names) do
+            local candidate = path_join(dir, name)
+            if path_exists(candidate) then
+                return candidate
+            end
+        end
+        return nil
+    end
+
+    local function list_dirs(dir)
+        if type(fs.list) ~= "function" then
+            return {}
+        end
+        local called, entries = pcall(fs.list, dir)
+        if not called or type(entries) ~= "table" then
+            return {}
+        end
+        local result = {}
+        for _, entry in ipairs(entries) do
+            local path = type(entry) == "table" and entry.path or entry
+            if type(path) == "string" and path ~= "" and #result < 64 then
+                result[#result + 1] = path
+            end
+        end
+        return result
+    end
+
+    -- Unity: <root>\<Name>_Data\Plugins[\x86_64 | \x86]
+    for _, child in ipairs(list_dirs(exe_dir)) do
+        local base = string.match(child, "([^\\/]+)$") or child
+        if string.match(base, "_Data$") then
+            for _, tail in ipairs({ "Plugins\\x86_64", "Plugins\\x86", "Plugins" }) do
+                local found = try(path_join(child, tail))
+                if found then
+                    return found
+                end
+            end
+        end
+    end
+
+    -- Unreal: walk up to the game root; the engine ships Steamworks in
+    -- Engine\Binaries\ThirdParty\Steamworks\<version>\Win64.
+    local root = exe_dir
+    for _ = 1, 3 do
+        local engine = path_join(root, "Engine\\Binaries\\ThirdParty\\Steamworks")
+        for _, child in ipairs(list_dirs(engine)) do
+            local found = try(path_join(child, "Win64")) or try(child)
+            if found then
+                return found
+            end
+        end
+        root = path_dirname(root)
+        if not root then
+            break
+        end
+    end
+
+    return nil
+end
+
 local function find_emulator_dll(exe_dir)
     if type(exe_dir) ~= "string" or exe_dir == "" then
         return nil
@@ -654,6 +728,11 @@ local function find_emulator_dll(exe_dir)
                 end
             end
         end
+    end
+    -- Unity and Unreal hide the DLL two levels deeper than the sibling scan.
+    local nested = find_nested_emulator(exe_dir)
+    if nested then
+        return nested
     end
     return fallback
 end
@@ -750,6 +829,28 @@ function emulator_probe(payload)
     end
     local emulator = progress.entries > 0 and progress.source or ""
 
+    -- What the DLL's own folder says, even while the store is still empty.
+    -- RUNE and CODEX take achievement names from the game itself, so a schema
+    -- file next to them is useless and must not be offered.
+    local dll_kind = ""
+    if dll_path then
+        local probe_dir = path_dirname(dll_path) or exe_dir
+        -- steam_emu.ini alone is used by several emulators; only its RUNE/CODEX
+        -- banner proves which one owns the folder.
+        local ini = path_join(probe_dir, "steam_emu.ini")
+        if path_exists(ini) then
+            local ini_text = read_text(ini) or ""
+            if string.find(ini_text, "RUNE") then
+                dll_kind = "rune"
+            elseif string.find(ini_text, "CODEX") then
+                dll_kind = "codex"
+            end
+        end
+        if dll_kind == "" and path_exists(path_join(probe_dir, "steam_settings")) then
+            dll_kind = "settings"
+        end
+    end
+
     -- Evidence that this folder belongs to an emulator setup: real progress, a
     -- steam_settings folder or a steam_appid.txt. A store that merely exists is
     -- not evidence. Without it the offer stays hidden: a legit Steam game can
@@ -777,7 +878,14 @@ function emulator_probe(payload)
         shortcutStores = shortcut_stores,
         realStores = real_stores,
         evidence = evidence,
-        suggested = dll_exists and not schema_exists and evidence,
+        emulatorType = dll_kind,
+        storeKind = progress.source,
+        storeEntries = progress.entries,
+        suggested = dll_exists
+            and not schema_exists
+            and evidence
+            and dll_kind ~= "rune"
+            and dll_kind ~= "codex",
     })
 end
 
@@ -845,6 +953,22 @@ function emulator_write_schema(payload)
     end
     local dll_dir = path_dirname(dll_path) or exe_dir
 
+    -- RUNE and CODEX read achievement names from the game, not from a file next
+    -- to them; writing a schema there would only add clutter.
+    local schema_kind = ""
+    local schema_ini = path_join(dll_dir, "steam_emu.ini")
+    if path_exists(schema_ini) then
+        local ini_text = read_text(schema_ini) or ""
+        if string.find(ini_text, "RUNE") then
+            schema_kind = "rune"
+        elseif string.find(ini_text, "CODEX") then
+            schema_kind = "codex"
+        end
+    end
+    if schema_kind ~= "" then
+        return json.encode({ ok = false, reason = "emulator-ignores-schema", emulator = schema_kind })
+    end
+
     local normalized = {}
     for index = 1, #list do
         local item = list[index]
@@ -861,10 +985,6 @@ function emulator_write_schema(payload)
 
     local settings_dir = path_join(dll_dir, "steam_settings")
     local schema_path = path_join(settings_dir, "achievements.json")
-    if path_exists(schema_path) then
-        snapshot_schema_game(exe_path, request)
-        return json.encode({ ok = true, wrote = false, reason = "exists", path = schema_path, count = #normalized })
-    end
 
     if not path_exists(settings_dir) then
         local created = false
@@ -880,6 +1000,33 @@ function emulator_write_schema(payload)
         end
     end
 
+    -- GSE/Goldberg only know which AppID they are when steam_settings carries
+    -- one (or the game passes it). A missing steam_appid.txt is the usual reason
+    -- a repack writes no store at all, so the same consent that allows the
+    -- schema also lets the panel record the AppID it already knows.
+    local appid_path = path_join(settings_dir, "steam_appid.txt")
+    local appid_wrote = false
+    if not path_exists(appid_path) then
+        local real_appid = request_appid({ appid = request.steamAppId })
+            or request_appid({ appid = request.appid })
+        if real_appid and write_text(appid_path, real_appid .. "\r\n") then
+            appid_wrote = true
+        end
+    end
+
+    if path_exists(schema_path) then
+        snapshot_schema_game(exe_path, request)
+        return json.encode({
+            ok = true,
+            wrote = false,
+            reason = "exists",
+            path = schema_path,
+            count = #normalized,
+            appidPath = appid_path,
+            appidWrote = appid_wrote,
+        })
+    end
+
     local encoded_ok, encoded = pcall(json.encode, normalized)
     if not encoded_ok or type(encoded) ~= "string" then
         return json.encode({ ok = false, reason = "encode-failed" })
@@ -890,7 +1037,14 @@ function emulator_write_schema(payload)
     end
 
     snapshot_schema_game(exe_path, request)
-    return json.encode({ ok = true, wrote = true, path = schema_path, count = #normalized })
+    return json.encode({
+        ok = true,
+        wrote = true,
+        path = schema_path,
+        count = #normalized,
+        appidPath = appid_path,
+        appidWrote = appid_wrote,
+    })
 end
 
 ---Create a directory and every missing parent. Returns true when it exists.

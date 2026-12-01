@@ -35,6 +35,11 @@ export type EmulatorProbe = {
     /** True when the folder or a local store proves an emulator setup owns this game. */
     evidence?: boolean;
     suggested?: boolean;
+    /** What the DLL's folder says: rune, codex, settings (GSE/Goldberg) or "". */
+    emulatorType?: string;
+    /** Store the progress came from, and how many entries it had. */
+    storeKind?: string;
+    storeEntries?: number;
     /** Extra diagnostics from the backend when the probe refused the request. */
     detail?: string;
 };
@@ -98,6 +103,11 @@ function normalizeProbe(value: unknown): EmulatorProbe | null {
         shortcutStores: normalizeStores(raw.shortcutStores),
         realStores: normalizeStores(raw.realStores),
         evidence: raw.evidence === true,
+        emulatorType: asString(raw.emulatorType),
+        storeKind: asString(raw.storeKind),
+        storeEntries: typeof raw.storeEntries === "number" && Number.isFinite(raw.storeEntries)
+            ? raw.storeEntries
+            : 0,
         suggested: asBool(raw.suggested),
         detail: asString(raw.detail),
     };
