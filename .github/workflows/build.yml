@@ -40,7 +40,7 @@ jobs:
           foreach ($file in 'install.ps1', 'scripts/open-plugin-settings.ps1') {
               [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors)
               if ($errors.Count -gt 0) {
-                  $errors | ForEach-Object { Write-Host "::error::$file: $($_.Message)" }
+                  $errors | ForEach-Object { Write-Host "::error::${file}: $($_.Message)" }
                   exit 1
               }
               $tokens = $null
