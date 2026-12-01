@@ -167,7 +167,7 @@ cache key.
 ### Caches
 
 Backend, keyed by host, the redacted path and — when the request carries a
-non-empty `key` or `access_token` — a non-reversible 32-bit fingerprint of that
+non-empty `key` or `access_token` — a non-reversible 64-bit fingerprint of that
 value. The fingerprint keeps entries per account; the raw key is never stored
 or logged. A keyless endpoint keeps one shared public entry:
 
@@ -398,9 +398,10 @@ in-process renderer. It is installed per game from the achievements panel.
   calls `D3D12CreateDevice`; it learns the game's own direct queue from an
   `ExecuteCommandLists` detour and submits one command list per frame to that
   queue. Captured queues are owned COM references — at most eight,
-  deduplicated — released when the device changes or a draw fails, and a queue
-  that reports another device is never used. No second device, no second queue,
-  no fence wait on the present thread.
+  deduplicated — released when the device changes (detected from the back
+  buffer) or a draw fails, and a table with no acceptable queue is cleared
+  before the next attempt. A queue that reports another device is never used.
+  No second render device, no second queue, no fence wait on the present thread.
 - The DLL compares `exe` in `overlay.json` with the host process and stops on a
   mismatch, so a shared `load_dlls` folder cannot hook the wrong game.
 - `overlay_test` bumps `testSeq`; the renderer shows a test toast only when the

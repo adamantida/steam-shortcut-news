@@ -265,10 +265,12 @@ game treats a rewritten one as tampering) and creating a second
   to that device.
 - `ID3D12CommandQueue::ExecuteCommandLists` is detoured on a throwaway queue (the
   vtable is shared). Captured queues are owned COM references — at most eight,
-  deduplicated, released when the device changes or a draw fails. The selection
-  policy is: the direct queue whose `GetDevice` matches the back buffer's device
-  first, an unverified direct queue second (a proxy queue refuses the query),
-  and never a queue known to belong to another device. An unverified pick logs
+  deduplicated — released when the device changes (detected from the back
+  buffer) or a draw fails, and a table with no acceptable queue is cleared
+  before the next attempt. The selection policy is: the direct queue whose
+  `GetDevice` matches the back buffer's device first, an unverified direct queue
+  second (a proxy queue refuses the query), and never a queue known to belong to
+  another device. An unverified pick logs
   `dx12: queue identity unverified, drawing on a captured direct queue` once.
 - `dx12.rs` paints the toast bitmap with Direct2D into a WIC bitmap, uploads it
   into a texture and submits **one** command list to that queue per frame —
@@ -284,12 +286,12 @@ game treats a rewritten one as tampering) and creating a second
   `last present count % buffer count` otherwise.
 - Applying graphics settings may replace the device while the swap chain wrapper
   survives, so every frame checks that the back buffer still belongs to the
-  backend's device; a device change drops the captured queues, and a failed
-  rebuild or a failed draw is retried after 10 s instead of disabling the
-  renderer.
+  backend's device. A build that finds no captured queue for the new device
+  empties the table and retries in 250 ms; any other rebuild failure or a failed
+  draw is retried after 10 s instead of disabling the renderer.
 
 A Vulkan title logs `present: unknown swapchain device, overlay disabled` once.
-The implicit Vulkan layer is the 0.9.0 task.
+The implicit Vulkan layer is the 0.10.0 task.
 
 ### Toast layout
 

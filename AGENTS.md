@@ -232,13 +232,15 @@ When reviewing (yours or a subagent's) diff:
 - The overlay draws D3D11 and D3D12. Vulkan games still keep the Steam-client
   toast until the 0.10.0 layer lands.
 - Never rewrite a swap chain vtable (DD2 treated that as tampering), never
-  create a second `ID3D12Device` or queue (DD2 removed the device), and never
+  create a second render device or queue (DD2 removed the device), and never
   block the game's present thread on a fence. The D3D12 renderer borrows the
   device from the presented back buffer and never calls `D3D12CreateDevice`;
-  captured queues are owned COM references (max 8, deduplicated), cleared when
-  the device changes or a draw fails, and a queue that belongs to another device
-  is never used. It submits one command list to the game's own queue and skips
-  the frame while the previous one is still executing.
+  captured queues are owned COM references (max 8, deduplicated), released when
+  the device changes (detected from the back buffer) or a draw fails, and a
+  table with no acceptable queue is cleared before the next attempt. A queue
+  that belongs to another device is never used. It submits one command list to
+  the game's own queue and skips the frame while the previous one is still
+  executing.
 - A D3D12 draw also needs `IASetPrimitiveTopology` on the command list: the
   pipeline state only names the topology *type*, and without it the quad
   silently rasterises nothing while clears still work.

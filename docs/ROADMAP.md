@@ -3,13 +3,18 @@
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
 release changed and why, followed by what is next.
 
-## Current: 0.9.6
+## Current: 0.9.7
 
-The emulator fix wrote its file into Dragon's Dogma 2 no matter which game was
-open: the launch path came from a Steam store that could answer with the last
-loaded app's details, and the panel could write a stale offer. The path now comes
-from the per-AppID overview, an answer that names another game is rejected, and
-the panel re-checks the live route and path before writing.
+0.9.7 is the security wave from the 0.9.6 audit. The D3D12 renderer borrows the
+game's device from the presented back buffer instead of creating its own, and
+captured queues are owned COM references that are released when the device
+changes (detected from the back buffer) or a draw fails, and a table with no
+acceptable queue is cleared before the next attempt. The emulator probe accepts
+a sibling DLL only when its folder proves ownership (`steam_emu.ini` or
+`steam_settings`), the HTTP cache is split per API key by a non-reversible
+fingerprint instead of collapsing every account into one entry, and schema icon
+paths are contained inside `steam_settings`. CI runs read-only with every action
+pinned to a commit SHA; only the tag-only release job gets `contents: write`.
 
 ## Release history
 
