@@ -58,13 +58,22 @@ struct Backend {
 }
 
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
-/// When the last attempt to build a backend failed. A game that is recreating
-/// its device fails once and recovers, so a failure is retried after a pause
-/// instead of disabling the renderer for the rest of the session.
-static FAILED_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// When the last attempt to build a backend failed and how long to wait before
+/// the next one. A game that is recreating its device fails once and recovers,
+/// so a failure is retried after a pause instead of disabling the renderer for
+/// the rest of the session.
+static FAILED_AT: Mutex<Option<(std::time::Instant, std::time::Duration)>> = Mutex::new(None);
 /// A failed `GetBuffer` repeats on every frame of every toast; log it once.
 static BUFFER_WARNED: AtomicBool = AtomicBool::new(false);
-/// How long to wait before trying to build a backend again.
+/// Build stage reported when no captured queue can execute on the back buffer's
+/// device. A device recreation is the only thing that produces it, and it is
+/// also the stage that empties the captured queue table.
+const QUEUE_STAGE: &str = "queue";
+/// A recreation hands us the new queue only after the game submits on it again,
+/// so the queue stage comes back almost immediately.
+const QUEUE_RETRY_AFTER: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long to wait before trying to build a backend again after any other
+/// failure.
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Draw one toast frame into a D3D12 swap chain. The return value answers "was
@@ -74,8 +83,8 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         return false;
     }
     if let Ok(failed) = FAILED_AT.lock() {
-        if let Some(at) = *failed {
-            if at.elapsed() < RETRY_AFTER {
+        if let Some((at, delay)) = *failed {
+            if at.elapsed() < delay {
                 return true;
             }
         }
@@ -129,12 +138,12 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
         None => true,
     };
     if stale {
-        if device_changed {
-            // The captured queues belong to the device that just went away.
-            // Forget them before the rebuild so a stale queue can never be
-            // picked for the new device.
-            crate::hook::clear_queues();
-        }
+        // The captured queues may belong to the device that just went away, but
+        // they are not dropped here: the game has usually already submitted its
+        // first frame on the new device, so its queue is in the table and
+        // clearing would throw it away. A build that cannot use what the table
+        // holds empties it itself (`Backend::new`) and reports the queue stage,
+        // which is retried in 250 ms instead of the long pause.
         // The device is borrowed from the back buffer the game presented; the
         // overlay must never create a second one. This is the device the queue
         // and every resource of the backend have to belong to.
@@ -156,8 +165,9 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
             }
             Err((step, error)) => {
                 crate::log::write(&format!("dx12 {step} failed: {error}"));
+                let delay = retry_delay(step);
                 if let Ok(mut failed) = FAILED_AT.lock() {
-                    *failed = Some(std::time::Instant::now());
+                    *failed = Some((std::time::Instant::now(), delay));
                 }
                 return true;
             }
@@ -190,7 +200,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) -> bool {
             // cannot rebuild the backend every frame.
             crate::hook::clear_queues();
             if let Ok(mut failed) = FAILED_AT.lock() {
-                *failed = Some(std::time::Instant::now());
+                *failed = Some((std::time::Instant::now(), RETRY_AFTER));
             }
         }
     }
@@ -212,8 +222,14 @@ impl Backend {
             .iter()
             .map(|candidate| (queue_is_direct(candidate), queue_on_device(candidate, device)))
             .collect();
-        let index =
-            choose_queue(&facts).ok_or_else(|| at("queue", windows::core::Error::from(E_FAIL)))?;
+        let Some(index) = choose_queue(&facts) else {
+            // No captured queue can execute on this device: the table holds the
+            // queues of the device that just went away, or it is still empty
+            // because the game has not submitted on the new device yet. The new
+            // device's render queue needs one of those slots, so the table is
+            // dropped here and the failure is reported as the queue stage.
+            return Err(queue_stage_failure());
+        };
         if facts[index].1 != Some(true) {
             static LOGGED: AtomicBool = AtomicBool::new(false);
             if !LOGGED.swap(true, Ordering::SeqCst) {
@@ -224,8 +240,6 @@ impl Backend {
         }
         let queue = queues[index].clone();
 
-        let mut allocator: Option<ID3D12CommandAllocator> = None;
-        let _ = &mut allocator;
         let allocator: ID3D12CommandAllocator = device
             .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
             .map_err(|error| at("allocator", error))?;
@@ -501,6 +515,28 @@ fn at(step: &'static str, error: windows::core::Error) -> (&'static str, windows
     (step, error)
 }
 
+/// How long the renderer stays out of the frame after a build failed at
+/// `stage`. The queue stage is the one a device recreation produces: the game
+/// captures its new render queue on the next submit, so that attempt comes back
+/// in a quarter of a second. Every other stage is a real failure and keeps the
+/// long pause, so one broken frame cannot rebuild the backend every frame.
+fn retry_delay(stage: &str) -> std::time::Duration {
+    if stage == QUEUE_STAGE {
+        QUEUE_RETRY_AFTER
+    } else {
+        RETRY_AFTER
+    }
+}
+
+/// The queue stage failure: no captured queue can execute on the back buffer's
+/// device. Those queues belong to the device that is gone (or the table is full
+/// of them), so it is emptied before the error is returned: the new device's
+/// render queue needs one of the slots.
+fn queue_stage_failure() -> (&'static str, windows::core::Error) {
+    crate::hook::clear_queues();
+    at(QUEUE_STAGE, windows::core::Error::from(E_FAIL))
+}
+
 /// Which back buffer the next `Present` will flip to.
 ///
 /// `IDXGISwapChain3::GetCurrentBackBufferIndex` answers this directly. A
@@ -570,8 +606,6 @@ unsafe fn create_heap(
     count: u32,
     shader_visible: bool,
 ) -> windows::core::Result<ID3D12DescriptorHeap> {
-        let mut heap: Option<ID3D12DescriptorHeap> = None;
-        let _ = &mut heap;
         let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
             Type: kind,
             NumDescriptors: count,
@@ -665,8 +699,6 @@ unsafe fn create_pipeline(
         Quality: 0,
     };
 
-    let mut pipeline: Option<ID3D12PipelineState> = None;
-    let _ = &mut pipeline;
     let pipeline: ID3D12PipelineState = device.CreateGraphicsPipelineState(&desc)?;
     Ok(pipeline)
 }
@@ -784,5 +816,47 @@ mod tests {
         // `toast_image` paints a WIC bitmap as premultiplied BGRA and the pixel
         // shader samples it without a swizzle, so the texture format must match.
         assert_eq!(TOAST_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+    }
+
+    #[test]
+    fn only_the_queue_stage_retries_in_a_quarter_of_a_second() {
+        use super::{retry_delay, QUEUE_RETRY_AFTER, QUEUE_STAGE, RETRY_AFTER};
+        assert_eq!(QUEUE_RETRY_AFTER, std::time::Duration::from_millis(250));
+        assert_eq!(RETRY_AFTER, std::time::Duration::from_secs(10));
+        assert_eq!(
+            retry_delay(QUEUE_STAGE),
+            QUEUE_RETRY_AFTER,
+            "a device recreation must not leave the overlay dark for the long pause"
+        );
+        for stage in [
+            "allocator",
+            "root signature",
+            "vs",
+            "ps",
+            "pipeline",
+            "command list",
+            "fence",
+            "srv heap",
+            "rtv heap",
+        ] {
+            assert_eq!(
+                retry_delay(stage),
+                RETRY_AFTER,
+                "{stage} keeps the long pause"
+            );
+        }
+    }
+
+    #[test]
+    fn the_queue_stage_empties_the_table_and_comes_back_quickly() {
+        use super::{queue_stage_failure, retry_delay, QUEUE_RETRY_AFTER, QUEUE_STAGE};
+        // The failure reported when no captured queue belongs to the back
+        // buffer's device. The table is emptied before the error leaves, so the
+        // game's next submit can fill it with the new device's queue instead of
+        // finding every slot taken by a queue that is gone.
+        let (stage, _) = queue_stage_failure();
+        assert_eq!(stage, QUEUE_STAGE);
+        assert_eq!(retry_delay(stage), QUEUE_RETRY_AFTER);
+        assert!(crate::hook::dx12_queues().is_empty());
     }
 }

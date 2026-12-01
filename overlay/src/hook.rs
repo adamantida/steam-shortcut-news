@@ -72,9 +72,9 @@ static EXECUTE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 
 /// The command queues a D3D12 game submits on. `GetDevice` refuses the
 /// `ID3D12CommandQueue` IID, so they are learned from `ExecuteCommandLists` and
-/// only wrapped here, outside the queue call itself. Several are kept because a
-/// title submits on a compute or copy queue first and the renderer needs the
-/// direct one that owns the back buffer.
+/// the one reference is taken there, inside the queue's own call, while `this`
+/// is still alive. Several are kept because a title submits on a compute or copy
+/// queue first and the renderer needs the direct one that owns the back buffer.
 ///
 /// Lifetime rule: every captured queue is owned, not borrowed. `insert` takes
 /// exactly one COM reference while the queue is alive inside its own call, and
@@ -172,9 +172,9 @@ pub fn dx12_queues() -> Vec<ID3D12CommandQueue> {
     }
 }
 
-/// Forget every captured queue. Called when the back buffer reports a new
-/// device: the old queues belong to the device that is gone, and the new one's
-/// queue needs a free slot.
+/// Forget every captured queue. Called when a rebuild cannot use any queue the
+/// table holds (the old queues belong to the device that is gone, and the new
+/// one's queue needs a free slot) and when a draw fails.
 pub fn clear_queues() {
     match QUEUES.lock() {
         Ok(mut table) => table.clear(),
