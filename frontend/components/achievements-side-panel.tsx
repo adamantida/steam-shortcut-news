@@ -873,7 +873,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (kind === "rune" || kind === "codex") {
             return strings.fixRuneManaged(kind.toUpperCase());
         }
-        if (!probeInfo.dllExists) {
+        if (!probeInfo.dllExists || kind === "gog") {
             return strings.fixNoEmulator;
         }
         return strings.fixStoreEmpty;

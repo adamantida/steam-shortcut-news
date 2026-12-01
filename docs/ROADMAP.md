@@ -3,7 +3,7 @@
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
 release changed and why, followed by what is next.
 
-## Current: 0.9.4
+## Current: 0.9.5
 
 The emulator fix wrote its file into Dragon's Dogma 2 no matter which game was
 open: the launch path came from a Steam store that could answer with the last

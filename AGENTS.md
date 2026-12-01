@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.4 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.5 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 

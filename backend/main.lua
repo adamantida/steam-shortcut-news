@@ -849,6 +849,11 @@ function emulator_probe(payload)
         if dll_kind == "" and path_exists(path_join(probe_dir, "steam_settings")) then
             dll_kind = "settings"
         end
+        -- A GOG build ships the genuine Valve steam_api64.dll next to Galaxy64.dll;
+        -- it never calls Steam achievements, so it must not look like an emulator.
+        if dll_kind == "" and path_exists(path_join(probe_dir, "Galaxy64.dll")) then
+            dll_kind = "gog"
+        end
     end
 
     -- Evidence that this folder belongs to an emulator setup: real progress, a
@@ -885,7 +890,8 @@ function emulator_probe(payload)
             and not schema_exists
             and evidence
             and dll_kind ~= "rune"
-            and dll_kind ~= "codex",
+            and dll_kind ~= "codex"
+            and dll_kind ~= "gog",
     })
 end
 
@@ -967,6 +973,9 @@ function emulator_write_schema(payload)
     end
     if schema_kind ~= "" then
         return json.encode({ ok = false, reason = "emulator-ignores-schema", emulator = schema_kind })
+    end
+    if path_exists(path_join(dll_dir, "Galaxy64.dll")) then
+        return json.encode({ ok = false, reason = "gog-build" })
     end
 
     local normalized = {}
