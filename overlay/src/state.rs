@@ -412,19 +412,31 @@ mod tests {
     #[test]
     fn an_icon_path_that_escapes_the_settings_folder_is_refused() {
         let settings = temp_settings("escape");
+        // A real file next to the settings folder, so the escaping paths are
+        // refused by the guard and not because `canonicalize` found nothing: a
+        // `..` that reaches an existing file is the honest version of the case.
+        let outside = settings.with_file_name(format!(
+            "{}-outside.png",
+            settings.file_name().unwrap().to_string_lossy()
+        ));
+        fs::write(&outside, b"outside").unwrap();
+        let name = outside.file_name().unwrap().to_string_lossy().to_string();
+        let absolute = outside.to_string_lossy().to_string();
         for icon in [
-            r"..\..\x.png",
-            r"icons\..\..\x.png",
-            r"C:\Windows\notepad.exe",
-            "/etc/passwd",
-            r"\\server\share\x.png",
+            format!(r"..\{name}"),
+            format!(r"icons\..\..\{name}"),
+            absolute,
+            r"C:\Windows\notepad.exe".to_string(),
+            "/etc/passwd".to_string(),
+            r"\\server\share\x.png".to_string(),
         ] {
             assert_eq!(
-                icon_path_in(&settings, icon),
+                icon_path_in(&settings, &icon),
                 None,
                 "{icon} must not leave the settings folder"
             );
         }
+        let _ = fs::remove_file(&outside);
         let _ = fs::remove_dir_all(&settings);
     }
 
