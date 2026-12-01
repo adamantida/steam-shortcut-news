@@ -506,13 +506,18 @@ game reinstall and must not live inside the game folder:
    └─ version.json       label, buildId, checkedAt, notifiedBuild
 ```
 
-JSON writes are atomic: `write_json` writes `<name>.tmp` next to the target and
-`replace_file` renames it into place. When `os.rename` cannot replace the file
-(the Windows CRT refuses), the old file is renamed to `<name>.old`, the
-temporary is renamed into place, and `.old` is dropped only after that rename
-succeeded. If the second rename fails the old file is restored; if even that
-fails the temporary is kept. The previous copy is never deleted first, so a
-failed write cannot lose it.
+JSON writes are staged, not atomic: `write_json` writes `<name>.tmp` next to
+the target and `replace_file` renames it into place, and only once the
+temporary's own write and close both reported success. When `os.rename` cannot
+replace the file (the Windows CRT refuses), the old file is renamed to
+`<name>.old`, the temporary is renamed into place, and `.old` is dropped only
+after that rename succeeded. If the second rename fails the old file is
+restored; if that restore also fails, or the process stops between the two
+renames, the target is missing and the previous bytes are parked in
+`<name>.old`. The target comes back on the next successful write, but the
+stale `.old` copy is not removed automatically. The old file is never deleted
+before the temporary lands, so a failed write does not destroy the previous
+bytes — it can still leave the target path empty.
 
 A game folder is listed through `fs.list_recursive` when the build has it. The
 fallback walks the shared `GAME_FILES` list — `meta.json`,

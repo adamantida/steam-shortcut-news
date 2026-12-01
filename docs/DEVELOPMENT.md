@@ -129,9 +129,9 @@ changing often.
   `http.get` is called, and that a whitelisted endpoint is allowed;
 - runs `tests/lua/backend_test.lua` (negative and per-key HTTP cache, eviction,
   store file times, account context, probe, `test_emulator_dll_ownership`, `io`
-  fallback, a byte-exact overlay DLL copy, a failed handle write, a version-only
-  folder under the no-`fs.list_recursive` fallback, and a failed JSON replace
-  that keeps the previous file) and
+  fallback, a byte-exact overlay DLL copy, a failed handle write and a failed
+  flush, a short read, a version-only folder under the no-`fs.list_recursive`
+  fallback, and a failed JSON replace that keeps the previous file) and
   `tests/lua/emulator_formats_test.lua` (BOM/CRLF INI, comments, quoted values,
   metadata sections, locked rows, the RUNE time-only rule, OnlineFix keys,
   invalid AppIDs, the empty-result shape, a stubbed `os.getenv`);
@@ -200,9 +200,10 @@ renames: the previous install is renamed to `.scn-old` (after a copy of it is
 kept under the backup path, named from the installed `plugin.json` version) and
 the swap copy is renamed into `plugins\steam-shortcut-news`. On failure the
 previous install is restored from `.scn-old`, or from the backup when the
-rollback copy is gone, and the rollback, backup and staged copies are deleted
-only after the new install passes the checks. A run interrupted between the two renames is put back
-in order by the next run: a live folder missing from `plugins` is restored from
+rollback copy is gone; the rollback and backup copies are deleted only after the
+new install passes the checks, and the staged copy in `%TEMP%` is removed
+either way. A run interrupted between the two renames is put back in order by
+the next run: a live folder missing from `plugins` is restored from
 `.scn-old`, and a stale `.scn-swap` or `.scn-old` is removed.
 
 The installer refuses to start when `plugins` already holds more than one
@@ -349,16 +350,17 @@ The implicit Vulkan layer is the 0.10.0 task.
 
 ### D3D11 device loss
 
-The D3D11 renderer keeps its `ID3D11Device`, DXGI device and D2D context between
-frames. A game that resets or recreates its device — an alt-tab device reset, a
-second swap chain on another device — leaves the cached D2D context on the old
-device: the render target view and the D2D bitmap belong to it, so every later
-frame fails. Every frame compares the presented device with the cached one and
-drops the renderer when they differ, and `draw_d3d11` also drops it when
-`CreateRenderTargetView` or `EndDraw` answers `D2DERR_RECREATE_TARGET`,
-`DXGI_ERROR_DEVICE_REMOVED` or `DXGI_ERROR_DEVICE_RESET`. The next Present
-rebuilds the renderer on the current device; any other error is logged and the
-renderer is kept, so a transient failure cannot thrash the D2D device.
+The D3D11 renderer keeps its `ID3D11Device`, the immediate device context and
+the D2D device context between frames. A game that resets or recreates its
+device — an alt-tab device reset, a second swap chain on another device —
+leaves the cached D2D context on the old device: the render target view and the
+D2D bitmap belong to it, so every later frame fails. Every frame compares the
+presented device with the cached one and drops the renderer when they differ,
+and `draw_d3d11` also drops it when `CreateRenderTargetView` or `EndDraw`
+answers `D2DERR_RECREATE_TARGET`, `DXGI_ERROR_DEVICE_REMOVED` or
+`DXGI_ERROR_DEVICE_RESET`. The next Present rebuilds the renderer on the
+current device; any other error is logged and the renderer is kept, so a
+transient failure cannot thrash the D2D device.
 
 ### Toast layout
 
@@ -421,14 +423,20 @@ Without a key or offline the toast keeps the gray placeholder.
 - Binary files (the WAV, icons) go through `data.write_binary`, which opens
   `io.open(..., "wb")`. `utils.write_file` is UTF-8 aware and would corrupt
   them; never route a WAV or an icon through `write_text`.
-- JSON writes are atomic: `write_json` writes `<name>.tmp` next to the target,
-  then `replace_file` renames it into place. `os.rename` replaces the file on
+- JSON writes are staged: `write_json` writes `<name>.tmp` next to the target,
+  then `replace_file` renames it into place; a failed write or flush of the
+  temporary returns false before the rename. `os.rename` replaces the file on
   POSIX; the Windows CRT refuses, so the fallback renames the old file to
   `<name>.old`, renames the temporary into place and drops `.old` only after
   that rename succeeded. If the second rename fails the old file is restored;
-  if even the restore fails the temporary is kept. The old file is never
-  deleted first, so a failed write cannot lose the previous copy. A
-  half-written `installs.json` or `achievements.json` must never be possible.
+  if even the restore fails the temporary is kept. A crash between the two
+  renames, or that double failure, leaves the target missing and the previous
+  bytes in `<name>.old`; the target comes back on the next successful write,
+  but nothing cleans up the stale `.old` automatically. The old file is never
+  deleted before the temporary lands, so a failed write does not destroy the
+  previous copy, and a half-written `installs.json` or `achievements.json` is
+  still impossible because the target is only ever replaced by a renamed
+  temporary.
 
 ### Sound library
 

@@ -20,20 +20,25 @@ job gets `contents: write`.
 The correctness wave fixes what the audit found in the write, cache and hook
 paths:
 
-- **#31 — the overlay DLL is copied byte for byte.** `copy_file` goes through
-  `copy_binary_file` (raw `io.open` in `rb`/`wb`) and checks the size only
-  afterwards, so a same-length UTF-8 round trip can no longer ship a corrupted
+- **#31 — the overlay DLL is copied byte for byte.** `overlay_install` copies
+  it with `copy_binary_file` (raw `io.open` in `rb`/`wb`), which checks the
+  source size after the read and the destination size after the write, so a
+  same-length UTF-8 round trip or a short read can no longer ship a corrupted
   `shortcut_news_overlay.dll`.
 - **#40 — a failed write is reported.** `write_text` returns true only when
   `utils.write_file` answered `true`, or when the CRT handle's `write` and
-  `close` both succeeded with a non-nil result; a `nil` from
-  `utils.write_file` no longer counts as success.
+  `close` are both checked and each reports success; a `nil` from
+  `utils.write_file` no longer counts as success, and a `close` that cannot
+  flush its buffer reports the write as failed.
 - **#43 — a version-only game folder survives pruning.** `GAME_FILES` is the
   shared list the no-`fs.list_recursive` fallback walks, and it includes
   `version.json`, so a folder that only holds a saved version is not deleted.
-- **#44 — a failed JSON replace keeps the old file.** The Windows fallback parks
-  the previous file as `<name>.old`, restores it when the second rename fails
-  and drops the temporary last; the old file is never deleted first.
+- **#44 — a failed JSON replace keeps the previous bytes.** The Windows fallback
+  parks the previous file as `<name>.old` and renames the temporary into place;
+  when the second rename fails it tries to restore `.old`, and if that restore
+  also fails, or the process stops between the two renames, the target is
+  missing and the previous bytes are parked in `.old`; the target comes back on
+  the next successful write, but nothing cleans the stale `.old` up for you.
 - **#33 — the account context retries.** Only a proven account
   (`steamid_known` plus a real SteamID) is cached; a failed or unknown answer is
   reused for `CONTEXT_RETRY_MS` (2 s) and then asked again, and the backoff is
@@ -47,8 +52,8 @@ paths:
   `loadAchievementsFor` calls with the same AppID, options and SteamID share one
   in-flight request set, which is dropped when it settles.
 - **#34 — clicking the selected shortcut row.** The row handler no longer clears
-  `newsOwner` without re-running the news effect; the click is a no-op and the
-  tab keeps its claim.
+  `newsOwner` without re-running the news effect; it returns before touching the
+  selection, so the tab keeps its claim.
 - **#60 — late answers are dropped.** `frontend/core/ui-guards.ts` adds
   `shouldReloadNews` and `stillOn`; the page, the news card and the
   achievements panel capture their AppID and ignore an answer that arrives after
