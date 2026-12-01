@@ -538,24 +538,20 @@ local function write_text(path, contents)
 
     if utils and type(utils.write_file) == "function" then
         local called, value = pcall(utils.write_file, path, contents)
-        if called then
-            if value == true then
-                return true
-            end
-            -- Some builds return nothing on success; confirm before claiming it.
-            if value == nil and path_exists(path) then
-                return true
-            end
+        if called and value == true then
+            return true
         end
+        -- A nil result does not prove the bytes reached the disk, so fall
+        -- through to the CRT pass, which checks the handle's own results.
     end
 
     local opened, handle = pcall(io.open, path, "wb")
     if not opened or not handle then
         return false
     end
-    local wrote = pcall(handle.write, handle, contents)
-    pcall(handle.close, handle)
-    return wrote
+    local wrote, result = pcall(handle.write, handle, contents)
+    local closed = pcall(handle.close, handle)
+    return wrote and closed and result ~= nil
 end
 
 ---Parsed emulator progress for one AppID: only a store that produced real
@@ -1237,16 +1233,15 @@ local function overlay_source_dir()
     return path_join(root, "overlay")
 end
 
----Copy one file byte for byte: the UTF-8 aware utils layer first (it handles
----non-ASCII paths), then a raw read/write when the round trip changed the size.
+---Copy one file byte for byte through the binary-safe helper. A DLL is not
+---text: a UTF-8 round trip can replace an invalid byte without changing the
+---length, so the size check alone cannot prove the copy. The check stays as a
+---second guard against a short read or write.
 local function copy_file(source, destination)
-    local data = read_text(source)
-    if data then
-        if write_text(destination, data) and file_size(destination) == file_size(source) then
-            return true
-        end
+    if not copy_binary_file(source, destination) then
+        return false
     end
-    return copy_binary_file(source, destination)
+    return file_size(destination) == file_size(source)
 end
 
 local function delete_file(path)

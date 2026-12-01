@@ -13,6 +13,10 @@
 ---  names a store only from parsed entries (#17), the utils/io layer keeps
 ---  non-ASCII paths working with an old-Millennium fallback (#15), and the
 ---  nested Unity/Unreal layouts only answer when a folder proves ownership.
+---* main.lua/data.lua (0.9.7): the overlay DLL is copied byte for byte, a
+---  failed handle write is reported, a version-only game folder survives
+---  pruning without fs.list_recursive, and a failed JSON replace keeps the
+---  previous file.
 ---
 ---Run through the main suite:   lua tests/lua/run.lua
 ---Run alone from the repo root: lua tests/lua/backend_test.lua
@@ -2651,12 +2655,20 @@ local function test_plugin_data(report, support)
     local EXTRA_WAV = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(7), 16)
     local LEGACY_WAV = "RIFF" .. string.rep(string.char(0), 4) .. "WAVE" .. string.rep(string.char(5), 24)
 
+    -- A DLL fixture with NUL and 0xFF bytes: a UTF-8 round trip can replace
+    -- them without changing the length, so only byte equality proves the copy.
+    local OVERLAY_DLL_PATH = join(OVERLAY_SRC, "shortcut_news_overlay.dll")
+    local OVERLAY_DLL_BYTES = "MZ"
+        .. string.char(0, 255, 128, 0, 255)
+        .. string.rep(string.char(0, 255), 8)
+        .. "PE"
+
     local files = {
         [game_a_exe] = "MZ",
         [join(game_a_dir, "steam_api64.dll")] = "MZ genuine emulator dll",
         [game_b_exe] = "MZ",
         [join(game_b_dir, "steam_api64.dll")] = "MZ emulator with load_dlls hook",
-        [join(OVERLAY_SRC, "shortcut_news_overlay.dll")] = "MZ overlay dll",
+        [OVERLAY_DLL_PATH] = OVERLAY_DLL_BYTES,
         [join(OVERLAY_SRC, "sounds", "default.wav")] = BUNDLED_WAV,
         [join(OVERLAY_SRC, "sounds", "extra.wav")] = EXTRA_WAV,
         [join(OVERLAY_SRC, "dxgi.dll")] = "MZ loader",
@@ -2751,7 +2763,18 @@ local function test_plugin_data(report, support)
     local utils = utils_stub({
         getenv = env_stub(APPDATA, PUBLIC),
         read_file = function(path)
-            return files[path]
+            local contents = files[path]
+            if path == OVERLAY_DLL_PATH and type(contents) == "string" then
+                -- Simulate the UTF-8 helper's byte replacement: a same-length
+                -- string with different bytes, which a size-only check accepts.
+                local mangled = {}
+                for index = 1, #contents do
+                    local byte = string.byte(contents, index)
+                    mangled[index] = (byte == 0 or byte >= 128) and "?" or string.sub(contents, index, index)
+                end
+                return table.concat(mangled)
+            end
+            return contents
         end,
         write_file = function(path, contents)
             files[path] = contents
@@ -2786,6 +2809,9 @@ local function test_plugin_data(report, support)
         },
         utils = utils,
     })
+
+    -- A1-3: let one test make the CRT handle's write fail without raising.
+    local io_write_fails = false
 
     local saved_io_open = io.open
     io.open = function(path, mode)
@@ -2826,11 +2852,16 @@ local function test_plugin_data(report, support)
             local chunks = {}
             return {
                 write = function(_, value)
+                    if io_write_fails then
+                        return nil, "disk full"
+                    end
                     chunks[#chunks + 1] = value
                     return true
                 end,
                 close = function()
-                    files[path] = table.concat(chunks)
+                    if not io_write_fails then
+                        files[path] = table.concat(chunks)
+                    end
                     return true
                 end,
             }
@@ -2903,6 +2934,29 @@ local function test_plugin_data(report, support)
             data_module.write_json(join(ROOT, "probe.json"), { value = 7 })
                 and (data_module.read_json(join(ROOT, "probe.json")) or {}).value == 7
         )
+
+        -- A1-7: a failed replacement must never delete the previous JSON. The
+        -- stub below refuses to rename over an existing file (the Windows CRT
+        -- does the same) and then fails the retry after the old file is aside.
+        local atomic_path = join(ROOT, "atomic.json")
+        files[atomic_path] = encoded({ value = "before" })
+        local saved_rename_for_atomic = os.rename
+        os.rename = function(source, destination)
+            if destination == atomic_path and string.sub(source, -4) ~= ".old" then
+                return nil, "locked"
+            end
+            return saved_rename_for_atomic(source, destination)
+        end
+        local atomic_written = data_module.write_json(atomic_path, { value = "after" })
+        os.rename = saved_rename_for_atomic
+        report("data.write_json reports a failed replacement", atomic_written == false)
+        report(
+            "a failed replacement keeps the previous JSON",
+            (json_decode(files[atomic_path]) or {}).value == "before",
+            files[atomic_path]
+        )
+        report("a failed replacement leaves no temporary", files[atomic_path .. ".tmp"] == nil)
+        report("a failed replacement leaves no backup", files[atomic_path .. ".old"] == nil)
 
         report(
             "registry remembers an install",
@@ -3331,6 +3385,27 @@ local function test_plugin_data(report, support)
         )
         report("overlay_install has no soundCustom field", installed.soundCustom == nil, encoded(installed))
 
+        -- A1-1: the overlay DLL is copied byte for byte, not through the UTF-8
+        -- text helpers (the stub above deliberately mangles their reads).
+        local installed_dll = join(game_b_load, "shortcut_news_overlay.dll")
+        report(
+            "overlay_install copies the overlay DLL byte for byte",
+            files[installed_dll] == OVERLAY_DLL_BYTES,
+            "len " .. tostring(files[installed_dll] and #files[installed_dll]) .. "/" .. tostring(#OVERLAY_DLL_BYTES)
+        )
+        files[installed_dll] = string.rep("?", #OVERLAY_DLL_BYTES)
+        main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        }))
+        report(
+            "overlay_install overwrites a same-size stale DLL",
+            files[installed_dll] == OVERLAY_DLL_BYTES
+        )
+
         files[join(game_b_load, "icons", "b.jpg")] = "jpg-bytes"
         local icons = answer(main.overlay_icons(encoded({
             exePath = game_b_exe,
@@ -3348,6 +3423,28 @@ local function test_plugin_data(report, support)
             "overlay_icons keeps no data mirror",
             files[join(b_dir, "icons", "b.jpg")] == nil
                 and files[join(b_dir, "icons", "a.png")] == "png-bytes"
+        )
+
+        -- A1-3: a handle whose write returns nil is a failed write, not a
+        -- successful install.
+        local saved_write_file = utils.write_file
+        utils.write_file = function()
+            return nil
+        end
+        io_write_fails = true
+        local failed_write = answer(main.overlay_icons(encoded({
+            exePath = game_b_exe,
+            steamAppId = b_steam_appid,
+            icons = {
+                { name = "c", icon = "https://shared.fastly.steamstatic.com/c.jpg" },
+            },
+        })))
+        io_write_fails = false
+        utils.write_file = saved_write_file
+        report(
+            "overlay_icons reports a failed handle write",
+            failed_write.ok == false and failed_write.reason == "write-failed",
+            encoded(failed_write)
         )
 
         -- A reinstall must clean a WAV a previous version left behind.
@@ -3570,6 +3667,34 @@ local function test_plugin_data(report, support)
         mark_dir(empty_dir)
         dirs[join(empty_dir, "icons")] = true
         report("data.prune_games counts removed folders", data_module.prune_games() == 1)
+
+        -- A1-6: the old-client fallback (no fs.list_recursive) must count a
+        -- stored version as game data, so a version-only folder is not pruned.
+        local version_only_appid = "3221911853"
+        local version_only_dir = join(ROOT, version_only_appid)
+        data_module.write_json(join(version_only_dir, "version.json"), { label = "1.2", buildId = "12" })
+        data_module.remember_install(version_only_appid, game_a_exe, game_a_load)
+        local saved_list_recursive = virtual_fs.list_recursive
+        virtual_fs.list_recursive = nil
+        local version_only_pruned = data_module.prune_games()
+        local version_only_versions = answer(main.version_list("{}"))
+        virtual_fs.list_recursive = saved_list_recursive
+        local kept_version = nil
+        for _, row in ipairs(version_only_versions.versions or {}) do
+            if row.appid == tonumber(version_only_appid) then
+                kept_version = row
+            end
+        end
+        report(
+            "prune_games keeps a version-only folder without list_recursive",
+            version_only_pruned == 0 and dirs[version_only_dir] == true,
+            tostring(version_only_pruned)
+        )
+        report(
+            "version_list still returns the kept record",
+            kept_version ~= nil and kept_version.label == "1.2" and kept_version.buildId == "12",
+            encoded(version_only_versions)
+        )
 
         local cleared_all = answer(main.data_clear("{}"))
         report(

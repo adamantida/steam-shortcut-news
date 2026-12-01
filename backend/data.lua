@@ -28,6 +28,10 @@ local ROOT_NAME = "shcut-news"
 local INSTALLS_FILE = "installs.json"
 local INSTALLS_VERSION = 1
 local VERSION_FILE = "version.json"
+-- Every top-level file a game folder may hold. game_files() falls back to this
+-- list on builds without fs.list_recursive, so a folder that holds only a
+-- stored version is not mistaken for an empty one.
+local GAME_FILES = { "meta.json", "achievements.json", "icons.json", "overlay.json", VERSION_FILE }
 local VERSION_LABEL_LIMIT = 80
 local VERSION_BUILD_LIMIT = 20
 local SOUNDS_DIR = "sounds"
@@ -228,20 +232,34 @@ local function delete_directory(path)
 end
 
 ---Replace `path` with the already-written `temporary`. On POSIX os.rename
----is atomic; the Windows CRT refuses to replace an existing file, so the old
----one is removed and the rename retried (still better than a torn write).
+---is atomic; the Windows CRT refuses to replace an existing file. The fallback
+---moves the old file aside instead of deleting it, so the previous copy is
+---never lost: a failed second rename restores it and only then drops the
+---temporary.
 local function replace_file(temporary, path)
-    local renamed = os.rename(temporary, path)
-    if renamed then
+    if os.rename(temporary, path) then
         return true
     end
-    pcall(os.remove, path)
-    renamed = os.rename(temporary, path)
-    if not renamed then
+    if not path_exists(path) then
+        -- Nothing to preserve; retrying would only repeat the same failure.
         pcall(os.remove, temporary)
         return false
     end
-    return true
+    local backup = path .. ".old"
+    pcall(os.remove, backup)
+    if not os.rename(path, backup) then
+        pcall(os.remove, temporary)
+        return false
+    end
+    if os.rename(temporary, path) then
+        pcall(os.remove, backup)
+        return true
+    end
+    -- Restore the previous file; keep the temporary when the restore failed.
+    if os.rename(backup, path) then
+        pcall(os.remove, temporary)
+    end
+    return false
 end
 
 local function list_recursive(root)
@@ -635,7 +653,7 @@ function M.game_files(appid)
         return entries
     end
     local files = {}
-    for _, name in ipairs({ "meta.json", "achievements.json", "icons.json", "overlay.json" }) do
+    for _, name in ipairs(GAME_FILES) do
         local path = path_join(dir, name)
         if path_exists(path) then
             files[#files + 1] = { path = path, is_file = true }
