@@ -60,7 +60,9 @@ cd steam-shortcut-news
 install.cmd
 ```
 
-The installer runs `pnpm install`, builds the bundle, copies the plugin into `millennium/plugins/steam-shortcut-news` and asks for a Steam restart. To install by hand, copy `plugin.json`, `backend\`, `.millennium\` and (for in-game toasts) `overlay\` into that folder and restart Steam. Options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+The installer runs `pnpm install`, builds the bundle, stages it in `%TEMP%` and swaps it into `millennium/plugins/steam-shortcut-news` with two renames on the Steam volume. Before the swap it copies the previous install to `%APPDATA%\shcut-news\backup\<version>`; a failed swap restores the install from the `.scn-old` rollback folder (or from that copy) and removes the working copies. It refuses to start when `millennium/plugins` already holds more than one `steam-shortcut-news*` folder, because two copies make Steam fail to start.
+
+`install.cmd -DryRun` prints every path and action without changing anything. A Steam restart is required. To install by hand, copy `plugin.json`, `backend\`, `.millennium\` and (for in-game toasts) `overlay\` into that folder and restart Steam. Options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Configure
 

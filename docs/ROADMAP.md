@@ -5,16 +5,71 @@ release changed and why, followed by what is next.
 
 ## Current: 0.9.7
 
-0.9.7 is the security wave from the 0.9.6 audit. The D3D12 renderer borrows the
-game's device from the presented back buffer instead of creating its own, and
-captured queues are owned COM references that are released when the device
-changes (detected from the back buffer) or a draw fails, and a table with no
-acceptable queue is cleared before the next attempt. The emulator probe accepts
-a sibling DLL only when its folder proves ownership (`steam_emu.ini` or
-`steam_settings`), the HTTP cache is split per API key by a non-reversible
-fingerprint instead of collapsing every account into one entry, and schema icon
-paths are contained inside `steam_settings`. CI runs read-only with every action
-pinned to a commit SHA; only the tag-only release job gets `contents: write`.
+0.9.7 is the security wave from the 0.9.6 audit plus the correctness wave that
+follows it. The D3D12 renderer borrows the game's device from the presented back
+buffer instead of creating its own, and captured queues are owned COM references
+that are released when the device changes (detected from the back buffer) or a
+draw fails, and a table with no acceptable queue is cleared before the next
+attempt. The emulator probe accepts a sibling DLL only when its folder proves
+ownership (`steam_emu.ini` or `steam_settings`), the HTTP cache is split per API
+key by a non-reversible fingerprint instead of collapsing every account into
+one entry, and schema icon paths are contained inside `steam_settings`. CI runs
+read-only with every action pinned to a commit SHA; only the tag-only release
+job gets `contents: write`.
+
+The correctness wave fixes what the audit found in the write, cache and hook
+paths:
+
+- **#31 — the overlay DLL is copied byte for byte.** `copy_file` goes through
+  `copy_binary_file` (raw `io.open` in `rb`/`wb`) and checks the size only
+  afterwards, so a same-length UTF-8 round trip can no longer ship a corrupted
+  `shortcut_news_overlay.dll`.
+- **#40 — a failed write is reported.** `write_text` returns true only when
+  `utils.write_file` answered `true`, or when the CRT handle's `write` and
+  `close` both succeeded with a non-nil result; a `nil` from
+  `utils.write_file` no longer counts as success.
+- **#43 — a version-only game folder survives pruning.** `GAME_FILES` is the
+  shared list the no-`fs.list_recursive` fallback walks, and it includes
+  `version.json`, so a folder that only holds a saved version is not deleted.
+- **#44 — a failed JSON replace keeps the old file.** The Windows fallback parks
+  the previous file as `<name>.old`, restores it when the second rename fails
+  and drops the temporary last; the old file is never deleted first.
+- **#33 — the account context retries.** Only a proven account
+  (`steamid_known` plus a real SteamID) is cached; a failed or unknown answer is
+  reused for `CONTEXT_RETRY_MS` (2 s) and then asked again, and the backoff is
+  dropped when `SteamClient.User.GetCurrentUser()` reports a signed-in SteamID
+  that differs from the one seen at the failed attempt.
+- **#52 — withheld ownership stays unknown.** A positive `game_count` without a
+  `games` list, and a bare `response` object, answer `visible: false`; only an
+  explicit zero count is a visible empty library, so ownership stays unknown
+  instead of becoming `false`.
+- **#53 — identical achievement loads share one request.** Concurrent
+  `loadAchievementsFor` calls with the same AppID, options and SteamID share one
+  in-flight request set, which is dropped when it settles.
+- **#34 — clicking the selected shortcut row.** The row handler no longer clears
+  `newsOwner` without re-running the news effect; the click is a no-op and the
+  tab keeps its claim.
+- **#60 — late answers are dropped.** `frontend/core/ui-guards.ts` adds
+  `shouldReloadNews` and `stillOn`; the page, the news card and the
+  achievements panel capture their AppID and ignore an answer that arrives after
+  the player opened another game.
+- **#35 — publish before enable.** `hook.rs` stores a detour's trampoline (and
+  the slot's target) before `enable()` patches the prologue, resumes the frozen
+  threads only after both, and clears the store again when the enable fails.
+- **#36 — the thread freeze walks once.** `ThreadFreeze` reads the whole
+  toolhelp snapshot before suspending anything, advances it exactly once per
+  thread and reserves its handle list before the first `SuspendThread`, so no
+  thread is opened twice and nothing allocates while the process is frozen.
+- **#38 — D3D11 device loss is recovered.** The D2D renderer is dropped and
+  rebuilt after `D2DERR_RECREATE_TARGET`, `DXGI_ERROR_DEVICE_REMOVED`/`RESET`
+  or a presented device pointer that differs from the cached one; any other
+  error only logs.
+- **#39 — the installer stages outside the scan path.** `install.ps1` stages in
+  `%TEMP%\shcut-news-install-<pid>`, copies the previous install to
+  `%APPDATA%\shcut-news\backup\<version>`, swaps with two same-volume renames
+  through `.scn-swap`/`.scn-old`, recovers an interrupted run, refuses
+  duplicate plugin folders, and `-DryRun` prints the plan without touching
+  anything.
 
 ## Release history
 

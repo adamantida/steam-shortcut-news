@@ -54,7 +54,8 @@ imported too. Current files:
 
 | File | Covers |
 |---|---|
-| `tests/core.test.mjs` | Pure helpers, matching, achievements merge, placement predicate, storage, `requestRaw` |
+| `tests/core.test.mjs` | Pure helpers, matching, achievements merge, placement predicate, storage, `requestRaw`, context backoff, ownership visibility, in-flight achievement dedupe |
+| `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation |
 | `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text |
 | `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |
 | `tests/rss.test.mjs` | The SteamDB feed parser: entities, RFC-822 dates, `build#<id>`, broken/empty XML, limit |
@@ -128,7 +129,9 @@ changing often.
   `http.get` is called, and that a whitelisted endpoint is allowed;
 - runs `tests/lua/backend_test.lua` (negative and per-key HTTP cache, eviction,
   store file times, account context, probe, `test_emulator_dll_ownership`, `io`
-  fallback) and
+  fallback, a byte-exact overlay DLL copy, a failed handle write, a version-only
+  folder under the no-`fs.list_recursive` fallback, and a failed JSON replace
+  that keeps the previous file) and
   `tests/lua/emulator_formats_test.lua` (BOM/CRLF INI, comments, quoted values,
   metadata sections, locked rows, the RUNE time-only rule, OnlineFix keys,
   invalid AppIDs, the empty-result shape, a stubbed `os.getenv`);
@@ -149,7 +152,10 @@ shortcut while iterating on a parser.
 
 Unit tests sit next to the code: state parsing, watch IDs, icon file names and
 path containment, the host-exe gate, the D3D12 queue policy, the queue capture
-bound and dedupe, the D3D12 bitmap format, and the vtable slots the hook expects.
+bound and dedupe, the D3D12 bitmap format, the vtable slots the hook expects,
+the publish-before-enable order (and the cleared slot after a failed enable),
+the ThreadFreeze walk (one advance per thread, caller and other processes
+skipped) and the D2D device-loss decision.
 
 ```bash
 cargo test --workspace --manifest-path overlay/Cargo.toml --release
@@ -168,12 +174,43 @@ The installer builds, stages and swaps the plugin folder:
 install.cmd
 install.cmd -SteamPath "D:\Steam"
 install.cmd -Force            # copy while Steam is running
+install.cmd -DryRun           # print every path and action, change nothing
 ```
 
-It refuses to run while `steam.exe` is open unless `-Force` is passed, stages
-the new copy before replacing the old one and rolls back on failure. Restarting
-Steam is required: Millennium reads plugin bundles at client start, and the
-reload button in this Millennium build fails with
+It refuses to run while `steam.exe` is open unless `-Force` is passed; `-DryRun`
+works with Steam open because it changes nothing, and it does not build the
+plugin, so it needs no build output.
+
+Nothing the installer creates for its own bookkeeping lives in Millennium's
+plugin scan path (`<Steam>\millennium\plugins`), because Millennium loads every
+folder there and a second `steam-shortcut-news*` folder makes Steam fail to
+start:
+
+| Working copy | Path |
+| --- | --- |
+| staging | `%TEMP%\shcut-news-install-<pid>` |
+| swap | `<Steam>\millennium\.scn-swap` |
+| rollback | `<Steam>\millennium\.scn-old` |
+| backup | `%APPDATA%\shcut-news\backup\<version>` |
+
+The build is staged in `%TEMP%`, then copied into `.scn-swap` on the plugin
+folder's volume; a move across volumes would be a copy and a delete, so the
+verified staged copy is placed there first. The swap itself is two same-volume
+renames: the previous install is renamed to `.scn-old` (after a copy of it is
+kept under the backup path, named from the installed `plugin.json` version) and
+the swap copy is renamed into `plugins\steam-shortcut-news`. On failure the
+previous install is restored from `.scn-old`, or from the backup when the
+rollback copy is gone, and the rollback, backup and staged copies are deleted
+only after the new install passes the checks. A run interrupted between the two renames is put back
+in order by the next run: a live folder missing from `plugins` is restored from
+`.scn-old`, and a stale `.scn-swap` or `.scn-old` is removed.
+
+The installer refuses to start when `plugins` already holds more than one
+`steam-shortcut-news*` folder, or a single one under a different name, and
+prints every path it found.
+
+Restarting Steam is required: Millennium reads plugin bundles at client start,
+and the reload button in this Millennium build fails with
 `Function not found: Core_ReloadPlugin`.
 
 The installer copies `overlay\shortcut_news_overlay.dll`, `overlay\dxgi.dll`
@@ -196,6 +233,23 @@ both swap chain classes. A D3D12 game's command queue is learned from an
 `ExecuteCommandLists` detour. The thread-local re-entrancy guard and the
 `deactivate()` path turn every hook into a pass-through. No DLL injection, no
 proxy `steam_api64.dll`.
+
+Two rules keep a hook safe while it goes live. First, the trampoline is
+published before the detour is enabled: `retour` builds it inside
+`RawDetour::new`, and `publish_original`/`publish_slot` store it before
+`enable()` patches the prologue. The frozen threads are resumed only after both
+steps, and a failed enable clears the trampoline (and the slot's target) again,
+so a retry starts from the same state. Without that order a `Present` in the
+window would answer `E_FAIL`, and an `ExecuteCommandLists` would drop its
+command lists instead of forwarding them.
+
+Second, `ThreadFreeze` reads the whole toolhelp snapshot before suspending
+anything and advances it exactly once per thread — the 0.9.6 loop `continue`d
+after a successful `SuspendThread`, which skipped the advance and re-suspended
+the same thread until the 127-count limit. It reserves its handle list (and the
+filtered target list) before the first `SuspendThread`, so nothing allocates
+while the other threads are frozen and a suspended thread cannot deadlock the
+allocator.
 
 ### Build and verify
 
@@ -293,6 +347,19 @@ game treats a rewritten one as tampering) and creating a second
 A Vulkan title logs `present: unknown swapchain device, overlay disabled` once.
 The implicit Vulkan layer is the 0.10.0 task.
 
+### D3D11 device loss
+
+The D3D11 renderer keeps its `ID3D11Device`, DXGI device and D2D context between
+frames. A game that resets or recreates its device — an alt-tab device reset, a
+second swap chain on another device — leaves the cached D2D context on the old
+device: the render target view and the D2D bitmap belong to it, so every later
+frame fails. Every frame compares the presented device with the cached one and
+drops the renderer when they differ, and `draw_d3d11` also drops it when
+`CreateRenderTargetView` or `EndDraw` answers `D2DERR_RECREATE_TARGET`,
+`DXGI_ERROR_DEVICE_REMOVED` or `DXGI_ERROR_DEVICE_RESET`. The next Present
+rebuilds the renderer on the current device; any other error is logged and the
+renderer is kept, so a transient failure cannot thrash the D2D device.
+
 ### Toast layout
 
 The toast is 340×108. Every text block is a DirectWrite layout with
@@ -354,9 +421,14 @@ Without a key or offline the toast keeps the gray placeholder.
 - Binary files (the WAV, icons) go through `data.write_binary`, which opens
   `io.open(..., "wb")`. `utils.write_file` is UTF-8 aware and would corrupt
   them; never route a WAV or an icon through `write_text`.
-- JSON writes are atomic (a `.tmp` next to the target, then `os.rename`, with
-  the Windows remove-then-rename fallback). A half-written `installs.json` or
-  `achievements.json` must never be possible.
+- JSON writes are atomic: `write_json` writes `<name>.tmp` next to the target,
+  then `replace_file` renames it into place. `os.rename` replaces the file on
+  POSIX; the Windows CRT refuses, so the fallback renames the old file to
+  `<name>.old`, renames the temporary into place and drops `.old` only after
+  that rename succeeded. If the second rename fails the old file is restored;
+  if even the restore fails the temporary is kept. The old file is never
+  deleted first, so a failed write cannot lose the previous copy. A
+  half-written `installs.json` or `achievements.json` must never be possible.
 
 ### Sound library
 
