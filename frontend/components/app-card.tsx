@@ -9,6 +9,7 @@ import { openNewsPage } from "../core/navigation";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
 import { steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
+import { stillOn } from "../core/ui-guards";
 import {
     ACCENT,
     DANGER,
@@ -258,7 +259,12 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
 
     const refresh = async (): Promise<void> => {
         // #11: an explicit retry must bypass the positive and negative caches.
+        const runAppid = appid;
         const cleared = await clearApiCaches();
+        // The card can outlive the route: do not answer for a game that is gone.
+        if (!stillOn(runAppid, currentAppId())) {
+            return;
+        }
         setRefreshNotice(cleared ? null : ui.refreshFailedNotice);
         setRefreshToken((value) => value + 1);
     };
