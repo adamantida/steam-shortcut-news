@@ -10,7 +10,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { shouldReloadNews, stillOn } from "../frontend/core/ui-guards.ts";
+import { achievementsLoadKey, shouldReloadNews, stillOn } from "../frontend/core/ui-guards.ts";
 
 test("clicking another shortcut reloads the news", () => {
     assert.equal(shouldReloadNews(11, 22), true);
@@ -62,6 +62,69 @@ test("an async answer is dropped when no game page is open", () => {
 test("a guard without an action appid never matches", () => {
     assert.equal(stillOn(null, 22), false);
     assert.equal(stillOn(null, null), false);
+});
+
+/** The config fields the load reads, plus the display-only ones it must ignore. */
+function config(overrides = {}) {
+    return {
+        apiKey: "KEY",
+        language: "english",
+        autoResolve: true,
+        readEmulatorStores: true,
+        showHiddenAchievements: false,
+        showUnlockToasts: true,
+        toastSound: true,
+        ...overrides,
+    };
+}
+
+const LOAD_BASE = { appid: 11, steamAppId: 2054970, refresh: 0 };
+
+function loadKey(patch = {}) {
+    return achievementsLoadKey({ ...LOAD_BASE, config: config(), ...patch });
+}
+
+test("a display-only setting keeps the achievements load key", () => {
+    // A3-2: the store rebuilds the config object on any write, so identity alone
+    // must not decide whether the panel reloads. These fields change nothing.
+    const key = loadKey();
+    for (const patch of [
+        { showHiddenAchievements: true },
+        { showUnlockToasts: false },
+        { toastSound: false },
+        { showHiddenAchievements: true, showUnlockToasts: false, toastSound: false },
+    ]) {
+        assert.equal(loadKey({ config: config(patch) }), key, "display-only field changed the key: " + JSON.stringify(patch));
+    }
+});
+
+test("every field the load reads changes the achievements load key", () => {
+    const key = loadKey();
+    const changes = [
+        { appid: 22 },
+        { steamAppId: 570 },
+        { refresh: 1 },
+        { config: config({ apiKey: "OTHER" }) },
+        { config: config({ apiKey: "" }) },
+        { config: config({ language: "russian" }) },
+        { config: config({ autoResolve: false }) },
+        { config: config({ readEmulatorStores: false }) },
+    ];
+    for (const patch of changes) {
+        assert.notEqual(loadKey(patch), key, "the load must rerun for " + JSON.stringify(patch));
+    }
+});
+
+test("an unresolved mapping gets its own achievements load key", () => {
+    const unresolved = loadKey({ steamAppId: null });
+    assert.notEqual(unresolved, loadKey(), "the mapping appearing must reload");
+    assert.notEqual(loadKey({ appid: null, steamAppId: null }), unresolved, "a different shortcut must reload");
+    assert.equal(loadKey({ steamAppId: null }), unresolved, "the same unresolved shortcut keeps its key");
+});
+
+test("the key is stable for identical input and never looks like an empty string", () => {
+    assert.equal(loadKey(), loadKey());
+    assert.ok(loadKey().length > 0);
 });
 
 test("a late overlay answer does not paint the next game's panel", () => {

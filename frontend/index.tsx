@@ -23,7 +23,7 @@ import {
     findRightColumnAnchor,
     getSteamAchievementStyles,
 } from "./core/steam-layout";
-import { SPACE, TEXT } from "./core/theme";
+import { LAYER, SPACE, TEXT } from "./core/theme";
 import { ensureUiStyles, removeUiStyles } from "./core/ui-css";
 import { useUiStrings } from "./core/use-language";
 import { startVersionWatch, stopVersionWatch } from "./core/version-watch";
@@ -238,7 +238,10 @@ function mountToastHost(doc: Document): void {
     host.style.position = "fixed";
     host.style.right = "0";
     host.style.bottom = "0";
-    host.style.zIndex = "2147483000";
+    // A3-4: the toast host is layer 2147483647, above Steam's chrome and above the
+    // floating news card (2147482000). The card host is appended later, so the two
+    // layers must not be equal or DOM order would decide which one is on top.
+    host.style.zIndex = String(LAYER.toast);
     host.style.pointerEvents = "none";
     try {
         doc.body.appendChild(host);

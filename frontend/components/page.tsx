@@ -328,6 +328,10 @@ export function ShortcutNewsPage(): JSX.Element {
     const currentMapping = selected !== null ? mappingTable[String(selected)] ?? null : null;
     // #26: the news load depends on this AppID, not on the identity of the whole mapping table.
     const selectedSteamAppId = selectedShortcut ? mappingTable[String(selectedShortcut.appid)]?.steamAppId ?? null : null;
+    // A3-2: the achievements load depends on these primitives too, because the store
+    // rebuilds every mapping object on any write, including one for another game.
+    const currentMappingAppid = currentMapping ? currentMapping.appid : null;
+    const currentMappingSteamAppId = currentMapping ? currentMapping.steamAppId : null;
 
     // The collection store may still be filling when the page mounts. Retry until a
     // non-empty read proves the library, or until the window closes; only then may an
@@ -519,7 +523,7 @@ export function ShortcutNewsPage(): JSX.Element {
         setAchievementGameId(null);
         setAchievementsLoading(false);
 
-        if (tab !== "achievements" || !currentMapping) {
+        if (tab !== "achievements" || currentMappingSteamAppId === null || currentMappingAppid === null) {
             return (): void => {
                 achievementsToken.current += 1;
             };
@@ -527,14 +531,14 @@ export function ShortcutNewsPage(): JSX.Element {
 
         // Claim the slot before the request starts: a render between this effect and
         // the answer shows a spinner, never the previous game's list or a false error.
-        setAchievementGameId(currentMapping.steamAppId);
+        setAchievementGameId(currentMappingSteamAppId);
         setAchievementsLoading(true);
         void (async () => {
             try {
                 const view = await loadAchievementsFor(
-                    currentMapping.steamAppId,
+                    currentMappingSteamAppId,
                     configRef.current,
-                    currentMapping.appid,
+                    currentMappingAppid,
                 );
                 if (token !== achievementsToken.current) {
                     return;
@@ -554,7 +558,15 @@ export function ShortcutNewsPage(): JSX.Element {
         return (): void => {
             achievementsToken.current += 1;
         };
-    }, [tab, currentMapping, config.apiKey, config.language, config.readEmulatorStores, achievementsRefresh]);
+    }, [
+        tab,
+        currentMappingSteamAppId,
+        currentMappingAppid,
+        config.apiKey,
+        config.language,
+        config.readEmulatorStores,
+        achievementsRefresh,
+    ]);
 
     // #21: the empty and unknown branches render actionNotice, so a rescan always answers.
     const rescan = useCallback(() => {

@@ -15,6 +15,7 @@ import {
     DANGER,
     FONT_FAMILY,
     HEADING,
+    LAYER,
     MUTED,
     RADIUS_CARD,
     RADIUS_ICON,
@@ -470,7 +471,9 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                 color: TEXT,
                 fontSize: TYPE.bodyLarge,
                 fontFamily: FONT_FAMILY,
-                zIndex: 2147483000,
+                // A3-4: layer 2147482000, above Steam's page but under the toast
+                // host and card (2147483647), so a toast is never painted over.
+                zIndex: LAYER.floatingCard,
             }}
         >
             {content}

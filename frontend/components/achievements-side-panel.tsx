@@ -18,7 +18,7 @@ import { getSteamAchievementStyles } from "../core/steam-layout";
 import type { Achievement, Mapping } from "../core/steam";
 import { useUnlockWatcher } from "../core/unlock-watch";
 import type { AchievementPanelStrings, UiStrings } from "../core/strings";
-import { stillOn } from "../core/ui-guards";
+import { achievementsLoadKey, stillOn } from "../core/ui-guards";
 import { useAchievementPanelStrings, useClientLanguage, useUiStrings } from "../core/use-language";
 import {
     installOverlay,
@@ -403,6 +403,14 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const storedMapping: Mapping | null = appid !== null ? mappingTable[String(appid)] ?? null : null;
     const steamAppId = storedMapping ? storedMapping.steamAppId : null;
 
+    // A3-2: the load reads the config through this ref, so only the primitive key
+    // below decides whether it runs again. A display-only setting (hidden
+    // achievements, toasts, sound) or an unrelated mapping write no longer clears
+    // the view and repeats the whole load.
+    const configRef = useRef(config);
+    configRef.current = config;
+    const loadKey = achievementsLoadKey({ appid, steamAppId, refresh, config });
+
     useEffect(() => {
         if (appid === null || !isShortcut(appid)) {
             setView(null);
@@ -412,15 +420,14 @@ export function AchievementsSidePanel(): JSX.Element | null {
         }
 
         let cancelled = false;
-        const stored = mappingTable[String(appid)] ?? null;
         setView(null);
         setFatal(false);
 
-        if (!stored) {
+        if (steamAppId === null) {
             setLoading(true);
             void (async () => {
                 try {
-                    const resolved = await resolveShortcut({ appid, name: getAppName(appid) }, config);
+                    const resolved = await resolveShortcut({ appid, name: getAppName(appid) }, configRef.current);
                     if (!cancelled && !resolved) {
                         setLoading(false);
                     }
@@ -439,7 +446,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setLoading(true);
         void (async () => {
             try {
-                const loaded = await loadAchievementsFor(stored.steamAppId, config, appid);
+                const loaded = await loadAchievementsFor(steamAppId, configRef.current, appid);
                 if (!cancelled) {
                     setView(loaded);
                     setLoading(false);
@@ -455,7 +462,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
         return (): void => {
             cancelled = true;
         };
-    }, [appid, config, mappingTable, steamAppId, refresh]);
+        // The key carries appid, steamAppId, refresh and every config field the
+        // load reads, so it is the only dependency this effect needs.
+    }, [loadKey]);
 
     const declineFix = (): void => {
         setFixDismissed(true);

@@ -10,6 +10,7 @@ import {
     GOLD,
     HEADING,
     ICON_PLACEHOLDER,
+    LAYER,
     MUTED,
     RADIUS_CHIP,
     RADIUS_ICON,
@@ -380,7 +381,9 @@ export function UnlockToastHost(): JSX.Element | null {
                 bottom: 16,
                 width: TOAST_WIDTH,
                 maxWidth: "calc(100vw - 32px)",
-                zIndex: 2147483000,
+                // A3-4: layer 2147483647, above the floating news card
+                // (2147482000) and above Steam's own chrome.
+                zIndex: LAYER.toast,
                 pointerEvents: "auto",
             }}
         >
