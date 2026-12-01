@@ -60,6 +60,52 @@ impl HookSlot {
     }
 }
 
+/// Publish a detour's trampoline before the detour is enabled.
+///
+/// `retour` builds the trampoline inside `RawDetour::new`, so it exists before
+/// `enable` flips the patched prologue live; storing it afterwards leaves a
+/// window in which the detour runs with no original to call. A `Present` in
+/// that window answers `E_FAIL` (some engines treat a failed Present as device
+/// loss) and an `ExecuteCommandLists` drops its command lists instead of
+/// forwarding them. A failed enable clears the store again, so a caller that
+/// retries starts from the same state.
+fn publish_original<E, F>(original: &AtomicUsize, trampoline: usize, enable: F) -> Result<(), E>
+where
+    F: FnOnce() -> Result<(), E>,
+{
+    original.store(trampoline, Ordering::SeqCst);
+    match enable() {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            original.store(0, Ordering::SeqCst);
+            Err(error)
+        }
+    }
+}
+
+/// The `HookSlot` half of [`publish_original`]. The target is what `hook_one`
+/// dedupes on, so it is published with the trampoline and cleared with it when
+/// the enable fails: a slot that stayed marked as taken would turn the retry
+/// into a silent no-op.
+fn publish_slot<E, F>(
+    slot: &HookSlot,
+    target: usize,
+    trampoline: usize,
+    enable: F,
+) -> Result<(), E>
+where
+    F: FnOnce() -> Result<(), E>,
+{
+    slot.target.store(target, Ordering::SeqCst);
+    match publish_original(&slot.original, trampoline, enable) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            slot.target.store(0, Ordering::SeqCst);
+            Err(error)
+        }
+    }
+}
+
 static PRESENT_A: HookSlot = HookSlot::new();
 static PRESENT_B: HookSlot = HookSlot::new();
 static PRESENT1_A: HookSlot = HookSlot::new();
@@ -280,9 +326,14 @@ pub unsafe fn install_flip() -> windows::core::Result<()> {
             execute_command_lists_detour as *const (),
         )
         .map_err(detour_error)?;
-        raw.enable().map_err(detour_error)?;
+        // Publish before enabling: the detour can run the instant the patch is
+        // live, and a zero EXECUTE_ORIGINAL would drop that frame's command
+        // lists instead of forwarding them. The frozen threads are resumed only
+        // after the publish and the enable.
+        let trampoline = raw.trampoline() as *const () as usize;
+        publish_original(&EXECUTE_ORIGINAL, trampoline, || raw.enable().map_err(detour_error))?;
+        debug_assert_eq!(EXECUTE_ORIGINAL.load(Ordering::SeqCst), trampoline);
         drop(frozen);
-        EXECUTE_ORIGINAL.store(raw.trampoline() as *const () as usize, Ordering::SeqCst);
         std::mem::forget(raw);
     }
 
@@ -367,13 +418,29 @@ unsafe fn hook_one(
     // that, at a different address every run).
     let frozen = ThreadFreeze::new();
     let raw = retour::RawDetour::new(target as *const (), detour).map_err(detour_error)?;
-    raw.enable().map_err(detour_error)?;
+    // Publish before enabling: the detour can run the instant the prologue is
+    // patched, and a zero original would answer E_FAIL. The frozen threads are
+    // resumed only after the publish and the enable.
+    let trampoline = raw.trampoline() as *const () as usize;
+    publish_slot(slot, target, trampoline, || raw.enable().map_err(detour_error))?;
+    debug_assert_eq!(slot.original.load(Ordering::SeqCst), trampoline);
     drop(frozen);
-    slot.target.store(target, Ordering::SeqCst);
-    slot.original
-        .store(raw.trampoline() as *const () as usize, Ordering::SeqCst);
     std::mem::forget(raw);
     Ok(())
+}
+
+/// The thread ids a freeze must suspend: every thread of `process` except the
+/// caller, each exactly once and in snapshot order.
+///
+/// The Win32 walk only fills the entry list, so the rule is testable without
+/// suspending a live thread. (A live freeze test would suspend the other cargo
+/// test threads and can deadlock on the allocator, so it is not included.)
+fn freeze_targets(entries: &[(u32, u32)], process: u32, current: u32) -> Vec<u32> {
+    entries
+        .iter()
+        .filter(|(owner, thread)| *owner == process && *thread != current)
+        .map(|(_, thread)| *thread)
+        .collect()
 }
 
 /// Suspends every other thread of the process until it is dropped.
@@ -392,33 +459,48 @@ impl ThreadFreeze {
             THREAD_SUSPEND_RESUME,
         };
 
-        let mut handles = Vec::new();
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) else {
-            return Self { handles };
+            return Self {
+                handles: Vec::new(),
+            };
         };
         let process = GetCurrentProcessId();
         let current = GetCurrentThreadId();
+
+        // Read the whole snapshot before suspending anything: every iteration
+        // advances Thread32Next exactly once, so no thread is opened twice. The
+        // 0.9.6 loop `continue`d after a successful SuspendThread, which skipped
+        // the advance and re-suspended the same thread until the 127-count limit
+        // (127 syscalls per thread, and a multi-second stall at load).
+        let mut entries = Vec::new();
         let mut entry = THREADENTRY32 {
             dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
             ..Default::default()
         };
         if Thread32First(snapshot, &mut entry).is_ok() {
             loop {
-                if entry.th32OwnerProcessID == process && entry.th32ThreadID != current {
-                    if let Ok(handle) = OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) {
-                        if SuspendThread(handle) != u32::MAX {
-                            handles.push(handle);
-                            continue;
-                        }
-                        let _ = windows::Win32::Foundation::CloseHandle(handle);
-                    }
-                }
+                entries.push((entry.th32OwnerProcessID, entry.th32ThreadID));
                 if Thread32Next(snapshot, &mut entry).is_err() {
                     break;
                 }
             }
         }
         let _ = windows::Win32::Foundation::CloseHandle(snapshot);
+
+        // Reserve before suspending: allocating while every other thread is
+        // frozen can deadlock on the allocator lock if a suspended thread holds
+        // it, which would turn a short freeze into a hang.
+        let mut handles = Vec::with_capacity(entries.len());
+        for thread in freeze_targets(&entries, process, current) {
+            let Ok(handle) = OpenThread(THREAD_SUSPEND_RESUME, false, thread) else {
+                continue;
+            };
+            if SuspendThread(handle) != u32::MAX {
+                handles.push(handle);
+            } else {
+                let _ = windows::Win32::Foundation::CloseHandle(handle);
+            }
+        }
         Self { handles }
     }
 }
@@ -587,6 +669,104 @@ mod tests {
             slots.reserve(MAX_QUEUES + 1),
             Some(0),
             "clear() frees a slot for the new device"
+        );
+    }
+
+    #[test]
+    fn the_freeze_walk_suspends_each_thread_once() {
+        use super::freeze_targets;
+        // (owner process id, thread id), as a snapshot would report them.
+        let entries = [(7, 700), (9, 900), (7, 701), (7, 100), (9, 901), (7, 702)];
+        assert_eq!(
+            freeze_targets(&entries, 7, 100),
+            vec![700, 701, 702],
+            "own-process threads except the caller, in snapshot order"
+        );
+        assert!(
+            freeze_targets(&[], 7, 100).is_empty(),
+            "an empty snapshot suspends nothing"
+        );
+        assert!(
+            freeze_targets(&[(7, 100)], 7, 100).is_empty(),
+            "a single-thread process suspends nothing"
+        );
+        // A 40-thread game yields 39 handles: the 0.9.6 loop skipped the
+        // snapshot advance after a successful suspend and produced 39 x 127.
+        let many: Vec<(u32, u32)> = (0..40).map(|id| (7, 1000 + id)).collect();
+        assert_eq!(
+            freeze_targets(&many, 7, 1000),
+            (1001..1040).collect::<Vec<u32>>(),
+            "one entry in, one suspend out"
+        );
+    }
+
+    #[test]
+    fn a_failed_enable_leaves_the_slot_free() {
+        use super::{publish_slot, HookSlot};
+        use std::sync::atomic::Ordering;
+
+        let slot = HookSlot::new();
+        let mut published_before_enable = false;
+        let result: Result<(), ()> = publish_slot(&slot, 0x1000, 0x2000, || {
+            // enable() runs only after the trampoline is visible to the detour.
+            published_before_enable = slot.original.load(Ordering::SeqCst) == 0x2000;
+            Err(())
+        });
+        assert!(
+            published_before_enable,
+            "the trampoline must be published before enable() runs"
+        );
+        assert!(result.is_err());
+        assert!(slot.is_free(), "a failed enable must free the slot");
+        assert_eq!(
+            slot.target.load(Ordering::SeqCst),
+            0,
+            "a failed enable must forget the target"
+        );
+    }
+
+    #[test]
+    fn a_successful_enable_keeps_the_slot_published() {
+        use super::{publish_slot, HookSlot};
+        use std::sync::atomic::Ordering;
+
+        let slot = HookSlot::new();
+        let mut published_before_enable = false;
+        let result: Result<(), ()> = publish_slot(&slot, 0x1000, 0x2000, || {
+            published_before_enable = slot.original.load(Ordering::SeqCst) == 0x2000
+                && slot.target.load(Ordering::SeqCst) == 0x1000;
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert!(
+            published_before_enable,
+            "target and trampoline are both visible before enable()"
+        );
+        assert!(!slot.is_free());
+        assert_eq!(slot.original.load(Ordering::SeqCst), 0x2000);
+        assert_eq!(slot.target.load(Ordering::SeqCst), 0x1000);
+    }
+
+    #[test]
+    fn the_queue_trampoline_is_published_before_enable() {
+        use super::publish_original;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let original = AtomicUsize::new(0);
+        let mut published_before_enable = false;
+        let result: Result<(), ()> = publish_original(&original, 0x3000, || {
+            published_before_enable = original.load(Ordering::SeqCst) == 0x3000;
+            Err(())
+        });
+        assert!(
+            published_before_enable,
+            "EXECUTE_ORIGINAL must be set before enable() runs"
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            original.load(Ordering::SeqCst),
+            0,
+            "a failed enable must clear the original again"
         );
     }
 }
