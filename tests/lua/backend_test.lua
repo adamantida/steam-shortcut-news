@@ -107,6 +107,19 @@ local function quiet_logger(sink)
     return { info = push, error = push, warn = push, debug = push }
 end
 
+---steam.lua owns the production redaction; main.lua now shares that helper.
+---Test worlds that stub the transport still need the same seam, so this mirrors
+---the two query/JSON patterns the backend redacts.
+local REDACT_NAMES = { "key", "access_token", "token" }
+local function redact_stub(value)
+    local text = tostring(value or "")
+    for _, name in ipairs(REDACT_NAMES) do
+        text = string.gsub(text, "([?&]" .. name .. "=)[^&%s\"']*", "%1REDACTED")
+        text = string.gsub(text, "(%f[%w]" .. name .. "\"?%s*[:=]%s*\"?)[^&%s\",}]*", "%1REDACTED")
+    end
+    return text
+end
+
 ---Minimal JSON decoder for the plugin-data tests. Production uses
 ---Millennium's json module; this parser only needs the shapes the backend and
 ---the tests write (objects, arrays, strings, numbers, booleans, null).
@@ -1025,6 +1038,7 @@ local function test_get_context(report)
             clear_cache = function()
                 return 0
             end,
+            redact = redact_stub,
         },
         emulators = {
             read = function()
@@ -1165,6 +1179,7 @@ local function test_emulator_probe(report)
         read_calls = {},
         store_paths = {},
     }
+    local logs = {}
     local saved = world({
         fs = fs_stub({
             exists = function(path)
@@ -1179,7 +1194,7 @@ local function test_emulator_probe(report)
                 return nil
             end,
         }),
-        logger = quiet_logger(),
+        logger = quiet_logger(logs),
         millennium = {
             ready = function() end,
             steam_path = function()
@@ -1193,6 +1208,7 @@ local function test_emulator_probe(report)
             clear_cache = function()
                 return 0
             end,
+            redact = redact_stub,
         },
         emulators = {
             read = function(appid)
@@ -1226,6 +1242,8 @@ local function test_emulator_probe(report)
         report("loads: backend/main.lua for the probe test", false, main)
         return
     end
+
+    local emulators = package.loaded["emulators"]
 
     local function probe(shortcut_appid, steam_appid, exe_path)
         return main.emulator_probe({
@@ -1296,8 +1314,19 @@ local function test_emulator_probe(report)
     local settings_only = probe(SHORTCUT_ID, STEAM_ID, EXE)
     report(
         "steam_settings is evidence but names no emulator",
-        contains(settings_only, '"evidence":true') and contains(settings_only, '"emulator":""'),
+        contains(settings_only, '"evidence":true') and contains(settings_only, '"emulator":""')
+            and contains(settings_only, '"emulatorType":"settings"'),
         settings_only
+    )
+    -- A1-15: a steam_settings-only folder is an emulator the writer accepts.
+    local settings_write = main.emulator_write_schema({
+        exePath = EXE,
+        achievements = { { name = "ACH_1" } },
+    })
+    report(
+        "the schema writer accepts a steam_settings-only folder",
+        contains(settings_write, '"ok":true') and not contains(settings_write, "emulator-ignores-schema"),
+        settings_write
     )
 
     -- An existing schema is evidence and is never suggested again.
@@ -1330,6 +1359,38 @@ local function test_emulator_probe(report)
     local missing = probe(SHORTCUT_ID, STEAM_ID, "C:/Games/Missing/game.exe")
     report("the probe still refuses a missing exe", contains(missing, '"reason":"exe-missing"'), missing)
 
+    -- A1-18: a raising store read logs the pcall error text, with secrets redacted.
+    local saved_read = emulators.read
+    emulators.read = function()
+        error("boom-key=SECRET")
+    end
+    main.read_emulator_achievements({ appid = STEAM_ID })
+    emulators.read = saved_read
+    local saved_stamp = emulators.stamp
+    emulators.stamp = function()
+        error("stamp-boom")
+    end
+    main.emulator_stamp({ appid = STEAM_ID })
+    emulators.stamp = saved_stamp
+    local function logged(needle)
+        for _, line in ipairs(logs) do
+            if contains(line, needle) then
+                return true
+            end
+        end
+        return false
+    end
+    report(
+        "read_emulator_achievements logs the pcall error text",
+        logged("read_emulator_achievements failed") and logged("boom") and not logged("SECRET"),
+        table.concat(logs, " | ")
+    )
+    report(
+        "emulator_stamp logs the pcall error text",
+        logged("emulator_stamp failed") and logged("stamp-boom"),
+        table.concat(logs, " | ")
+    )
+
     restore(saved)
 end
 
@@ -1356,6 +1417,7 @@ local function test_emulator_schema_location(report)
         },
         created = {},
         writes = {},
+        files = {},
     }
 
     local saved = world({
@@ -1390,6 +1452,7 @@ local function test_emulator_schema_location(report)
             clear_cache = function()
                 return 0
             end,
+            redact = redact_stub,
         },
         emulators = {
             read = function()
@@ -1430,8 +1493,8 @@ local function test_emulator_schema_location(report)
         },
         utils = utils_stub({
             getenv = env_stub("C:/App", "C:/Pub"),
-            read_file = function()
-                return nil
+            read_file = function(path)
+                return state.files[path]
             end,
             write_file = function(path, contents)
                 state.writes[#state.writes + 1] = { path = path, contents = contents }
@@ -1532,6 +1595,18 @@ local function test_emulator_schema_location(report)
         tostring(kept) .. " writes=" .. tostring(#state.writes)
     )
 
+    -- A1-15: the shared detector keeps the writer's RUNE refusal.
+    state.files[EMU_INI] = "[Emulator]\nRUNE\n"
+    local rune_write = main.emulator_write_schema({
+        exePath = EXE,
+        achievements = { { name = "ACH_1", displayName = "One" } },
+    })
+    report(
+        "the schema writer still refuses a RUNE folder",
+        contains(rune_write, '"reason":"emulator-ignores-schema"') and contains(rune_write, '"emulator":"rune"'),
+        rune_write
+    )
+
     restore(saved)
 end
 
@@ -1590,6 +1665,7 @@ local function test_emulator_dll_ownership(report)
             clear_cache = function()
                 return 0
             end,
+            redact = redact_stub,
         },
         emulators = {
             read = function()
@@ -1716,6 +1792,7 @@ local function test_emulator_nested_layouts(report)
                 clear_cache = function()
                     return 0
                 end,
+                redact = redact_stub,
             },
             emulators = {
                 read = function()
@@ -1963,6 +2040,7 @@ local function test_io_fallback(report)
                 clear_cache = function()
                     return 0
                 end,
+                redact = redact_stub,
             },
             emulators = {
                 read = function()
@@ -2406,6 +2484,7 @@ local function test_overlay_loader(report)
             clear_cache = function()
                 return 0
             end,
+            redact = redact_stub,
         },
         emulators = {
             save_dirs = function()
@@ -2719,33 +2798,49 @@ local function test_overlay_icons(report)
     }
     local dirs = { [game] = true, [load_dir] = true, [icons_dir] = true }
 
-    local saved = world({
-        fs = fs_stub({
-            exists = function(path)
-                return files[path] ~= nil or dirs[path] == true
-            end,
-            is_directory = function(path)
-                return dirs[path] == true
-            end,
-            create_directories = function(path)
-                dirs[path] = true
-                return true
-            end,
-            list_recursive = function(root)
-                local entries = {}
-                for path in pairs(files) do
-                    if string.sub(path, 1, #root + 1) == root .. "\\" then
-                        entries[#entries + 1] = { path = path, is_file = true }
-                    end
+    local flat_list_calls = 0
+    local recursive_list_calls = 0
+    local virtual_fs = fs_stub({
+        exists = function(path)
+            return files[path] ~= nil or dirs[path] == true
+        end,
+        is_directory = function(path)
+            return dirs[path] == true
+        end,
+        create_directories = function(path)
+            dirs[path] = true
+            return true
+        end,
+        list = function(root)
+            flat_list_calls = flat_list_calls + 1
+            local entries = {}
+            local prefix = root .. "\\"
+            for path in pairs(files) do
+                local relative = string.sub(path, 1, #prefix) == prefix and string.sub(path, #prefix + 1) or ""
+                if relative ~= "" and not string.find(relative, "\\", 1, true) then
+                    entries[#entries + 1] = { path = path, is_file = true }
                 end
-                return entries
-            end,
-            remove = function(path)
-                files[path] = nil
-                dirs[path] = nil
-                return true
-            end,
-        }),
+            end
+            return entries
+        end,
+        list_recursive = function(root)
+            recursive_list_calls = recursive_list_calls + 1
+            local entries = {}
+            for path in pairs(files) do
+                if string.sub(path, 1, #root + 1) == root .. "\\" then
+                    entries[#entries + 1] = { path = path, is_file = true }
+                end
+            end
+            return entries
+        end,
+        remove = function(path)
+            files[path] = nil
+            dirs[path] = nil
+            return true
+        end,
+    })
+    local saved = world({
+        fs = virtual_fs,
         json = json_stub(),
         logger = quiet_logger(),
         millennium = { steam_path = function()
@@ -2758,6 +2853,7 @@ local function test_overlay_icons(report)
             clear_cache = function()
                 return 0
             end,
+            redact = redact_stub,
         },
         emulators = {
             save_dirs = function()
@@ -2889,9 +2985,26 @@ local function test_overlay_icons(report)
             percent_manifest
         )
 
+        local flat_before = flat_list_calls
+        local recursive_before = recursive_list_calls
         local status = main.overlay_status({ exePath = exe })
         report("status reports the manifest", contains(status, '"manifest":true'), status)
-        report("status counts the cached icons", contains(status, '"count":2'), status)
+        report(
+            "status counts the cached icons with the flat listing",
+            contains(status, '"count":2') and flat_list_calls == flat_before + 1 and recursive_list_calls == recursive_before,
+            status .. " flat=" .. (flat_list_calls - flat_before) .. " recursive=" .. (recursive_list_calls - recursive_before)
+        )
+
+        -- Older clients without fs.list still count through list_recursive.
+        local saved_list = virtual_fs.list
+        virtual_fs.list = nil
+        local fallback = main.overlay_status({ exePath = exe })
+        virtual_fs.list = saved_list
+        report(
+            "status falls back to the recursive listing without fs.list",
+            contains(fallback, '"count":2') and recursive_list_calls > recursive_before,
+            fallback
+        )
 
         local removed = main.overlay_remove({ exePath = exe })
         report("remove deletes the manifest", files[manifest] == nil and contains(removed, '"ok":true'), removed)
@@ -2943,12 +3056,13 @@ local function test_callable_contract(report)
     end
 
     -- A quiet world: every callable answers its empty-payload contract.
+    local quiet_logs = {}
     local saved = world({
         fs = fs_stub(),
         json = json_stub({ decode = json_decode }),
-        logger = quiet_logger(),
+        logger = quiet_logger(quiet_logs),
         millennium = { ready = function() end, steam_path = function() return "" end },
-        steam = { request = function() return {} end, clear_cache = function() return 0 end },
+        steam = { request = function() return {} end, clear_cache = function() return 0 end, redact = redact_stub },
         utils = utils_stub({ getenv = env_stub("C:/App", "C:/Pub") }),
     })
     local loaded, main = pcall(require, "main")
@@ -2978,6 +3092,15 @@ local function test_callable_contract(report)
             )
         end
     end
+    local redacted = main.log_frontend({
+        msg = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=1&key=SECRET-KEY",
+    })
+    local redacted_line = table.concat(quiet_logs, "\n")
+    report(
+        "log_frontend redacts a query-string secret",
+        redacted == "ok" and contains(redacted_line, "key=REDACTED") and not contains(redacted_line, "SECRET-KEY"),
+        redacted_line
+    )
     restore(saved)
 
     -- A hostile world: the dependencies raise. Every callable still has to
@@ -3041,7 +3164,7 @@ local function test_callable_contract(report)
             debug = function() end,
         },
         millennium = { ready = function() end, steam_path = function() return "" end },
-        steam = { request = function() return {} end, clear_cache = function() return 0 end },
+        steam = { request = function() return {} end, clear_cache = function() return 0 end, redact = redact_stub },
         emulators = {
             save_dirs = function()
                 error("save_dirs exploded")
@@ -3378,6 +3501,7 @@ local function test_plugin_data(report, support)
             clear_cache = function()
                 return 0
             end,
+            redact = redact_stub,
         },
         utils = utils,
     })
@@ -3601,6 +3725,85 @@ local function test_plugin_data(report, support)
             no_root.ok == false and no_root.reason == "no-appdata",
             encoded(no_root)
         )
+
+        -- 0.9.2 cleanup: stale mirrors are deleted and empty folders pruned, but
+        -- only once per backend session (A1-16). The fixtures come first so this
+        -- is the call that runs the one-time migration.
+        local prune_calls = { mirrors = 0, games = 0 }
+        local real_prune_mirrors = data_module.prune_mirrors
+        local real_prune_games = data_module.prune_games
+        data_module.prune_mirrors = function(...)
+            prune_calls.mirrors = prune_calls.mirrors + 1
+            return real_prune_mirrors(...)
+        end
+        data_module.prune_games = function(...)
+            prune_calls.games = prune_calls.games + 1
+            return real_prune_games(...)
+        end
+
+        local stale_appid = "3221911850"
+        local stale_dir = join(ROOT, stale_appid)
+        data_module.write_json(join(stale_dir, "achievements.json"), { a = { earned = true, earned_time = 1 } })
+        data_module.update_meta(stale_appid, { name = "Stale Game", entries = 1 })
+        data_module.write_json(join(stale_dir, "version.json"), { label = "1.0", buildId = "1" })
+        data_module.write_json(join(stale_dir, "overlay.json"), { enabled = true })
+        data_module.write_json(join(stale_dir, "icons.json"), { icons = {} })
+        data_module.write_binary(join(stale_dir, "icons", "old.png"), "old-png")
+
+        local empty_appid = "3221911851"
+        local empty_dir = join(ROOT, empty_appid)
+        mark_dir(empty_dir)
+        dirs[join(empty_dir, "icons")] = true
+
+        local only_mirror_appid = "3221911852"
+        local only_mirror_dir = join(ROOT, only_mirror_appid)
+        data_module.write_json(join(only_mirror_dir, "overlay.json"), { enabled = true })
+        data_module.write_json(join(only_mirror_dir, "icons.json"), { icons = {} })
+        data_module.write_binary(join(only_mirror_dir, "icons", "a.png"), "png-bytes")
+
+        local cleaned_state = answer(main.data_status("{}"))
+        local cleaned_ids = {}
+        for _, game in ipairs(cleaned_state.games or {}) do
+            cleaned_ids[game.appid] = true
+        end
+        report(
+            "data_status deletes the stale mirrors",
+            files[join(stale_dir, "overlay.json")] == nil
+                and files[join(stale_dir, "icons.json")] == nil
+                and files[join(stale_dir, "icons", "old.png")] == nil
+                and dirs[join(stale_dir, "icons")] == nil,
+            encoded(cleaned_state)
+        )
+        report(
+            "data_status keeps the real copy",
+            files[join(stale_dir, "achievements.json")] ~= nil
+                and files[join(stale_dir, "meta.json")] ~= nil
+                and files[join(stale_dir, "version.json")] ~= nil
+                and cleaned_ids[tonumber(stale_appid)] == true,
+            encoded(cleaned_state)
+        )
+        report(
+            "data_status prunes an empty game folder",
+            dirs[empty_dir] == nil and cleaned_ids[tonumber(empty_appid)] == nil
+        )
+        report(
+            "data_status prunes a mirrors-only game folder",
+            dirs[only_mirror_dir] == nil and cleaned_ids[tonumber(only_mirror_appid)] == nil
+        )
+        report(
+            "data_status runs the 0.9.1 cleanup once per backend session",
+            prune_calls.mirrors == 1 and prune_calls.games == 1,
+            "mirrors=" .. prune_calls.mirrors .. " games=" .. prune_calls.games
+        )
+        local second_status = answer(main.data_status("{}"))
+        report(
+            "the second data_status does not walk the data root again",
+            second_status.ok == true and prune_calls.mirrors == 1 and prune_calls.games == 1,
+            "mirrors=" .. prune_calls.mirrors .. " games=" .. prune_calls.games
+        )
+        -- Drop the fixture's version record so it does not change the version
+        -- listing below; the cleanup assertions above already saw it.
+        files[join(stale_dir, "version.json")] = nil
 
         -- Playback seeds the library even when the settings panel never opened.
         local boot_audio = answer(main.sound_get("{}"))
@@ -4434,56 +4637,8 @@ local function test_plugin_data(report, support)
             encoded(no_root_version)
         )
 
-        -- 0.9.2 cleanup: stale mirrors are deleted, then empty folders pruned.
-        local stale_appid = "3221911850"
-        local stale_dir = join(ROOT, stale_appid)
-        data_module.write_json(join(stale_dir, "achievements.json"), { a = { earned = true, earned_time = 1 } })
-        data_module.update_meta(stale_appid, { name = "Stale Game", entries = 1 })
-        data_module.write_json(join(stale_dir, "version.json"), { label = "1.0", buildId = "1" })
-        data_module.write_json(join(stale_dir, "overlay.json"), { enabled = true })
-        data_module.write_json(join(stale_dir, "icons.json"), { icons = {} })
-        data_module.write_binary(join(stale_dir, "icons", "old.png"), "old-png")
-
-        local empty_appid = "3221911851"
-        local empty_dir = join(ROOT, empty_appid)
-        mark_dir(empty_dir)
-        dirs[join(empty_dir, "icons")] = true
-
-        local only_mirror_appid = "3221911852"
-        local only_mirror_dir = join(ROOT, only_mirror_appid)
-        data_module.write_json(join(only_mirror_dir, "overlay.json"), { enabled = true })
-        data_module.write_json(join(only_mirror_dir, "icons.json"), { icons = {} })
-        data_module.write_binary(join(only_mirror_dir, "icons", "a.png"), "png-bytes")
-
-        local cleaned_state = answer(main.data_status("{}"))
-        local cleaned_ids = {}
-        for _, game in ipairs(cleaned_state.games or {}) do
-            cleaned_ids[game.appid] = true
-        end
-        report(
-            "data_status deletes the stale mirrors",
-            files[join(stale_dir, "overlay.json")] == nil
-                and files[join(stale_dir, "icons.json")] == nil
-                and files[join(stale_dir, "icons", "old.png")] == nil
-                and dirs[join(stale_dir, "icons")] == nil,
-            encoded(cleaned_state)
-        )
-        report(
-            "data_status keeps the real copy",
-            files[join(stale_dir, "achievements.json")] ~= nil
-                and files[join(stale_dir, "meta.json")] ~= nil
-                and files[join(stale_dir, "version.json")] ~= nil
-                and cleaned_ids[tonumber(stale_appid)] == true,
-            encoded(cleaned_state)
-        )
-        report(
-            "data_status prunes an empty game folder",
-            dirs[empty_dir] == nil and cleaned_ids[tonumber(empty_appid)] == nil
-        )
-        report(
-            "data_status prunes a mirrors-only game folder",
-            dirs[only_mirror_dir] == nil and cleaned_ids[tonumber(only_mirror_appid)] == nil
-        )
+        -- The cleanup fixtures above already proved the 0.9.2 prune; the direct
+        -- data.prune_games calls below cover the no-op and count cases.
         report("data.prune_games is a no-op on a clean tree", data_module.prune_games() == 0)
         mark_dir(empty_dir)
         dirs[join(empty_dir, "icons")] = true
