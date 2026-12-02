@@ -156,11 +156,6 @@ export async function getContext(): Promise<Context | null> {
     return inFlight;
 }
 
-/** Compatibility alias: the UI still imports fetchContext from the API module. */
-export function fetchContext(): Promise<Context | null> {
-    return getContext();
-}
-
 /** Drop the cached account (used by the settings retry path and by tests). */
 export function clearContextCache(): void {
     cached = null;

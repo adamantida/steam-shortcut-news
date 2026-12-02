@@ -128,12 +128,12 @@ export function emitUpdate(event: UpdateEvent): boolean {
     return delivered;
 }
 
-/** Forget every announced build (used by tests). */
+/** Test hook: forget every announced build so a suite starts from a clean session. */
 export function resetAnnouncedUpdates(): void {
     announcedUpdates.clear();
 }
 
-/** Forget every announced unlock (used by tests and the reset action). */
+/** Test hook: forget every announced unlock so a suite starts from a clean session. */
 export function resetAnnouncedUnlocks(): void {
     announced.clear();
 }

@@ -1,7 +1,8 @@
 // Guards the documentation against the code it describes: the exported
-// callables, the frontend module map, the test-suite map and the README release
-// badge. Every check reads tracked files, so it runs in `pnpm test` with no
-// build step and no Steam client.
+// callables, the frontend module map, the test-suite map, the README release
+// badge, the installer's documented toolchain and the shipped sound presets.
+// Every check reads tracked files, so it runs in `pnpm test` with no build step
+// and no Steam client.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -91,6 +92,44 @@ test("every Node test suite is named in AGENTS and DEVELOPMENT", () => {
         suites.filter((name) => !development.includes(name)),
         [],
         "docs/DEVELOPMENT.md must name every tests/*.test.mjs suite",
+    );
+});
+
+test("the installer names the documented Node baseline and lockfile policy", () => {
+    const installer = read("install.ps1");
+    const development = read("docs/DEVELOPMENT.md");
+    const baseline = development.match(/Node\.js (\d+)\+/);
+    assert.ok(baseline, "docs/DEVELOPMENT.md must state the Node.js baseline as 'Node.js <major>+'");
+    assert.ok(
+        installer.includes("Node.js " + baseline[1] + " or newer"),
+        "install.ps1 must name the documented Node.js baseline (Node.js " + baseline[1] + "+)",
+    );
+    assert.ok(
+        installer.includes("@('install', '--frozen-lockfile')"),
+        "install.ps1 must install dependencies with --frozen-lockfile, like CI and DEVELOPMENT.md",
+    );
+    assert.ok(
+        development.includes("pnpm install --frozen-lockfile"),
+        "docs/DEVELOPMENT.md must document pnpm install --frozen-lockfile",
+    );
+});
+
+test("every shipped overlay sound preset is in the release checklist and the CI archive check", () => {
+    const presets = readdirSync(join(ROOT, "overlay", "sounds")).filter((name) => name.endsWith(".wav"));
+    assert.ok(presets.length > 0, "overlay/sounds should hold at least one .wav preset");
+    const installer = read("install.ps1");
+    const agents = read("AGENTS.md");
+    const workflow = read(".github/workflows/build.yml");
+    assert.ok(installer.includes("-Filter '*.wav'"), "install.ps1 must copy the overlay/sounds/*.wav presets");
+    assert.deepEqual(
+        presets.filter((name) => !agents.includes(name)),
+        [],
+        "AGENTS.md release step 7 must name every overlay/sounds/*.wav preset",
+    );
+    assert.deepEqual(
+        presets.filter((name) => !workflow.includes(name)),
+        [],
+        "the CI archive check must require every overlay/sounds/*.wav preset",
     );
 });
 

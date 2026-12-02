@@ -5,7 +5,22 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.7
+## Current: 0.9.8
+
+0.9.8 closes the last five audit batches: the low-severity findings across the
+backend, the frontend core and UI, the overlay and the build/docs. Dead exports
+and duplicated helpers are gone (one redaction helper, one emulator detector,
+one entity decoder, one JSON helper module), the overlay stops doing per-frame
+work it can cache (one brush, cached layouts, a pooled D3D12 frame buffer,
+bounded icon caches), the D3D11 path draws into the current back buffer so
+flip-model chains work, unlocks beyond five per poll are deferred instead of
+dropped, and the loader reports the real export count and writes its log next to
+the overlay it loaded. The UI gains real tab and radiogroup semantics, a single
+activation guard and one warning glyph; the installer runs
+`pnpm install --frozen-lockfile`, names Node 24, and installs the overlay even
+without sound presets; CI verifies all three presets.
+
+## Previous: 0.9.7
 
 0.9.7 is the security wave from the 0.9.6 audit plus the correctness wave that
 follows it. The D3D12 renderer borrows the game's device from the presented back

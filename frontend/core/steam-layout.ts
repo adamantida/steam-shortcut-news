@@ -23,6 +23,15 @@ export type RightColumnAnchor = {
 
 let cached: SteamAchievementStyles | null = null;
 
+/** How long an empty lookup is reused before the CSS modules are scanned again. */
+export const STYLE_MISS_TTL_MS = 3000;
+
+/** One shared empty answer; callers only read the maps. */
+const EMPTY_STYLES: SteamAchievementStyles = { section: {}, header: {}, achievement: {}, icon: {} };
+
+/** Epoch milliseconds before which a miss is not retried. */
+let missUntil = 0;
+
 function moduleMatching(predicate: (exports: SteamClassMap) => boolean): SteamClassMap {
     try {
         const found = findModule((exports: unknown) => {
@@ -51,6 +60,14 @@ export function getSteamAchievementStyles(): SteamAchievementStyles {
         return cached;
     }
 
+    // A miss used to re-run up to four findModule scans on every render, and the
+    // side panel asks once per icon. Reuse the empty answer for a short window;
+    // a successful lookup still replaces it as soon as the modules are ready.
+    const now = Date.now();
+    if (now < missUntil) {
+        return EMPTY_STYLES;
+    }
+
     const achievement = moduleMatching(
         (exports) =>
             Boolean(exports.RightAchievementSection)
@@ -59,7 +76,8 @@ export function getSteamAchievementStyles(): SteamAchievementStyles {
             && Boolean(exports.TopSection),
     );
     if (!achievement.RightAchievementSection) {
-        return { section: {}, header: {}, achievement: {}, icon: {} };
+        missUntil = now + STYLE_MISS_TTL_MS;
+        return EMPTY_STYLES;
     }
 
     const section = moduleMatching(
@@ -79,7 +97,8 @@ export function getSteamAchievementStyles(): SteamAchievementStyles {
 
     if (!section.RightColumnSection || !header.SectionHeader) {
         // The modules load together but give the next render a chance if one is late.
-        return { section: {}, header: {}, achievement: {}, icon: {} };
+        missUntil = now + STYLE_MISS_TTL_MS;
+        return EMPTY_STYLES;
     }
 
     cached = { section, header, achievement, icon };
@@ -215,98 +234,34 @@ function firstKeys(map: SteamClassMap): string[] {
     return Object.keys(map).slice(0, 16);
 }
 
-/** Temporary diagnostic: what the CSS-module lookup actually found. */
+/** Compact diagnostic: which CSS-module class keys the lookup can see. */
 export function describeSteamStyles(): string {
-    const achievement = moduleMatching(
-        (exports) =>
-            Boolean(exports.RightAchievementSection)
-            && Boolean(exports.ProgressRow)
-            && Boolean(exports.IconRow)
-            && Boolean(exports.TopSection),
-    );
-    const section = moduleMatching(
-        (exports) =>
-            Boolean(exports.AppDetailsSection)
-            && Boolean(exports.AppDetailsSectionContainer)
-            && Boolean(exports.AppDetailsSectionHasLabel)
-            && Boolean(exports.RightColumnSection)
-            && Boolean(exports.Body),
-    );
-    const header = moduleMatching(
-        (exports) => Boolean(exports.SectionHeader) && Boolean(exports.PadLeft) && Boolean(exports.LabelText),
-    );
-    const icon = moduleMatching(
-        (exports) => Boolean(exports.AchievementIconWrapper) && Boolean(exports.RareAchievementIconGlowContainerRoot),
-    );
+    const styles = getSteamAchievementStyles();
     return JSON.stringify({
-        achievement: firstKeys(achievement),
-        section: firstKeys(section),
-        header: firstKeys(header),
-        icon: firstKeys(icon),
+        achievement: firstKeys(styles.achievement),
+        section: firstKeys(styles.section),
+        header: firstKeys(styles.header),
+        icon: firstKeys(styles.icon),
     });
 }
 
-/** Temporary diagnostic: what looks like the right column in the live DOM. */
+/**
+ * Compact diagnostic: where the right column was expected in the live DOM.
+ * Deliberately avoids walking every div and reading its layout box: the old
+ * version measured the whole page twice for a single give-up warning.
+ */
 export function describeRightColumnLayout(doc: Document | null | undefined, styles: SteamAchievementStyles): string {
     if (!doc) {
         return "no-document";
     }
     try {
-        const view = doc.defaultView;
-        const viewportWidth = view?.innerWidth ?? 0;
-        const box = (element: HTMLElement): number[] => {
-            const rect = element.getBoundingClientRect();
-            return [Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)];
-        };
-        const className = (element: HTMLElement): string =>
-            (typeof element.className === "string" ? element.className : "").slice(0, 180);
+        const viewportWidth = doc.defaultView?.innerWidth ?? 0;
         const sectionClass = styles.section.RightColumnSection;
-
-        const sections = sectionClass
-            ? Array.from(doc.querySelectorAll<HTMLElement>("." + sectionClass)).slice(0, 12).map((element) => ({
-                  rect: box(element),
-                  parent: className(element.parentElement as HTMLElement),
-                  grand: className(element.parentElement?.parentElement as HTMLElement),
-                  text: (element.textContent ?? "").trim().slice(0, 80),
-              }))
-            : [];
-
-        const headings = Array.from(doc.querySelectorAll<HTMLElement>("div"))
-            .filter((element) => {
-                const text = (element.textContent ?? "").trim();
-                return text.length > 0 && text.length < 90 && /(ЗАМЕТКИ|ЗАПИСИ|СКРИНШОТЫ|NOTES|SCREENSHOTS|ARTWORK)/i.test(text);
-            })
-            .slice(0, 12)
-            .map((element) => ({
-                text: (element.textContent ?? "").trim().slice(0, 60),
-                rect: box(element),
-                cls: className(element),
-                parent: className(element.parentElement as HTMLElement),
-                grand: className(element.parentElement?.parentElement as HTMLElement),
-            }));
-
-        const rightDivs = Array.from(doc.querySelectorAll<HTMLElement>("div"))
-            .filter((element) => {
-                const rect = element.getBoundingClientRect();
-                return rect.width >= 200 && rect.width <= 520 && rect.height >= 20 && rect.left >= viewportWidth * 0.45;
-            })
-            .slice(0, 30)
-            .map((element) => ({
-                rect: box(element),
-                cls: className(element),
-                parent: className(element.parentElement as HTMLElement),
-                text: (element.textContent ?? "").trim().slice(0, 60),
-            }));
-
         return JSON.stringify({
             viewportWidth,
             url: String(doc.URL ?? "").slice(0, 160),
+            sectionClass: sectionClass ?? "",
             sectionAll: sectionClass ? doc.querySelectorAll("." + sectionClass).length : 0,
-            divCount: doc.querySelectorAll("div").length,
-            sectionClass,
-            sections,
-            headings,
-            rightDivs,
         });
     } catch (error) {
         return "diagnostic-failed: " + String(error);

@@ -188,19 +188,19 @@ local loaded, transport = pcall(require, "steam")
 report("loads: backend/steam.lua with stub dependencies", loaded and type(transport) == "table", loaded and "" or transport)
 
 if loaded and type(transport) == "table" then
-    report("transport exposes get()", type(transport.get) == "function", type(transport.get))
+    report("transport exposes request()", type(transport.request) == "function", type(transport.request))
 
-    if type(transport.get) == "function" then
+    if type(transport.request) == "function" then
         local before = support.http_calls
-        pcall(transport.get, "http://example.com/anything")
+        pcall(transport.request, "http://example.com/anything")
         report("refuses plain http without a request", support.http_calls == before, "requests made: " .. (support.http_calls - before))
 
         before = support.http_calls
-        pcall(transport.get, "https://example.com/steam/api")
+        pcall(transport.request, "https://example.com/steam/api")
         report("refuses a host outside the whitelist", support.http_calls == before, "requests made: " .. (support.http_calls - before))
 
         before = support.http_calls
-        pcall(transport.get, "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=10")
+        pcall(transport.request, "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=10")
         report("allows the news endpoint", support.http_calls == before + 1, "requests made: " .. (support.http_calls - before))
     end
 end

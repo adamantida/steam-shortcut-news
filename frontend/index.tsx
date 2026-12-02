@@ -179,6 +179,9 @@ function unmountFloating(): void {
 
 
 function unmountSidePanel(): void {
+    // A3-11: the placement watcher calls this on every tick while the right
+    // column is missing; only a real unmount has to re-render the inline card.
+    const hadPanel = Boolean(sideRoot || sideHost);
     if (sideRoot) {
         try {
             sideRoot.unmount?.();
@@ -194,6 +197,9 @@ function unmountSidePanel(): void {
             // already detached
         }
         sideHost = null;
+    }
+    if (!hadPanel) {
+        return;
     }
     try {
         renderInlineCard();
@@ -289,7 +295,11 @@ function mountSidePanel(doc: Document): void {
         return;
     }
 
-    unmountSidePanel();
+    // A3-11: nothing mounted means nothing to unmount, and the call would
+    // re-render the inline card on every watcher tick.
+    if (sideRoot || sideHost) {
+        unmountSidePanel();
+    }
     const styles = getSteamAchievementStyles();
     const anchor = findRightColumnAnchor(doc, styles.section.RightColumnSection);
     if (!anchor || !anchor.parent.isConnected) {
@@ -573,6 +583,10 @@ function switchLibraryDocument(doc: Document): void {
         libraryDocument = doc;
         placementMadeFor = null;
         placeholderMisses = 0;
+        // A3-15: a new library document is a new placement episode, so the
+        // "right column not found" warning must be able to fire again.
+        sidePanelAnchorWarned = false;
+        sidePanelAnchorAttempts = 0;
         debugLog("library document captured");
     }
     ensureUiStyles(doc);
@@ -651,6 +665,9 @@ function teardown(): void {
     restorePlaceholders(libraryDocument ?? document);
     placementMadeFor = null;
     placeholderMisses = 0;
+    // A3-15: a fresh mount is a fresh placement episode.
+    sidePanelAnchorWarned = false;
+    sidePanelAnchorAttempts = 0;
 }
 
 async function log(message: string): Promise<void> {

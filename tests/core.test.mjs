@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 
 import * as steam from "../frontend/core/steam.ts";
 import * as errors from "../frontend/core/errors.ts";
+import * as jsonHelpers from "../frontend/core/json.ts";
 import { resetCallables, setCallable } from "./helpers/steambrew-stub.mjs";
 
 async function load(specifier) {
@@ -30,6 +31,7 @@ const dom = await load("../frontend/core/dom.ts");
 const unlocks = await load("../frontend/core/unlocks.ts");
 const emulatorSchema = await load("../frontend/core/emulator-schema.ts");
 const overlay = await load("../frontend/core/overlay.ts");
+const layout = await load("../frontend/core/steam-layout.ts");
 
 // Runtime modules: the loader maps their extensionless imports and the Steam aliases.
 const api = await load("../frontend/core/api.ts");
@@ -129,7 +131,7 @@ test("isLikelyNoise flags demos, playtests and extra bundles", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* scoreName / pickBestMatch                                           */
+/* scoreName                                                           */
 /* ------------------------------------------------------------------ */
 
 test("scoreName ranks exact, prefix and inclusion", () => {
@@ -160,23 +162,6 @@ test("scoreName does not treat a lone X as the tenth sequel", () => {
         "a lone X must not clear the store-match threshold",
     );
     assert.ok(steam.scoreName("Civilization V", "Civilization 5") < 100, "a lone V is not proof of a sequel");
-});
-
-test("pickBestMatch only compares store apps", () => {
-    const items = [
-        { id: 400, name: "Portal 2 - Demo", type: "app" },
-        { id: 401, name: "Portal 2", type: "app" },
-        { id: 402, name: "Portal 2 Soundtrack", type: "music" },
-    ];
-    const best = steam.pickBestMatch("Portal 2", items);
-    assert.ok(best, "expected a match");
-    assert.equal(best.id, 401);
-    assert.equal(steam.pickBestMatch("Portal 2", [{ id: 402, name: "Portal 2 Soundtrack", type: "music" }]), null);
-});
-
-test("pickBestMatch returns null when nothing is convincing", () => {
-    assert.equal(steam.pickBestMatch("Elden Ring", [{ id: 730, name: "Counter-Strike 2", type: "app" }]), null);
-    assert.equal(steam.pickBestMatch("Portal 2", []), null);
 });
 
 /* ------------------------------------------------------------------ */
@@ -278,6 +263,11 @@ test("stripHtml decodes entities and collapses whitespace", () => {
     assert.equal(steam.stripHtml("a&nbsp;&nbsp;b"), "a b");
     assert.equal(steam.stripHtml("  a   b  "), "a b");
     assert.equal(steam.stripHtml(""), "");
+});
+
+test("stripHtml shares the RSS entity rules", () => {
+    assert.equal(steam.stripHtml("a&bogus;b"), "a&bogus;b", "an unknown entity stays as text");
+    assert.equal(steam.stripHtml("&amp;lt;"), "&lt;", "the ampersand is decoded last");
 });
 
 /* ------------------------------------------------------------------ */
@@ -775,29 +765,6 @@ test("isPlaceholderCandidate rejects boxes that are not the placeholder", () => 
     assert.equal(isCandidate(metrics({ fixed: true })), false, "a fixed overlay is not the page placeholder");
 });
 
-/* ------------------------------------------------------------------ */
-/* overlay: the experimental-GSE notice                                */
-/* ------------------------------------------------------------------ */
-
-test("overlayNeedsExperimental only fires for a readable regular build", () => {
-    const needs = exported(overlay, "overlayNeedsExperimental");
-    const status = (overrides) => ({
-        ok: true,
-        installed: false,
-        dllPresent: false,
-        configPresent: false,
-        gseExperimental: true,
-        loadDir: "load_dlls",
-        ...overrides,
-    });
-
-    assert.equal(needs(null), false, "an unknown status is not a proven regular build");
-    assert.equal(needs(status({ ok: false })), false, "a failed status is not evidence");
-    assert.equal(needs(status({ gseExperimental: false })), true, "regular build needs experimental");
-    assert.equal(needs(status({ installed: true, gseExperimental: false })), true, "installed over regular still needs experimental");
-    assert.equal(needs(status({ gseExperimental: true })), false, "experimental build is ready");
-});
-
 test("overlayIsDx12 reads the renderer hint and ignores unknown/null", () => {
     const isDx12 = exported(overlay, "overlayIsDx12");
     assert.equal(isDx12(null), false, "no status means no proven DX12 game");
@@ -1251,7 +1218,7 @@ test("emulator fix decisions sanitise, persist and clear", () => {
 });
 
 /* ------------------------------------------------------------------ */
-/* api: interpret and failure classification (#10, #14)                */
+/* api: envelope handling and failure classification (#10, #14)        */
 /* ------------------------------------------------------------------ */
 
 /** A 0.3.0 JSON envelope as the Lua callable returns it. */
@@ -1267,68 +1234,6 @@ function okEnvelope(payload) {
 function failEnvelope(error, body, status) {
     return envelopeString(false, status === undefined ? 0 : status, body === undefined ? "" : body, error);
 }
-
-test("interpret unwraps an envelope from a JSON string and from a table (#14)", () => {
-    const interpret = exported(api, "interpret");
-    const payload = { appnews: { newsitems: [{ title: "Hello" }] } };
-
-    const fromString = interpret(envelopeString(true, 200, JSON.stringify(payload), ""));
-    assert.equal(fromString.error, null);
-    assert.deepEqual(fromString.data, payload);
-
-    const fromObject = interpret({ ok: true, status: 200, body: JSON.stringify(payload), error: "" });
-    assert.equal(fromObject.error, null);
-    assert.deepEqual(fromObject.data, payload, "a table envelope must unwrap too");
-
-    const bodyObject = interpret({ ok: true, status: 200, body: payload });
-    assert.deepEqual(bodyObject.data, payload, "a table body is the payload itself");
-
-    const plain = interpret(payload);
-    assert.deepEqual(plain.data, payload, "a legacy raw payload still passes through");
-
-    assert.equal(interpret("not json").error.kind, "parse");
-    assert.equal(interpret(42).error.kind, "parse");
-});
-
-test("interpret turns an envelope failure into body-only user text (#10)", () => {
-    const interpret = exported(api, "interpret");
-
-    const forbidden = interpret(failEnvelope("forbidden", "Access denied by Steam", 403));
-    assert.equal(forbidden.error.kind, "http");
-    assert.equal(forbidden.error.status, 403);
-    assert.equal(forbidden.error.message, "Access denied by Steam");
-    assert.ok(!forbidden.error.message.toLowerCase().includes("forbidden"), "the reason word must never be user text");
-
-    const missing = interpret(failEnvelope("not_found", "", 404));
-    assert.equal(missing.error.kind, "http");
-    assert.equal(missing.error.status, 404);
-    assert.ok(!missing.error.message.toLowerCase().includes("not_found"));
-
-    const noStatus = interpret(failEnvelope("forbidden", "", 0));
-    assert.equal(noStatus.error.kind, "network", "no status and no body is still a transport failure");
-});
-
-test("interpret gives invalid_url, internal and not_allowed their own kinds (#10)", () => {
-    const interpret = exported(api, "interpret");
-
-    const invalid = interpret(failEnvelope("invalid_url", "only https URLs are supported"));
-    assert.equal(invalid.error.kind, "invalid-url");
-    assert.equal(invalid.error.status, 0);
-    assert.equal(invalid.error.message, "only https URLs are supported");
-
-    const internal = interpret(failEnvelope("internal", ""));
-    assert.equal(internal.error.kind, "internal");
-    assert.equal(internal.error.message, "", "the backend reason is not user text");
-
-    const blocked = interpret({ ok: false, status: 0, error: "not_allowed", body: "endpoint not allowed" });
-    assert.equal(blocked.error.kind, "not-allowed");
-
-    const legacyString = interpret(JSON.stringify({ status: 0, error: "invalid_url" }));
-    assert.equal(legacyString.error.kind, "invalid-url", "the legacy string error object stays supported");
-
-    const legacyObject = interpret({ status: 0, error: "internal" });
-    assert.equal(legacyObject.error.kind, "internal", "a decoded legacy error object is classified too");
-});
 
 test("request classifies api_get rejections instead of calling them network (#10)", async () => {
     const fetchGlobalPercentages = exported(api, "fetchGlobalPercentages");
@@ -1408,6 +1313,16 @@ test("requestRaw keeps the body as text and request<T> still parses JSON", async
         assert.ok(denied.error, "a 403 is a failure");
         assert.equal(denied.error.status, 403);
         assert.doesNotMatch(denied.error.message, /forbidden/i, "no raw reason word in the message");
+
+        // Backend reason words become their own kinds without leaking as text.
+        setCallable("api_get", async () => failEnvelope("invalid_url", "only https URLs are supported"));
+        const invalidUrl = await requestRaw("https://steamdb.info/api/PatchnotesRSS/?appid=734");
+        assert.equal(invalidUrl.error.kind, "invalid-url");
+        assert.equal(invalidUrl.error.message, "only https URLs are supported");
+
+        setCallable("api_get", async () => ({ ok: false, status: 0, error: "not_allowed", body: "endpoint not allowed" }));
+        const blocked = await requestRaw("https://steamdb.info/api/PatchnotesRSS/?appid=735");
+        assert.equal(blocked.error.kind, "not-allowed");
 
         // fetchPatchNotes parses the feed; an invalid AppID is never requested.
         let calls = 0;
@@ -2957,4 +2872,124 @@ test("a second version pass does not start while one is running (#54)", async ()
     } finally {
         resetCallables();
     }
+});
+
+/* ------------------------------------------------------------------ */
+/* api: a timed-out request keeps the in-flight entry (#A2-22)          */
+/* ------------------------------------------------------------------ */
+
+test("a timed-out request is not restarted while the backend call is in flight (#A2-22)", async (t) => {
+    const requestRaw = exported(api, "requestRaw");
+    const url = "https://steamdb.info/api/PatchnotesRSS/?appid=990";
+    resetCallables();
+    let calls = 0;
+    let release = null;
+    const gate = new Promise((resolve) => {
+        release = resolve;
+    });
+    setCallable("api_get", async () => {
+        calls += 1;
+        await gate;
+        return okEnvelope("<rss/>");
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+        const first = requestRaw(url);
+        t.mock.timers.tick(20000);
+        const timedOut = await first;
+        assert.equal(timedOut.error.kind, "network", "the first request times out");
+
+        const retry = await requestRaw(url);
+        assert.equal(retry.error.kind, "network", "the retry shares the timed-out answer");
+        assert.equal(calls, 1, "a retry must not start a second backend call while the first is in flight");
+
+        release();
+        await gate;
+        for (let i = 0; i < 10; i += 1) {
+            await Promise.resolve();
+        }
+        const after = await requestRaw(url);
+        assert.equal(after.error, null, "the entry is released once the backend settles");
+        assert.equal(calls, 2, "the next request starts a fresh backend call");
+    } finally {
+        t.mock.timers.reset();
+        resetCallables();
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* dom: placeholder scans follow DOM changes (#A2-23)                   */
+/* ------------------------------------------------------------------ */
+
+test("findPlaceholder skips the DOM scan until the document changes (#A2-23)", () => {
+    const findPlaceholder = exported(dom, "findPlaceholder");
+    let scans = 0;
+    const doc = {
+        documentElement: {},
+        defaultView: null,
+        URL: "https://steamcommunity.com/",
+        querySelector: () => null,
+        querySelectorAll: () => {
+            scans += 1;
+            return [];
+        },
+    };
+    class FakeObserver {
+        constructor(callback) {
+            this.callback = callback;
+            FakeObserver.last = this;
+        }
+        observe() {}
+        disconnect() {}
+    }
+    const previous = globalThis.MutationObserver;
+    globalThis.MutationObserver = FakeObserver;
+    try {
+        assert.equal(findPlaceholder(doc), null);
+        assert.equal(findPlaceholder(doc), null);
+        assert.equal(scans, 1, "an unchanged document is scanned once");
+        FakeObserver.last.callback([]);
+        assert.equal(findPlaceholder(doc), null);
+        assert.equal(scans, 2, "a mutation asks for a fresh scan");
+    } finally {
+        if (previous === undefined) {
+            delete globalThis.MutationObserver;
+        } else {
+            globalThis.MutationObserver = previous;
+        }
+    }
+});
+
+/* ------------------------------------------------------------------ */
+/* steam-layout: negative lookup cache (#A2-25)                         */
+/* ------------------------------------------------------------------ */
+
+test("getSteamAchievementStyles reuses one empty answer inside the miss window (#A2-25)", () => {
+    const getStyles = exported(layout, "getSteamAchievementStyles");
+    const first = getStyles();
+    const second = getStyles();
+    assert.equal(first, second, "a miss is cached instead of rescanning for every render");
+    assert.deepEqual(first, { section: {}, header: {}, achievement: {}, icon: {} });
+    assert.ok(layout.STYLE_MISS_TTL_MS > 0, "the miss window is bounded");
+});
+
+/* ------------------------------------------------------------------ */
+/* json: shared bridge-answer accessors (#A2-20)                        */
+/* ------------------------------------------------------------------ */
+
+test("json helpers normalise bridge answers without throwing (#A2-20)", () => {
+    assert.deepEqual(jsonHelpers.parseObject('{"ok":true}'), { ok: true });
+    assert.deepEqual(jsonHelpers.parseObject({ ok: false }), { ok: false });
+    assert.equal(jsonHelpers.parseObject("not json"), null);
+    assert.equal(jsonHelpers.parseObject("[1,2]"), null, "an array is not an object answer");
+    assert.equal(jsonHelpers.parseObject(null), null);
+
+    assert.equal(jsonHelpers.asText("x"), "x");
+    assert.equal(jsonHelpers.asText(7), "");
+    assert.equal(jsonHelpers.asNumber(3), 3);
+    assert.equal(jsonHelpers.asNumber(-1), 0);
+    assert.equal(jsonHelpers.asNumber(Number.NaN), 0);
+    assert.equal(jsonHelpers.asNumber("3"), 0);
+    assert.equal(jsonHelpers.asBool(true), true);
+    assert.equal(jsonHelpers.asBool(1), false);
 });

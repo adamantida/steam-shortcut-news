@@ -1,6 +1,7 @@
 import { emulator_probe, emulator_write_schema } from "./backend";
 import { debugLog } from "./debug";
 import { schemaFromAchievements, type SchemaAchievement } from "./emulator-schema";
+import { asBool, asText } from "./json";
 import type { Achievement } from "./steam";
 
 /** One fixed emulator store location for a given AppID. */
@@ -52,14 +53,6 @@ export type SchemaWriteResult = {
     count?: number;
 };
 
-function asString(value: unknown): string {
-    return typeof value === "string" ? value : "";
-}
-
-function asBool(value: unknown): boolean {
-    return value === true;
-}
-
 function normalizeStores(value: unknown): EmulatorStorePath[] {
     if (!Array.isArray(value)) {
         return [];
@@ -69,8 +62,8 @@ function normalizeStores(value: unknown): EmulatorStorePath[] {
             const raw = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
             const mtime = typeof raw.mtime === "number" && Number.isFinite(raw.mtime) ? raw.mtime : 0;
             return {
-                key: asString(raw.key),
-                path: asString(raw.path),
+                key: asText(raw.key),
+                path: asText(raw.path),
                 exists: raw.exists === true,
                 mtime,
                 // Older backends omit the flag; mtime > 0 was their only known-time signal.
@@ -87,29 +80,29 @@ function normalizeProbe(value: unknown): EmulatorProbe | null {
     const raw = value as Record<string, unknown>;
     return {
         ok: raw.ok === true,
-        reason: asString(raw.reason),
-        exePath: asString(raw.exePath),
-        exeDir: asString(raw.exeDir),
-        emulator: asString(raw.emulator),
-        dllPath: asString(raw.dllPath),
+        reason: asText(raw.reason),
+        exePath: asText(raw.exePath),
+        exeDir: asText(raw.exeDir),
+        emulator: asText(raw.emulator),
+        dllPath: asText(raw.dllPath),
         dllExists: asBool(raw.dllExists),
-        steamSettings: asString(raw.steamSettings),
+        steamSettings: asText(raw.steamSettings),
         steamSettingsExists: asBool(raw.steamSettingsExists),
-        schemaPath: asString(raw.schemaPath),
+        schemaPath: asText(raw.schemaPath),
         schemaExists: asBool(raw.schemaExists),
         schemaCount: typeof raw.schemaCount === "number" && Number.isFinite(raw.schemaCount) ? raw.schemaCount : 0,
-        steamAppidPath: asString(raw.steamAppidPath),
-        appidState: asString(raw.appidState),
+        steamAppidPath: asText(raw.steamAppidPath),
+        appidState: asText(raw.appidState),
         shortcutStores: normalizeStores(raw.shortcutStores),
         realStores: normalizeStores(raw.realStores),
         evidence: raw.evidence === true,
-        emulatorType: asString(raw.emulatorType),
-        storeKind: asString(raw.storeKind),
+        emulatorType: asText(raw.emulatorType),
+        storeKind: asText(raw.storeKind),
         storeEntries: typeof raw.storeEntries === "number" && Number.isFinite(raw.storeEntries)
             ? raw.storeEntries
             : 0,
         suggested: asBool(raw.suggested),
-        detail: asString(raw.detail),
+        detail: asText(raw.detail),
     };
 }
 
@@ -156,8 +149,8 @@ export async function writeEmulatorSchema(
         return {
             ok: value.ok === true,
             wrote: value.wrote === true,
-            reason: asString(value.reason),
-            path: asString(value.path),
+            reason: asText(value.reason),
+            path: asText(value.path),
             count: typeof value.count === "number" && Number.isFinite(value.count) ? value.count : schema.length,
         };
     } catch {

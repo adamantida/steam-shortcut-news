@@ -11,6 +11,10 @@ use crate::state::{self, Config, Toast};
 const POLL: Duration = Duration::from_millis(200);
 const FRESH_SECONDS: u64 = 10 * 60;
 const MAX_PER_TICK: usize = 5;
+/// A backlog larger than this is a save import or a corrupted store, not a
+/// burst of play; the overflow is dropped so the toast queue cannot be fed for
+/// minutes.
+const MAX_DEFERRED: usize = 64;
 const DEDUPE_SECONDS: u64 = 3;
 
 pub fn start(module_dir: Option<PathBuf>) {
@@ -36,17 +40,19 @@ fn run(module_dir: Option<PathBuf>) {
 
 fn watch_loop(module_dir: Option<PathBuf>) {
     crate::log::write("watch: started");
-    let initial = state::config();
+    // One snapshot, refreshed only when `overlay.json` changes: the old code
+    // cloned the whole config five times a second just to read a few fields.
+    let mut config = state::config();
     crate::log::write(&format!(
         "watch: config enabled={} ids={:?}",
-        initial.enabled,
-        initial.watch_ids()
+        config.enabled,
+        config.watch_ids()
     ));
     let mut baselines: HashMap<String, HashSet<String>> = HashMap::new();
     let mut primed: HashSet<String> = HashSet::new();
     let mut recently_shown: HashMap<String, u64> = HashMap::new();
     let mut chosen: HashMap<String, PathBuf> = HashMap::new();
-    let mut last_test_seq = initial.test_seq;
+    let mut last_test_seq = config.test_seq;
     let mut last_config_mtime = SystemTime::UNIX_EPOCH;
     let mut last_icons_mtime = SystemTime::UNIX_EPOCH;
     let mut icons_tick: u32 = 0;
@@ -82,16 +88,16 @@ fn watch_loop(module_dir: Option<PathBuf>) {
                     if modified != last_config_mtime {
                         last_config_mtime = modified;
                         state::reload_config();
+                        config = state::config();
                         crate::log::write(&format!(
                             "watch: config reloaded seq={}",
-                            state::config().test_seq
+                            config.test_seq
                         ));
                     }
                 }
             }
         }
 
-        let config = state::config();
         if !config.enabled {
             continue;
         }
@@ -153,13 +159,22 @@ fn watch_loop(module_dir: Option<PathBuf>) {
             }
 
             let previous = baselines.get(&id).cloned().unwrap_or_default();
-            let mut fresh: Vec<String> = earned.difference(&previous).cloned().collect();
-            baselines.insert(id.clone(), earned);
-            if fresh.is_empty() || fresh.len() > MAX_PER_TICK {
+            let earned_len = earned.len();
+            let (fresh, baseline, dropped) = take_fresh(&previous, earned, MAX_PER_TICK);
+            let deferred = earned_len - baseline.len();
+            baselines.insert(id.clone(), baseline);
+            if deferred > 0 {
+                crate::log::write(&format!("watch: deferred {deferred} unlocks for {id}"));
+            }
+            if dropped > 0 {
+                crate::log::write(&format!(
+                    "watch: dropped {dropped} unlocks beyond the backlog cap"
+                ));
+            }
+            if fresh.is_empty() {
                 continue;
             }
             crate::log::write(&format!("watch: new {} {:?}", id, fresh));
-            fresh.sort();
             for name in fresh {
                 let time = times.get(&name).copied().unwrap_or(0);
                 if time > 0 && now > time && now - time > FRESH_SECONDS {
@@ -198,6 +213,27 @@ fn watch_loop(module_dir: Option<PathBuf>) {
 
 fn watch_ids(config: &Config) -> Vec<String> {
     config.watch_ids()
+}
+
+/// Split the newly earned names into the ones to show now and a baseline that
+/// leaves the rest fresh for the next tick. A burst larger than `max` is
+/// deferred, never dropped: the baseline only records what was shown. A
+/// backlog beyond `MAX_DEFERRED` is dropped so a huge import cannot feed the
+/// toast queue for minutes; `dropped` says how many.
+fn take_fresh(
+    previous: &HashSet<String>,
+    earned: HashSet<String>,
+    max: usize,
+) -> (Vec<String>, HashSet<String>, usize) {
+    let mut fresh: Vec<String> = earned.difference(previous).cloned().collect();
+    fresh.sort();
+    let deferred = fresh.split_off(fresh.len().min(max));
+    let mut baseline = earned;
+    let dropped = deferred.len().saturating_sub(MAX_DEFERRED);
+    for name in &deferred[..deferred.len() - dropped] {
+        baseline.remove(name);
+    }
+    (fresh, baseline, dropped)
 }
 
 fn push(title: String, description: String, game: String, icon: Option<PathBuf>, rare: bool) {
@@ -242,7 +278,8 @@ fn pick_newest(candidates: Vec<(SystemTime, PathBuf)>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_newest, resolve_sound, selected_sound};
+    use super::{pick_newest, resolve_sound, selected_sound, take_fresh};
+    use std::collections::HashSet;
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
@@ -301,6 +338,34 @@ mod tests {
         let newer = (SystemTime::UNIX_EPOCH + Duration::from_secs(2), PathBuf::from("goldberg"));
         assert_eq!(pick_newest(vec![older, newer]).unwrap(), PathBuf::from("goldberg"));
         assert_eq!(pick_newest(Vec::new()), None);
+    }
+
+    #[test]
+    fn a_burst_larger_than_the_tick_budget_is_deferred_not_dropped() {
+        let previous: HashSet<String> = HashSet::new();
+        let earned: HashSet<String> = (0..7).map(|index| format!("a{index}")).collect();
+        let (first, baseline, dropped) = take_fresh(&previous, earned.clone(), 5);
+        assert_eq!(first.len(), 5, "one tick shows at most the budget");
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            baseline.len(),
+            5,
+            "the baseline records only what was shown"
+        );
+        let (second, baseline, dropped) = take_fresh(&baseline, earned, 5);
+        assert_eq!(second, vec!["a5".to_string(), "a6".to_string()]);
+        assert_eq!(dropped, 0);
+        assert_eq!(baseline.len(), 7, "the full set is the new baseline");
+    }
+
+    #[test]
+    fn an_enormous_backlog_is_capped_and_reported() {
+        let previous: HashSet<String> = HashSet::new();
+        let earned: HashSet<String> = (0..100).map(|index| format!("a{index:03}")).collect();
+        let (first, baseline, dropped) = take_fresh(&previous, earned, 5);
+        assert_eq!(first.len(), 5);
+        assert_eq!(dropped, 100 - 5 - 64, "the overflow is dropped, not queued");
+        assert_eq!(baseline.len(), 5 + dropped, "the dropped names count as seen");
     }
 }
 

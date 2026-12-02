@@ -11,13 +11,11 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1CreateDevice, D2D1CreateFactory,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1CreateDevice, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1Bitmap, ID2D1Bitmap1,
-    ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush,
-    ID2D1StrokeStyle,
+    ID2D1DeviceContext, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
@@ -38,11 +36,12 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, DWRITE_FACTORY_TYPE_SHARED, IDWriteFactory,
-    IDWriteTextFormat,
+    IDWriteInlineObject, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGISurface, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+    IDXGIDevice, IDXGISurface, IDXGISwapChain3, IDXGISwapChain3_Vtbl,
+    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
@@ -57,6 +56,12 @@ const TOAST_H: f32 = 108.0;
 const MARGIN: f32 = 16.0;
 const GAP: f32 = 8.0;
 const ICON: f32 = 48.0;
+
+/// Decoded icons and laid-out text are expensive to build and identical from
+/// frame to frame, so both are cached; the caps keep a long session from
+/// pinning every icon and layout it ever drew.
+pub(crate) const ICON_CACHE_CAP: usize = 16;
+const TEXT_CACHE_CAP: usize = 24;
 
 /// Appear: the card slides in from the right and scales up. Exit: it fades
 /// and drifts a little further right.
@@ -134,14 +139,61 @@ const SHADOW_LAYERS: [(f32, f32, f32); 4] = [
     (8.0, 7.0, 0.03),
 ];
 
+/// A tiny bounded cache: newest at the back, evicting the oldest on insert.
+/// Decoded icons and laid-out toast text are expensive to build and identical
+/// from frame to frame, so a present must find them here instead of rebuilding.
+pub(crate) struct LruCache<K, V> {
+    entries: Vec<(K, V)>,
+    capacity: usize,
+}
+
+impl<K, V> LruCache<K, V> {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity,
+        }
+    }
+}
+
+impl<K: PartialEq, V: Clone> LruCache<K, V> {
+    /// The value for the first key the predicate matches, refreshed to most
+    /// recently used.
+    pub(crate) fn find(&mut self, matches: impl Fn(&K) -> bool) -> Option<V> {
+        let index = self.entries.iter().position(|(key, _)| matches(key))?;
+        let entry = self.entries.remove(index);
+        let value = entry.1.clone();
+        self.entries.push(entry);
+        Some(value)
+    }
+
+    /// Store a value, evicting the least recently used entry when full.
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        if self.capacity == 0 {
+            return;
+        }
+        if let Some(index) = self.entries.iter().position(|(existing, _)| *existing == key) {
+            self.entries.remove(index);
+        }
+        while self.entries.len() >= self.capacity {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, value));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 pub(crate) struct Renderer {
     d2d: ID2D1DeviceContext,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
-    caption: IDWriteTextFormat,
-    title: IDWriteTextFormat,
-    small: IDWriteTextFormat,
-    icons: HashMap<PathBuf, ID2D1Bitmap>,
+    /// The three DirectWrite formats plus the laid-out toast text.
+    text: ToastText,
+    icons: LruCache<PathBuf, ID2D1Bitmap>,
     /// Bottom offset of every toast on screen, keyed by its creation time.
     /// Easing these is what makes the stack reflow instead of jump.
     offsets: HashMap<Instant, f32>,
@@ -184,6 +236,17 @@ type GetDeviceFn = unsafe extern "system" fn(*mut c_void, *const windows::core::
 type QueryFn = unsafe extern "system" fn(*mut c_void, *const windows::core::GUID, *mut *mut c_void) -> HResult;
 type GetBufferFn = unsafe extern "system" fn(*mut c_void, u32, *const windows::core::GUID, *mut *mut c_void) -> HResult;
 type GetSurfaceDescFn = unsafe extern "system" fn(*mut c_void, *mut windows::Win32::Graphics::Dxgi::DXGI_SURFACE_DESC) -> HResult;
+type GetSwapChainDescFn = unsafe extern "system" fn(*mut c_void, *mut windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC) -> HResult;
+type GetLastPresentCountFn = unsafe extern "system" fn(*mut c_void, *mut u32) -> HResult;
+type GetBackBufferIndexFn = unsafe extern "system" fn(*mut c_void) -> u32;
+type ReleaseFn = unsafe extern "system" fn(*mut c_void) -> u32;
+
+/// `IDXGISwapChain` vtable slots the back-buffer pick reads.
+const SWAPCHAIN_GET_DESC_SLOT: usize = 12;
+const SWAPCHAIN_LAST_PRESENT_SLOT: usize = 17;
+/// `IDXGISwapChain3::GetCurrentBackBufferIndex`, from the generated vtable.
+const CURRENT_BACK_BUFFER_SLOT: usize =
+    std::mem::offset_of!(IDXGISwapChain3_Vtbl, GetCurrentBackBufferIndex) / std::mem::size_of::<usize>();
 
 unsafe fn vtable_entry(ptr: *mut c_void, index: usize) -> usize {
     let vtable = *(ptr as *const *const usize);
@@ -196,8 +259,9 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
     }
 
     // The renderer costs a device and a shader compile. A game that never
-    // unlocks anything must not pay for it.
-    if state::active_toasts().is_empty() {
+    // unlocks anything must not pay for it, and the gate must not clone the
+    // toast queue on every present.
+    if !state::has_active_toasts() {
         return;
     }
 
@@ -211,7 +275,7 @@ pub unsafe fn on_present(swapchain: *mut c_void) {
         }
     }
 
-    if state::config().dx12 && crate::dx12::on_present(swapchain) {
+    if state::dx12_enabled() && crate::dx12::on_present(swapchain) {
         return;
     }
 
@@ -241,12 +305,62 @@ fn should_recreate(code: i32) -> bool {
         || code == DXGI_ERROR_DEVICE_RESET.0
 }
 
+/// Which back buffer `Present` is about to flip. A flip-model chain rotates
+/// its buffers, so `GetBuffer(0)` is not the presented one: drawing there
+/// flickers or is lost. `IDXGISwapChain3` answers directly; a proxy chain that
+/// only implements the base interface falls back to the present counter, and a
+/// chain that answers neither stays on buffer 0 like before.
+unsafe fn current_back_buffer_index(swapchain: *mut c_void) -> u32 {
+    let get_desc: GetSwapChainDescFn =
+        std::mem::transmute(vtable_entry(swapchain, SWAPCHAIN_GET_DESC_SLOT));
+    let mut desc: windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC = std::mem::zeroed();
+    let (last_present, buffers) = if get_desc(swapchain, &mut desc).is_ok() {
+        let get_last: GetLastPresentCountFn =
+            std::mem::transmute(vtable_entry(swapchain, SWAPCHAIN_LAST_PRESENT_SLOT));
+        let mut last = 0u32;
+        let _ = get_last(swapchain, &mut last);
+        (last, desc.BufferCount)
+    } else {
+        (0, 0)
+    };
+    let query: QueryFn = std::mem::transmute(vtable_entry(swapchain, 0));
+    let mut raw: *mut c_void = std::ptr::null_mut();
+    let current = if query(swapchain, &IDXGISwapChain3::IID, &mut raw).is_ok() && !raw.is_null() {
+        let vtable = *(raw as *const *const usize);
+        let get_index: GetBackBufferIndexFn =
+            std::mem::transmute(*vtable.add(CURRENT_BACK_BUFFER_SLOT));
+        let index = get_index(raw);
+        let release: ReleaseFn = std::mem::transmute(*vtable.add(2));
+        release(raw);
+        Some(index)
+    } else {
+        None
+    };
+    back_buffer_index(current, last_present, buffers)
+}
+
+/// Pick the back buffer from what the swap chain can answer. A live
+/// `GetCurrentBackBufferIndex` wins; otherwise the present counter modulo the
+/// buffer count is the same number; a chain that answers neither stays on 0.
+fn back_buffer_index(current: Option<u32>, last_present: u32, buffers: u32) -> u32 {
+    match current {
+        Some(index) => index,
+        None if buffers == 0 => 0,
+        None => last_present % buffers,
+    }
+}
+
 unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11Device) {
     let Ok(d3d_context) = device.GetImmediateContext() else { return };
 
     let get_buffer: GetBufferFn = std::mem::transmute(vtable_entry(swapchain, 9));
     let mut surface_ptr: *mut c_void = std::ptr::null_mut();
-    let hr = get_buffer(swapchain, 0, &IDXGISurface::IID, &mut surface_ptr);
+    let hr = get_buffer(
+        swapchain,
+        current_back_buffer_index(swapchain),
+        &IDXGISurface::IID,
+        &mut surface_ptr,
+    );
     if hr.is_err() || surface_ptr.is_null() {
         return;
     }
@@ -296,6 +410,9 @@ unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11
         return;
     }
     let backbuffer = ID3D11Texture2D::from_raw(texture_ptr);
+    // The texture owns its own reference; the surface was only needed for the
+    // raw vtable calls above.
+    drop(surface);
 
     let mut rtv: Option<ID3D11RenderTargetView> = None;
     let rtv_error = {
@@ -310,7 +427,7 @@ unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11
             *guard = None;
             crate::log::write(&format!("D2D renderer dropped after device loss: {error}"));
         } else {
-            log_draw_failure(&format!("rtv failed: {error}"));
+            log_draw_failure("rtv", &format!("rtv failed: {error}"));
         }
         return;
     }
@@ -320,7 +437,6 @@ unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11
         let Some(renderer) = guard.as_mut() else { return };
         renderer.draw(&rtv, desc.Width, desc.Height)
     };
-    let _ = &surface;
     match drawn {
         Ok(true) => state::note_renderer("dx11"),
         Ok(false) => {}
@@ -332,7 +448,7 @@ unsafe fn draw_d3d11(swapchain: *mut c_void, dxgi: &IDXGIDevice, device: &ID3D11
             *guard = None;
             crate::log::write(&format!("D2D renderer dropped after device loss: {error}"));
         }
-        Err(error) => log_draw_failure(&format!("draw failed: {error}")),
+        Err(error) => log_draw_failure("draw", &format!("draw failed: {error}")),
     }
 }
 
@@ -348,13 +464,27 @@ unsafe fn swapchain_dxgi_device(swapchain: *mut c_void) -> Option<IDXGIDevice> {
 }
 
 /// One log line per failure kind; a broken swapchain would otherwise flood the
-/// file every frame.
-fn log_draw_failure(message: &str) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    if !LOGGED.swap(true, Ordering::SeqCst) {
+/// file every frame. The dedupe is per kind, so the first `rtv` failure cannot
+/// hide a later, different `draw` failure.
+fn log_draw_failure(kind: &'static str, message: &str) {
+    static LOGGED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    if first_time(&LOGGED, kind) {
         crate::log::write(message);
     }
+}
+
+/// True the first time `kind` is seen. Separate from the log so the dedupe is
+/// testable without touching a log file.
+fn first_time(logged: &Mutex<Vec<&'static str>>, kind: &'static str) -> bool {
+    let mut logged = match logged.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if logged.iter().any(|seen| *seen == kind) {
+        return false;
+    }
+    logged.push(kind);
+    true
 }
 
 impl Renderer {
@@ -363,18 +493,12 @@ impl Renderer {
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
     ) -> windows::core::Result<Self> {
-        let factory: ID2D1Factory1 =
-            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let d2d_device = D2D1CreateDevice(dxgi, None)?;
         let d2d = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-
-        let caption = make_format(&dwrite, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let title = make_format(&dwrite, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let small = make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-        std::mem::forget(factory);
+        let text = ToastText::new(&dwrite)?;
 
         let vertex_shader = compile_vertex_shader(&device)?;
         let pixel_shader = compile_pixel_shader(&device)?;
@@ -386,10 +510,8 @@ impl Renderer {
             d2d,
             dwrite,
             wic,
-            caption,
-            title,
-            small,
-            icons: HashMap::new(),
+            text,
+            icons: LruCache::new(ICON_CACHE_CAP),
             offsets: HashMap::new(),
             last_frame: None,
             device: device.clone(),
@@ -489,9 +611,7 @@ impl Renderer {
             draw_toasts(
                 &self.dwrite,
                 &self.d2d,
-                &self.caption,
-                &self.title,
-                &self.small,
+                &mut self.text,
                 &mut self.icons,
                 &self.wic,
                 &toasts,
@@ -644,6 +764,112 @@ pub(crate) unsafe fn make_format(
     let _ = format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     let _ = format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     Ok(format)
+}
+
+/// One of the three toast text formats.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    Caption = 0,
+    Title = 1,
+    Small = 2,
+}
+
+/// The identity of one laid-out text block: the text, the format and the
+/// layout box. The position is deliberately not part of it, so a toast that
+/// reflows keeps its layouts.
+#[derive(PartialEq)]
+struct TextKey {
+    text: String,
+    kind: u8,
+    width: u32,
+    height: u32,
+}
+
+impl TextKey {
+    fn matches(&self, text: &str, kind: TextKind, width: f32, height: f32) -> bool {
+        self.kind == kind as u8
+            && self.width == width.to_bits()
+            && self.height == height.to_bits()
+            && self.text == text
+    }
+}
+
+/// The DirectWrite formats, the ellipsis trimming signs and the laid-out text
+/// of the toasts on screen. A toast lives for seconds and its text does not
+/// change, so a frame must not rebuild a layout or a UTF-16 buffer per block.
+pub(crate) struct ToastText {
+    formats: [IDWriteTextFormat; 3],
+    signs: [Option<IDWriteInlineObject>; 3],
+    layouts: LruCache<TextKey, IDWriteTextLayout>,
+    scratch: Vec<u16>,
+}
+
+impl ToastText {
+    pub(crate) unsafe fn new(dwrite: &IDWriteFactory) -> windows::core::Result<Self> {
+        let caption = make_format(dwrite, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let title = make_format(dwrite, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let small = make_format(dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let signs = [&caption, &title, &small]
+            .map(|format| dwrite.CreateEllipsisTrimmingSign(format).ok());
+        Ok(Self {
+            formats: [caption, title, small],
+            signs,
+            layouts: LruCache::new(TEXT_CACHE_CAP),
+            scratch: Vec::new(),
+        })
+    }
+
+    unsafe fn layout(
+        &mut self,
+        dwrite: &IDWriteFactory,
+        kind: TextKind,
+        value: &str,
+        width: f32,
+        height: f32,
+    ) -> Option<IDWriteTextLayout> {
+        if let Some(layout) = self
+            .layouts
+            .find(|key| key.matches(value, kind, width, height))
+        {
+            return Some(layout);
+        }
+        self.scratch.clear();
+        self.scratch.extend(value.encode_utf16());
+        let layout = dwrite
+            .CreateTextLayout(&self.scratch, &self.formats[kind as usize], width, height)
+            .ok()?;
+        let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let trimming = DWRITE_TRIMMING {
+            granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+            delimiter: 0,
+            delimiterCount: 0,
+        };
+        if let Some(sign) = &self.signs[kind as usize] {
+            let _ = layout.SetTrimming(&trimming, Some(sign));
+        }
+        self.layouts.insert(
+            TextKey {
+                text: value.to_string(),
+                kind: kind as u8,
+                width: width.to_bits(),
+                height: height.to_bits(),
+            },
+            layout.clone(),
+        );
+        Some(layout)
+    }
+}
+
+/// The caption in the client language, allocation-free. The prefix test is the
+/// same one the config always used: `russian`, `RU` and `ru-RU` all answer the
+/// RU caption.
+fn caption_for(language: &str) -> &'static str {
+    let prefix = language.as_bytes().get(..2);
+    if prefix.is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"ru")) {
+        "ДОСТИЖЕНИЕ ПОЛУЧЕНО"
+    } else {
+        "ACHIEVEMENT UNLOCKED"
+    }
 }
 
 /// One frame of a toast's animation: a fade, a horizontal slide and the two
@@ -840,10 +1066,8 @@ fn ring_dashes(centre: Vector2, radius: f32, turn: f32) -> Vec<(Vector2, Vector2
 pub(crate) unsafe fn draw_toasts(
     dwrite: &IDWriteFactory,
     context: &ID2D1RenderTarget,
-    caption_format: &IDWriteTextFormat,
-    title_format: &IDWriteTextFormat,
-    small_format: &IDWriteTextFormat,
-    icons: &mut HashMap<PathBuf, ID2D1Bitmap>,
+    text_cache: &mut ToastText,
+    icons: &mut LruCache<PathBuf, ID2D1Bitmap>,
     wic: &IWICImagingFactory,
     toasts: &[Toast],
     offsets: &mut HashMap<Instant, f32>,
@@ -867,6 +1091,12 @@ pub(crate) unsafe fn draw_toasts(
         let offset = offsets.entry(toast.created).or_insert(target);
         *offset = reflow(*offset, target, dt);
     }
+
+    // One brush per frame, recoloured before each draw: the palette has about
+    // a dozen colours and a brush per colour per toast was the old cost.
+    let Ok(brush) = solid(context, CAPTION) else { return };
+    // The caption is the same for every toast this frame; read it once.
+    let caption = state::with_language(caption_for);
 
     let now = Instant::now();
     for toast in &stacked {
@@ -907,12 +1137,12 @@ pub(crate) unsafe fn draw_toasts(
                 },
                 6.0 + spread * 0.5,
             );
-            fill(context, &layer, fade(rgba(0.0, 0.0, 0.0, tone), alpha));
+            fill(context, &brush, &layer, fade(rgba(0.0, 0.0, 0.0, tone), alpha));
         }
 
         let card = rounded(rect, 6.0);
-        fill(context, &card, fade(CARD_FILL, alpha));
-        stroke(context, &card, fade(CARD_BORDER, alpha), 1.0);
+        fill(context, &brush, &card, fade(CARD_FILL, alpha));
+        stroke(context, &brush, &card, fade(CARD_BORDER, alpha), 1.0);
 
         // Long names and descriptions must never escape the card: the text
         // layouts trim with an ellipsis and the clip is the last safety net.
@@ -932,7 +1162,7 @@ pub(crate) unsafe fn draw_toasts(
         // The rare halo goes behind the icon bitmap and stays inside the card
         // clip that is already pushed.
         if toast.rare {
-            draw_rays(context, icon_centre, rect, age, alpha);
+            draw_rays(context, &brush, icon_centre, rect, age, alpha);
         }
 
         // The icon pops in harder than the card, so it gets its own scale
@@ -958,7 +1188,7 @@ pub(crate) unsafe fn draw_toasts(
             }
         }
         if !drew_icon {
-            fill(context, &rounded(icon_rect, 4.0), rgba(0.24, 0.24, 0.24, alpha));
+            fill(context, &brush, &rounded(icon_rect, 4.0), rgba(0.24, 0.24, 0.24, alpha));
         }
         context.SetTransform(&card_transform(centre, motion.scale, motion.dx));
 
@@ -969,8 +1199,9 @@ pub(crate) unsafe fn draw_toasts(
             text(
                 dwrite,
                 context,
-                &caption_text(),
-                caption_format,
+                text_cache,
+                TextKind::Caption,
+                caption,
                 D2D_RECT_F {
                     left: text_left,
                     top: top + 12.0,
@@ -978,14 +1209,16 @@ pub(crate) unsafe fn draw_toasts(
                     bottom: top + 26.0,
                 },
                 fade(CAPTION, alpha),
+                &brush,
             );
         }
 
         text(
             dwrite,
             context,
+            text_cache,
+            TextKind::Title,
             &toast.title,
-            title_format,
             D2D_RECT_F {
                 left: text_left,
                 top: top + 28.0,
@@ -993,14 +1226,16 @@ pub(crate) unsafe fn draw_toasts(
                 bottom: top + 47.0,
             },
             rgba(1.0, 1.0, 1.0, alpha),
+            &brush,
         );
 
         if !toast.description.is_empty() {
             text(
                 dwrite,
                 context,
+                text_cache,
+                TextKind::Small,
                 &toast.description,
-                small_format,
                 D2D_RECT_F {
                     left: text_left,
                     top: top + 49.0,
@@ -1008,6 +1243,7 @@ pub(crate) unsafe fn draw_toasts(
                     bottom: top + 79.0,
                 },
                 fade(DESCRIPTION, alpha),
+                &brush,
             );
         }
 
@@ -1015,8 +1251,9 @@ pub(crate) unsafe fn draw_toasts(
             text(
                 dwrite,
                 context,
+                text_cache,
+                TextKind::Small,
                 &toast.game,
-                small_format,
                 D2D_RECT_F {
                     left: text_left,
                     top: top + 82.0,
@@ -1024,6 +1261,7 @@ pub(crate) unsafe fn draw_toasts(
                     bottom: top + 98.0,
                 },
                 fade(FOOTER, alpha),
+                &brush,
             );
         }
 
@@ -1071,6 +1309,7 @@ fn icon_transform(
 /// drawn inside the card clip and lives as long as the toast does.
 unsafe fn draw_rays(
     context: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
     centre: Vector2,
     card: D2D_RECT_F,
     age: f32,
@@ -1080,10 +1319,9 @@ unsafe fn draw_rays(
     if envelope <= 0.0 || alpha <= 0.0 {
         return;
     }
-    if let Ok(brush) = solid(context, fade(GOLD_RAY, envelope * alpha)) {
-        for (start, end) in ray_segments(centre, card, age) {
-            context.DrawLine(start, end, &brush, RAY_WIDTH, None::<&ID2D1StrokeStyle>);
-        }
+    brush.SetColor(&fade(GOLD_RAY, envelope * alpha));
+    for (start, end) in ray_segments(centre, card, age) {
+        context.DrawLine(start, end, brush, RAY_WIDTH, None::<&ID2D1StrokeStyle>);
     }
     // The soft ring keeps the halo grounded while the rays turn.
     let soft = D2D1_ELLIPSE {
@@ -1091,73 +1329,65 @@ unsafe fn draw_rays(
         radiusX: SOFT_RING_RADIUS,
         radiusY: SOFT_RING_RADIUS,
     };
-    if let Ok(brush) = solid(context, fade(GOLD_RAY, envelope * alpha * SOFT_RING_TONE)) {
-        context.DrawEllipse(&soft, &brush, RING_WIDTH, None::<&ID2D1StrokeStyle>);
-    }
+    brush.SetColor(&fade(GOLD_RAY, envelope * alpha * SOFT_RING_TONE));
+    context.DrawEllipse(&soft, brush, RING_WIDTH, None::<&ID2D1StrokeStyle>);
     // The dashed ring counter-rotates and pulses; the icon goes on top.
-    let pulse = ring_alpha(age) * alpha;
-    if let Ok(brush) = solid(context, fade(GOLD_RAY, pulse)) {
-        for (start, end) in ring_dashes(centre, RING_RADIUS, ring_turn(age)) {
-            context.DrawLine(start, end, &brush, RING_WIDTH, None::<&ID2D1StrokeStyle>);
-        }
+    brush.SetColor(&fade(GOLD_RAY, ring_alpha(age) * alpha));
+    for (start, end) in ring_dashes(centre, RING_RADIUS, ring_turn(age)) {
+        context.DrawLine(start, end, brush, RING_WIDTH, None::<&ID2D1StrokeStyle>);
     }
 }
 
-fn caption_text() -> String {
-    let language = state::config().language.to_lowercase();
-    if language.starts_with("ru") {
-        "ДОСТИЖЕНИЕ ПОЛУЧЕНО".to_string()
-    } else {
-        "ACHIEVEMENT UNLOCKED".to_string()
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 unsafe fn text(
     dwrite: &IDWriteFactory,
     context: &ID2D1RenderTarget,
+    cache: &mut ToastText,
+    kind: TextKind,
     value: &str,
-    format: &IDWriteTextFormat,
     rect: D2D_RECT_F,
     color: D2D1_COLOR_F,
+    brush: &ID2D1SolidColorBrush,
 ) {
     if value.is_empty() {
         return;
     }
     let width = (rect.right - rect.left).max(1.0);
     let height = (rect.bottom - rect.top).max(1.0);
-    let utf16: Vec<u16> = value.encode_utf16().collect();
-    let Ok(layout) = dwrite.CreateTextLayout(&utf16, format, width, height) else { return };
-    let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-    let trimming = DWRITE_TRIMMING {
-        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        delimiter: 0,
-        delimiterCount: 0,
+    let Some(layout) = cache.layout(dwrite, kind, value, width, height) else {
+        return;
     };
-    if let Ok(sign) = dwrite.CreateEllipsisTrimmingSign(format) {
-        let _ = layout.SetTrimming(&trimming, &sign);
-    }
-    let Ok(brush) = solid(context, color) else { return };
+    brush.SetColor(&color);
     context.DrawTextLayout(
         Vector2 {
             X: rect.left,
             Y: rect.top,
         },
         &layout,
-        &brush,
+        brush,
         D2D1_DRAW_TEXT_OPTIONS_NONE,
     );
 }
 
-unsafe fn fill(context: &ID2D1RenderTarget, rect: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F) {
-    if let Ok(brush) = solid(context, color) {
-        context.FillRoundedRectangle(rect, &brush);
-    }
+unsafe fn fill(
+    context: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rect: &D2D1_ROUNDED_RECT,
+    color: D2D1_COLOR_F,
+) {
+    brush.SetColor(&color);
+    context.FillRoundedRectangle(rect, brush);
 }
 
-unsafe fn stroke(context: &ID2D1RenderTarget, rect: &D2D1_ROUNDED_RECT, color: D2D1_COLOR_F, width: f32) {
-    if let Ok(brush) = solid(context, color) {
-        context.DrawRoundedRectangle(rect, &brush, width, None);
-    }
+unsafe fn stroke(
+    context: &ID2D1RenderTarget,
+    brush: &ID2D1SolidColorBrush,
+    rect: &D2D1_ROUNDED_RECT,
+    color: D2D1_COLOR_F,
+    width: f32,
+) {
+    brush.SetColor(&color);
+    context.DrawRoundedRectangle(rect, brush, width, None);
 }
 
 unsafe fn solid(context: &ID2D1RenderTarget, color: D2D1_COLOR_F) -> windows::core::Result<ID2D1SolidColorBrush> {
@@ -1190,11 +1420,11 @@ fn fade(color: D2D1_COLOR_F, alpha: f32) -> D2D1_COLOR_F {
 unsafe fn icon_bitmap(
     context: &ID2D1RenderTarget,
     wic: &IWICImagingFactory,
-    cache: &mut HashMap<PathBuf, ID2D1Bitmap>,
+    cache: &mut LruCache<PathBuf, ID2D1Bitmap>,
     path: &Path,
 ) -> windows::core::Result<ID2D1Bitmap> {
-    if let Some(bitmap) = cache.get(path) {
-        return Ok(bitmap.clone());
+    if let Some(bitmap) = cache.find(|key| key.as_path() == path) {
+        return Ok(bitmap);
     }
     let wide: Vec<u16> = path
         .as_os_str()
@@ -1656,5 +1886,55 @@ mod tests {
             "a missing cached device is never a match"
         );
         assert!(!device_matches(0, 0), "a null pair is never a match");
+    }
+
+    #[test]
+    fn the_caption_follows_the_client_language() {
+        for language in ["russian", "RU", "ru-RU"] {
+            assert_eq!(caption_for(language), "ДОСТИЖЕНИЕ ПОЛУЧЕНО", "{language}");
+        }
+        for language in ["english", "", "en-us", "br"] {
+            assert_eq!(caption_for(language), "ACHIEVEMENT UNLOCKED", "{language}");
+        }
+    }
+
+    #[test]
+    fn the_lru_cache_evicts_the_least_recently_used() {
+        let mut cache: LruCache<u32, u32> = LruCache::new(2);
+        assert_eq!(cache.find(|key| *key == 1), None);
+        cache.insert(1, 10);
+        cache.insert(2, 20);
+        assert_eq!(cache.find(|key| *key == 1), Some(10));
+        cache.insert(3, 30);
+        assert_eq!(cache.find(|key| *key == 1), Some(10), "a hit protects the entry");
+        assert_eq!(
+            cache.find(|key| *key == 2),
+            None,
+            "the least recently used entry is evicted"
+        );
+        assert_eq!(cache.find(|key| *key == 3), Some(30));
+        assert_eq!(cache.len(), 2);
+        let mut zero: LruCache<u32, u32> = LruCache::new(0);
+        zero.insert(1, 1);
+        assert_eq!(zero.find(|key| *key == 1), None, "a zero cap stores nothing");
+    }
+
+    #[test]
+    fn the_back_buffer_index_prefers_the_live_answer() {
+        assert_eq!(back_buffer_index(Some(1), 7, 2), 1);
+        assert_eq!(back_buffer_index(None, 3, 2), 1);
+        assert_eq!(back_buffer_index(None, 4, 3), 1);
+        assert_eq!(back_buffer_index(None, 5, 0), 0, "an unknown count stays on 0");
+        assert_eq!(back_buffer_index(None, 0, 0), 0);
+    }
+
+    #[test]
+    fn draw_failures_are_logged_once_per_kind() {
+        let logged: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+        assert!(first_time(&logged, "rtv"));
+        assert!(!first_time(&logged, "rtv"));
+        assert!(first_time(&logged, "draw"), "a different kind still logs");
+        assert!(!first_time(&logged, "draw"));
+        assert!(first_time(&logged, "third"));
     }
 }

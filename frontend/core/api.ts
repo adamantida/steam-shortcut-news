@@ -14,7 +14,6 @@ import { PATCH_NOTE_LIMIT, parsePatchNotes, type PatchNote } from "./rss";
 import {
     mergeStoreResults,
     type AppDetails,
-    type Context,
     type EmulatorAchievement,
     type EmulatorProgress,
     type NewsItem,
@@ -30,11 +29,6 @@ const STEAMDB = "https://steamdb.info/api/PatchnotesRSS/";
 const TIMEOUT_MS = 20_000;
 
 export { getContext };
-
-/** Compatibility export: older UI code imports fetchContext from here. */
-export function fetchContext(): Promise<Context | null> {
-    return getContext();
-}
 
 export type SchemaPayload = {
     game?: {
@@ -177,44 +171,9 @@ function parsePayload<T>(value: unknown): ApiResult<T> {
 }
 
 /**
- * Understand both the 0.3.0 { ok, status, body } envelope and the legacy raw JSON body.
- * A callable may hand the envelope back as JSON text or as a decoded table, so both
- * shapes are unwrapped; the legacy top-level error object stays supported.
- */
-export function interpret<T>(raw: unknown): ApiResult<T> {
-    let parsed: unknown = raw;
-    if (typeof raw === "string") {
-        try {
-            parsed = JSON.parse(raw);
-        } catch {
-            return fail(parseFailure("Steam sent malformed JSON"));
-        }
-    }
-
-    if (isEnvelope(parsed)) {
-        if (!parsed.ok) {
-            return fail(failureFromEnvelope(parsed));
-        }
-        return parsePayload<T>(parsed.body);
-    }
-
-    const legacy = asObject(parsed);
-    if (legacy && typeof legacy.error === "string") {
-        return fail(
-            failureFromMessage(
-                legacy.error,
-                typeof legacy.status === "number" && legacy.status > 0 ? legacy.status : undefined,
-            ),
-        );
-    }
-
-    return parsePayload<T>(parsed);
-}
-
-/**
  * Envelope handling for a request whose body is not JSON: the same status and
- * reason classification as interpret(), but the body is handed over as text.
- * A legacy backend that returns the body itself (no envelope) still works.
+ * reason classification as the JSON request path, but the body is handed over as
+ * text. A legacy backend that returns the body itself (no envelope) still works.
  */
 function interpretRaw(raw: unknown): ApiResult<string> {
     let parsed: unknown = raw;
@@ -278,9 +237,12 @@ export async function requestRaw(url: string): Promise<ApiResult<string>> {
         return existing as unknown as Promise<ApiResult<string>>;
     }
 
+    // The backend callable, not the timeout wrapper, owns the in-flight lifetime:
+    // a request that times out must not let a retry start a second backend call.
+    const backendCall: Promise<unknown> = (async () => api_get({ url }))();
     const task = (async (): Promise<ApiResult<unknown>> => {
         try {
-            const raw = await withTimeout(Promise.resolve(api_get({ url })), TIMEOUT_MS);
+            const raw = await withTimeout(backendCall, TIMEOUT_MS);
             return interpretRaw(raw) as ApiResult<unknown>;
         } catch (error) {
             if (error instanceof RequestTimeout) {
@@ -298,14 +260,25 @@ export async function requestRaw(url: string): Promise<ApiResult<string>> {
     })();
 
     inFlight.set(url, task);
-    try {
-        return (await task) as unknown as ApiResult<string>;
-    } finally {
+
+    // A callable that never settles is released after twice the request timeout,
+    // so a permanently hung backend cannot pin the entry for the whole session.
+    let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+    const release = (): void => {
+        if (releaseTimer !== null) {
+            clearTimeout(releaseTimer);
+            releaseTimer = null;
+        }
         // clearApiCaches() may have replaced this entry with a newer request.
         if (inFlight.get(url) === task) {
             inFlight.delete(url);
         }
-    }
+    };
+    void backendCall.then(release, release);
+    releaseTimer = setTimeout(release, TIMEOUT_MS * 2);
+    (releaseTimer as unknown as { unref?: () => void }).unref?.();
+
+    return (await task) as unknown as ApiResult<string>;
 }
 
 /**

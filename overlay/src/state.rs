@@ -76,6 +76,9 @@ pub struct SchemaEntry {
 }
 
 static CONFIG: OnceLock<RwLock<Config>> = OnceLock::new();
+/// The config language, lowercased once when the config is published, so the
+/// present path never clones the whole config to pick a caption.
+static LANGUAGE: OnceLock<RwLock<String>> = OnceLock::new();
 static MODULE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 static TOASTS: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
 static SCHEMA: OnceLock<RwLock<HashMap<String, SchemaEntry>>> = OnceLock::new();
@@ -97,10 +100,7 @@ pub fn load_config(module_dir: Option<&Path>) {
         load_schema(dir);
         load_percentages(dir);
     }
-    let lock = CONFIG.get_or_init(|| RwLock::new(Config::default()));
-    if let Ok(mut guard) = lock.write() {
-        *guard = config;
-    }
+    publish(config);
 }
 
 pub fn reload_config() {
@@ -108,11 +108,7 @@ pub fn reload_config() {
     let path = dir.join("overlay.json");
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let Ok(config) = serde_json::from_str::<Config>(&text) else { return };
-    if let Some(lock) = CONFIG.get() {
-        if let Ok(mut guard) = lock.write() {
-            *guard = config;
-        }
-    }
+    publish(config);
 }
 
 impl Config {
@@ -138,6 +134,39 @@ pub fn config() -> Config {
         .get()
         .and_then(|lock| lock.read().ok().map(|guard| guard.clone()))
         .unwrap_or_default()
+}
+
+/// Store the config and its lowercased language together: the present path
+/// reads the language on every frame, the watcher reads the config.
+fn publish(config: Config) {
+    let language = config.language.to_lowercase();
+    let lock = CONFIG.get_or_init(|| RwLock::new(Config::default()));
+    if let Ok(mut guard) = lock.write() {
+        *guard = config;
+    }
+    let language_lock = LANGUAGE.get_or_init(|| RwLock::new(String::new()));
+    if let Ok(mut guard) = language_lock.write() {
+        *guard = language;
+    }
+}
+
+/// Run `f` with the cached lowercased language, without allocating. The
+/// closure must not call back into this module: the read lock is held while it
+/// runs.
+pub fn with_language<R>(f: impl FnOnce(&str) -> R) -> R {
+    match LANGUAGE.get().and_then(|lock| lock.read().ok()) {
+        Some(guard) => f(&guard),
+        None => f("russian"),
+    }
+}
+
+/// Whether the D3D12 path is enabled, without cloning the config on every
+/// present. The default (no config loaded yet) is on, matching `Config`.
+pub fn dx12_enabled() -> bool {
+    CONFIG
+        .get()
+        .and_then(|lock| lock.read().ok().map(|guard| guard.dx12))
+        .unwrap_or(true)
 }
 
 pub fn module_dir() -> Option<PathBuf> {
@@ -232,16 +261,31 @@ pub fn push_toast(toast: Toast) {
     }
 }
 
+/// Drop toasts past their life plus the 250 ms exit grace.
+fn prune(toasts: &mut Vec<Toast>, now: Instant) {
+    toasts.retain(|toast| now.duration_since(toast.created) < toast.duration + Duration::from_millis(250));
+}
+
 pub fn active_toasts() -> Vec<Toast> {
     let now = Instant::now();
-    let mut result = Vec::new();
     let mut toasts = match TOASTS.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
-    toasts.retain(|toast| now.duration_since(toast.created) < toast.duration + Duration::from_millis(250));
-    result.extend(toasts.iter().cloned());
-    result
+    prune(&mut toasts, now);
+    toasts.clone()
+}
+
+/// The per-present gate: prune expired toasts and answer whether any is still
+/// on screen, without cloning the queue.
+pub fn has_active_toasts() -> bool {
+    let now = Instant::now();
+    let mut toasts = match TOASTS.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    prune(&mut toasts, now);
+    !toasts.is_empty()
 }
 
 /// Resolve an achievement icon inside the emulator's settings folder.
@@ -446,5 +490,64 @@ mod tests {
         assert_eq!(icon_path_in(&settings, r"icons\missing.png"), None);
         assert_eq!(icon_path_in(&settings, ""), None);
         let _ = fs::remove_dir_all(&settings);
+    }
+
+    #[test]
+    fn the_present_gate_prunes_expired_toasts() {
+        use super::{active_toasts, has_active_toasts, push_toast, Toast, TOASTS};
+        use std::time::{Duration, Instant};
+
+        let clear = || {
+            if let Ok(mut toasts) = TOASTS.lock() {
+                toasts.clear();
+            }
+        };
+        clear();
+        assert!(!has_active_toasts(), "an empty queue has nothing on screen");
+        push_toast(Toast {
+            title: "expired".into(),
+            description: String::new(),
+            game: String::new(),
+            icon: None,
+            rare: false,
+            created: Instant::now() - Duration::from_secs(2),
+            duration: Duration::ZERO,
+        });
+        assert!(!has_active_toasts(), "an expired toast is pruned");
+        assert!(active_toasts().is_empty(), "the pruned queue is empty");
+        push_toast(Toast {
+            title: "live".into(),
+            description: String::new(),
+            game: String::new(),
+            icon: None,
+            rare: false,
+            created: Instant::now(),
+            duration: Duration::from_secs(6),
+        });
+        assert!(has_active_toasts(), "a live toast keeps the renderer awake");
+        clear();
+    }
+
+    #[test]
+    fn the_language_is_cached_lowercased_when_the_config_is_published() {
+        use super::{load_config, reload_config, with_language};
+
+        let dir = std::env::temp_dir().join(format!(
+            "shcut-news-language-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("overlay.json"), r#"{"language":"English"}"#).unwrap();
+        load_config(Some(&dir));
+        assert_eq!(
+            with_language(str::to_string),
+            "english",
+            "the cached language is lowercased"
+        );
+        fs::write(dir.join("overlay.json"), r#"{"language":"RU"}"#).unwrap();
+        reload_config();
+        assert_eq!(with_language(str::to_string), "ru");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

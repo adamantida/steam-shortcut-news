@@ -1,5 +1,4 @@
 local http = require("http")
-local json = require("json")
 local logger = require("logger")
 
 local M = {}
@@ -10,7 +9,7 @@ local MAX_ENTRIES = 256
 local MAX_FAILURE_BODY = 2048
 ---Seconds http.get may spend on one request.
 local HTTP_TIMEOUT = 15
-local USER_AGENT = "SteamShortcutNews/0.9.7 (+https://github.com/adamantida/steam-shortcut-news)"
+local USER_AGENT = "SteamShortcutNews/0.9.8 (+https://github.com/adamantida/steam-shortcut-news)"
 
 ---Only these endpoints may be reached through the backend.
 local ALLOWED = {
@@ -378,13 +377,6 @@ function M.request(url)
     end
 
     return failure
-end
-
----Legacy entry point: JSON-encoded envelope.
----@param url string
----@return string
-function M.get(url)
-    return json.encode(M.request(url))
 end
 
 ---Drop every cached response. Returns the number of entries removed.

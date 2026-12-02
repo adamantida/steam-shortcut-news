@@ -8,6 +8,7 @@ import {
     overlay_status,
     overlay_test,
 } from "./backend";
+import { parseObject } from "./json";
 
 /** One emulator save root: the `remote` folder below its store. */
 export type OverlaySaveStore = {
@@ -65,11 +66,6 @@ export type OverlayStatus = {
     achievements?: OverlayAchievements;
     reason?: string;
 };
-
-/** True only when the game's steam_api DLL is readable but has no load_dlls hook. */
-export function overlayNeedsExperimental(status: OverlayStatus | null): boolean {
-    return status !== null && status.ok === true && status.gseExperimental !== true;
-}
 
 /** True when the backend found strong D3D12 markers in the game folder. */
 export function overlayIsDx12(status: OverlayStatus | null): boolean {
@@ -152,11 +148,6 @@ export type OverlayAchievementMigrationResult = {
     backup?: string;
 };
 
-function parse(value: unknown): Record<string, unknown> | null {
-    const raw = typeof value === "string" ? JSON.parse(value) : value;
-    return raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-}
-
 function asStore(value: unknown): OverlaySaveStore | null {
     if (!value || typeof value !== "object") {
         return null;
@@ -233,7 +224,7 @@ export async function overlayStatus(exePath: string, steamAppId?: number | null)
         if (steamAppId !== undefined && steamAppId !== null) {
             payload.steamAppId = steamAppId;
         }
-        const answer = parse(await Promise.resolve(overlay_status({ payload: JSON.stringify(payload) })));
+        const answer = parseObject(await Promise.resolve(overlay_status({ payload: JSON.stringify(payload) })));
         if (!answer) {
             return null;
         }
@@ -266,7 +257,7 @@ export async function overlayStatus(exePath: string, steamAppId?: number | null)
 
 export async function installOverlay(request: OverlayInstallRequest): Promise<OverlayInstallResult> {
     try {
-        const answer = parse(await Promise.resolve(overlay_install({ payload: JSON.stringify(request) })));
+        const answer = parseObject(await Promise.resolve(overlay_install({ payload: JSON.stringify(request) })));
         return {
             ok: answer?.ok === true,
             loader: asLoader(answer?.loader, answer?.gseExperimental === true),
@@ -288,7 +279,7 @@ export async function installOverlay(request: OverlayInstallRequest): Promise<Ov
  */
 export async function overlayRefresh(sound: boolean): Promise<OverlayRefreshResult> {
     try {
-        const answer = parse(await Promise.resolve(overlay_refresh({ payload: JSON.stringify({ sound }) })));
+        const answer = parseObject(await Promise.resolve(overlay_refresh({ payload: JSON.stringify({ sound }) })));
         if (!answer) {
             return { ok: false, updated: 0 };
         }
@@ -308,7 +299,7 @@ export async function migrateOverlaySaves(
     from: string,
 ): Promise<OverlayMigrationResult> {
     try {
-        const answer = parse(
+        const answer = parseObject(
             await Promise.resolve(overlay_migrate_saves({ payload: JSON.stringify({ exePath, steamAppId, from }) })),
         );
         if (!answer) {
@@ -335,7 +326,7 @@ export async function migrateOverlayAchievements(
     from: string,
 ): Promise<OverlayAchievementMigrationResult> {
     try {
-        const answer = parse(
+        const answer = parseObject(
             await Promise.resolve(
                 overlay_migrate_achievements({ payload: JSON.stringify({ exePath, steamAppId, from }) }),
             ),
@@ -389,7 +380,7 @@ export async function syncOverlayIcons(
         return { ok: true, count: 0 };
     }
     try {
-        const answer = parse(
+        const answer = parseObject(
             await Promise.resolve(overlay_icons({ payload: JSON.stringify({ exePath, steamAppId, icons }) })),
         );
         if (!answer) {
@@ -407,7 +398,7 @@ export async function syncOverlayIcons(
 
 export async function removeOverlay(exePath: string): Promise<boolean> {
     try {
-        const answer = parse(await Promise.resolve(overlay_remove({ payload: JSON.stringify({ exePath }) })));
+        const answer = parseObject(await Promise.resolve(overlay_remove({ payload: JSON.stringify({ exePath }) })));
         return answer?.ok === true;
     } catch {
         return false;
@@ -416,7 +407,7 @@ export async function removeOverlay(exePath: string): Promise<boolean> {
 
 export async function testOverlay(exePath: string): Promise<boolean> {
     try {
-        const answer = parse(await Promise.resolve(overlay_test({ payload: JSON.stringify({ exePath }) })));
+        const answer = parseObject(await Promise.resolve(overlay_test({ payload: JSON.stringify({ exePath }) })));
         return answer?.ok === true;
     } catch {
         return false;

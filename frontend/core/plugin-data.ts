@@ -7,6 +7,7 @@
  * These wrappers normalise the backend answers; the panel never parses JSON.
  */
 import { data_clear, data_restore, data_status } from "./backend";
+import { asNumber, asText, parseObject } from "./json";
 
 /** One game folder the plugin has copies for. */
 export type PluginDataGame = {
@@ -39,23 +40,6 @@ export type PluginDataRestoreResult = {
     reason: string;
 };
 
-function parse(value: unknown): Record<string, unknown> | null {
-    try {
-        const raw = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
-        return raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-    } catch {
-        return null;
-    }
-}
-
-function asNumber(value: unknown): number {
-    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-}
-
-function asText(value: unknown): string {
-    return typeof value === "string" ? value : "";
-}
-
 function asGame(value: unknown): PluginDataGame | null {
     if (!value || typeof value !== "object") {
         return null;
@@ -77,7 +61,7 @@ function asGame(value: unknown): PluginDataGame | null {
 /** The plugin data root and one row per game folder; null when the backend cannot answer. */
 export async function pluginDataStatus(): Promise<PluginDataStatus | null> {
     try {
-        const answer = parse(await Promise.resolve(data_status({ payload: "{}" })));
+        const answer = parseObject(await Promise.resolve(data_status({ payload: "{}" })));
         if (!answer || answer.ok !== true) {
             return null;
         }
@@ -95,7 +79,7 @@ export async function pluginDataStatus(): Promise<PluginDataStatus | null> {
 export async function clearPluginData(appid?: number): Promise<PluginDataClearResult> {
     try {
         const payload = typeof appid === "number" && appid > 0 ? { appid } : {};
-        const answer = parse(await Promise.resolve(data_clear({ payload: JSON.stringify(payload) })));
+        const answer = parseObject(await Promise.resolve(data_clear({ payload: JSON.stringify(payload) })));
         if (!answer) {
             return { ok: false, removed: 0, bytes: 0, reason: "invalid-answer" };
         }
@@ -124,7 +108,7 @@ export async function restoreToGoldberg(
         payload.steamAppId = steamAppId;
     }
     try {
-        const answer = parse(await Promise.resolve(data_restore({ payload: JSON.stringify(payload) })));
+        const answer = parseObject(await Promise.resolve(data_restore({ payload: JSON.stringify(payload) })));
         if (!answer) {
             return { ok: false, entries: 0, path: "", backup: "", reason: "invalid-answer" };
         }

@@ -11,12 +11,14 @@
 
 #![allow(non_snake_case)]
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use common::{bump_test_seq, load_overlay, wndproc};
 use windows::core::BOOL;
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::core::w;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDeviceAndSwapChain, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
@@ -29,9 +31,9 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIAdapter, IDXGISwapChain, DXGI_PRESENT, DXGI_SWAP_CHAIN_DESC, DXGI_SWAP_EFFECT_DISCARD,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, PeekMessageW, RegisterClassW, ShowWindow,
+    CreateWindowExW, DispatchMessageW, PeekMessageW, RegisterClassW, ShowWindow,
     TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SW_SHOW, WINDOW_EX_STYLE, WNDCLASSW,
     WS_OVERLAPPEDWINDOW,
 };
@@ -146,41 +148,4 @@ fn main() -> windows::core::Result<()> {
         let _ = (&device, &context);
     }
     Ok(())
-}
-
-fn load_overlay(dir: &Path) {
-    let dll = dir.join("shortcut_news_overlay.dll");
-    let wide: Vec<u16> = dll
-        .as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    match unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())) } {
-        Ok(_) => println!("overlay loaded from {}", dll.display()),
-        Err(error) => println!("overlay load failed: {error}"),
-    }
-}
-
-fn bump_test_seq(dir: &Path) {
-    let path = dir.join("overlay.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        println!("no overlay.json in {}", dir.display());
-        return;
-    };
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        println!("overlay.json is not valid JSON");
-        return;
-    };
-    let next = value.get("testSeq").and_then(|seq| seq.as_u64()).unwrap_or(0) + 1;
-    value["testSeq"] = serde_json::Value::from(next);
-    if let Ok(body) = serde_json::to_string_pretty(&value) {
-        if let Err(error) = std::fs::write(&path, body) {
-            println!("could not bump testSeq: {error}");
-        }
-    }
-}
-
-extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }

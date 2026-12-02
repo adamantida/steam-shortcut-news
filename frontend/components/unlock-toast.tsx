@@ -1,6 +1,6 @@
 import { Focusable } from "@steambrew/client";
-import type { KeyboardEvent } from "react";
-import { useEffect, useState } from "react";
+import type { CSSProperties, KeyboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { openAchievementsPage, openUpdatesPage } from "../core/navigation";
 import {
     BORDER,
@@ -21,6 +21,8 @@ import {
     SURFACE_DEEP,
     SURFACE_RAISED,
     TYPE,
+    createActivationGuard,
+    isActivationKey,
 } from "../core/theme";
 import { playNotificationSound } from "../core/sound";
 import { subscribeToUnlocks, subscribeToUpdates, type UnlockEvent, type UpdateEvent } from "../core/unlocks";
@@ -43,12 +45,39 @@ const TOAST_WIDTH = 360;
 const TOAST_HEIGHT = 96;
 const TOAST_ICON = 56;
 
+/**
+ * The fixed host of the toast card. A3-13: it is rendered even while nothing
+ * is queued, because a live region has to be in the tree before its content
+ * changes or a screen reader may not announce the toast at all.
+ */
+const toastRegionStyle: CSSProperties = {
+    position: "fixed",
+    right: 16,
+    bottom: 16,
+    width: TOAST_WIDTH,
+    maxWidth: "calc(100vw - 32px)",
+    // A3-4: layer 2147483647, above the floating news card (2147482000) and
+    // above Steam's own chrome.
+    zIndex: LAYER.toast,
+    // Only the card takes clicks; the empty region must not cover the page.
+    pointerEvents: "none",
+};
+
+/** Text a screen reader announces without painting it. */
+const visuallyHidden: CSSProperties = {
+    position: "absolute",
+    width: 1,
+    height: 1,
+    margin: -1,
+    padding: 0,
+    overflow: "hidden",
+    clip: "rect(0 0 0 0)",
+    whiteSpace: "nowrap",
+    border: 0,
+};
+
 function cn(...values: Array<string | false | null | undefined>): string {
     return values.filter(Boolean).join(" ");
-}
-
-function isActivationKey(event: KeyboardEvent): boolean {
-    return event.key === "Enter" || event.key === " " || event.key === "Spacebar";
 }
 
 /**
@@ -66,6 +95,13 @@ export function AchievementToastCard(props: {
     const { event, onClick, actionLabel } = props;
     const strings = useAchievementPanelStrings();
     const ui = useUiStrings();
+    // A3-6: one click can arrive as onClick and as onActivate; open it once.
+    const guard = useRef(createActivationGuard());
+    const activate = (): void => {
+        if (onClick && guard.current()) {
+            onClick();
+        }
+    };
     const source = event.achievement.icon || event.achievement.icongray;
     const subtitle = event.source
         ? event.gameName + " · " + strings.local(ui.sourceLabel(event.source))
@@ -75,14 +111,14 @@ export function AchievementToastCard(props: {
         <Focusable
             role="button"
             aria-label={actionLabel ?? ui.openAchievements}
-            onClick={onClick}
-            onActivate={onClick}
+            onClick={activate}
+            onActivate={activate}
             onKeyDown={(event_: KeyboardEvent<HTMLDivElement>) => {
                 if (!onClick || !isActivationKey(event_)) {
                     return;
                 }
                 event_.preventDefault();
-                onClick();
+                activate();
             }}
             style={{
                 position: "relative",
@@ -200,19 +236,26 @@ export function UpdateToastCard(props: {
 }): JSX.Element {
     const { event, onClick, actionLabel } = props;
     const ui = useUiStrings();
+    // A3-6: one click can arrive as onClick and as onActivate; open it once.
+    const guard = useRef(createActivationGuard());
+    const activate = (): void => {
+        if (onClick && guard.current()) {
+            onClick();
+        }
+    };
 
     return (
         <Focusable
             role="button"
             aria-label={actionLabel ?? ui.updates}
-            onClick={onClick}
-            onActivate={onClick}
+            onClick={activate}
+            onActivate={activate}
             onKeyDown={(event_: KeyboardEvent<HTMLDivElement>) => {
                 if (!onClick || !isActivationKey(event_)) {
                     return;
                 }
                 event_.preventDefault();
-                onClick();
+                activate();
             }}
             style={{
                 position: "relative",
@@ -301,6 +344,7 @@ export function UpdateToastCard(props: {
  */
 export function UnlockToastHost(): JSX.Element | null {
     const config = useConfig();
+    const ui = useUiStrings();
     const [items, setItems] = useState<ToastItem[]>([]);
     const [current, setCurrent] = useState<ToastItem | null>(null);
     // The exit class is only added for the last 500ms of a toast's life.
@@ -347,7 +391,9 @@ export function UnlockToastHost(): JSX.Element | null {
     }, [current]);
 
     if (!current) {
-        return null;
+        // A3-13: keep the empty live region mounted, so the first toast is a
+        // content change in an existing region instead of a new region.
+        return <div role="status" aria-live="polite" style={toastRegionStyle} />;
     }
 
     // "+N" counts the notifications waiting behind the one on screen.
@@ -372,22 +418,11 @@ export function UnlockToastHost(): JSX.Element | null {
     };
 
     return (
-        <div
-            role="status"
-            aria-live="polite"
-            style={{
-                position: "fixed",
-                right: 16,
-                bottom: 16,
-                width: TOAST_WIDTH,
-                maxWidth: "calc(100vw - 32px)",
-                // A3-4: layer 2147483647, above the floating news card
-                // (2147482000) and above Steam's own chrome.
-                zIndex: LAYER.toast,
-                pointerEvents: "auto",
-            }}
-        >
-            <div className={cn("scn-toast", exiting && "scn-toast--out")} style={{ position: "relative" }}>
+        <div role="status" aria-live="polite" style={toastRegionStyle}>
+            <div
+                className={cn("scn-toast", exiting && "scn-toast--out")}
+                style={{ position: "relative", pointerEvents: "auto" }}
+            >
                 {current.kind === "unlock" ? (
                     <AchievementToastCard event={current.event} onClick={open} />
                 ) : (
@@ -415,6 +450,8 @@ export function UnlockToastHost(): JSX.Element | null {
                         +{queued}
                     </span>
                 ) : null}
+                {/* A3-13: the visible "+N" is a glyph; say the count in words. */}
+                {queued > 0 ? <span style={visuallyHidden}>{ui.toastQueued(queued)}</span> : null}
             </div>
         </div>
     );

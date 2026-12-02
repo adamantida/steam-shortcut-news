@@ -73,6 +73,7 @@ const SAMPLES = {
     versionUpdateBanner: ["27045800"],
     updateToastTitle: ["Game"],
     updateToastBuild: ["27045800"],
+    toastQueued: [2],
 };
 
 function staticKeys(table) {
@@ -292,6 +293,23 @@ test("the sound library strings describe a folder, not an upload", () => {
     assert.equal("soundCustomLabel" in EN, false);
 });
 
+test("strings no component rendered are gone", () => {
+    // A3-10: these three labels existed in both tables but no surface read them.
+    for (const key of ["allNews", "unknownGame", "fixNoExe"]) {
+        assert.equal(key in EN, false, key + " must not come back to EN");
+        assert.equal(key in RU, false, key + " must not come back to RU");
+    }
+    assert.equal("fixNoExe" in strings.achievementPanelStrings("english"), false, "the panel subset lost fixNoExe too");
+});
+
+test("a queued toast says how many are waiting", () => {
+    // A3-13: the visible "+N" is aria-hidden; this text is what a reader announces.
+    assert.equal(EN.toastQueued(1), "1 more notification waiting");
+    assert.equal(EN.toastQueued(3), "3 more notifications waiting");
+    assert.match(RU.toastQueued(3), /3/);
+    assert.match(RU.toastQueued(3), /очеред/);
+});
+
 test("the key notice names the storage and the only host the key is sent to", () => {
     // A2-9: the UI must say where the key lives and that it leaves only for Steam.
     assert.match(EN.apiKeyStorage, /unencrypted/i);
@@ -336,6 +354,11 @@ test("byte sizes follow the language", () => {
     assert.equal(EN.bytes(2 * 1024 * 1024), "2 MB");
     assert.equal(RU.bytes(1536), "1,5 КБ", "RU uses a comma and Cyrillic units");
     assert.equal(RU.bytes(2 * 1024 * 1024), "2 МБ");
+    assert.equal(EN.bytes(1048570), "1 MB", "rounding into 1024 KB must promote to MB");
+    assert.equal(RU.bytes(1048570), "1 МБ");
+    assert.equal(EN.bytes(1073741823), "1 GB", "rounding into 1024 MB must promote to GB");
+    assert.equal(RU.bytes(1073741823), "1 ГБ");
+    assert.equal(EN.bytes(1023), "1023 B", "a plain byte count keeps its unit");
     assert.equal(EN.bytes(Number.NaN), "0 B", "an unusable size is not invented");
     assert.equal(strings.formatBytes(1536, "russian"), RU.bytes(1536));
     assert.equal(strings.formatBytes(1536, "english"), EN.bytes(1536));

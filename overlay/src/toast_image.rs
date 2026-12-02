@@ -19,8 +19,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1RenderTarget,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -28,6 +27,7 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+use crate::render::{draw_toasts, frame_delta, LruCache, ToastText, ICON_CACHE_CAP};
 use crate::state;
 
 /// One finished frame of the toast layer.
@@ -36,6 +36,41 @@ pub struct ToastImage {
     pub height: u32,
     /// BGRA, premultiplied alpha, `width * height * 4` bytes.
     pub pixels: Vec<u8>,
+}
+
+/// A full frame is 14.7 MB at 2560x1440, so the buffer is recycled instead of
+/// allocated per present: `Drop` returns it here and the next frame reuses it.
+static PIXEL_POOL: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+const PIXEL_POOL_SIZE: usize = 2;
+
+impl Drop for ToastImage {
+    fn drop(&mut self) {
+        let pixels = std::mem::take(&mut self.pixels);
+        if pixels.capacity() == 0 {
+            return;
+        }
+        let mut pool = match PIXEL_POOL.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if pool.len() < PIXEL_POOL_SIZE {
+            pool.push(pixels);
+        }
+    }
+}
+
+fn take_pixel_buffer() -> Vec<u8> {
+    let mut pool = match PIXEL_POOL.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    pool.pop().unwrap_or_default()
+}
+
+/// Copy one frame into the reused buffer in a single pass.
+fn prepare(buffer: &mut Vec<u8>, pixels: &[u8]) {
+    buffer.clear();
+    buffer.extend_from_slice(pixels);
 }
 
 struct Surface {
@@ -48,12 +83,11 @@ struct Painter {
     factory: ID2D1Factory1,
     dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
-    caption: IDWriteTextFormat,
-    title: IDWriteTextFormat,
-    small: IDWriteTextFormat,
+    /// The three DirectWrite formats and the laid-out toast text.
+    text: ToastText,
     /// Decoded achievement icons, keyed by path. It has to outlive a single
     /// frame: a present must never redraw by re-decoding a PNG from disk.
-    icons: HashMap<PathBuf, ID2D1Bitmap>,
+    icons: LruCache<PathBuf, ID2D1Bitmap>,
     /// Bottom offset of every toast on screen, keyed by its creation time.
     /// It lives here so the D3D12 path reflows exactly like the D3D11 one.
     offsets: HashMap<Instant, f32>,
@@ -101,17 +135,13 @@ impl Painter {
         let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let caption = crate::render::make_format(&dwrite, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let title = crate::render::make_format(&dwrite, 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let small = crate::render::make_format(&dwrite, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let text = ToastText::new(&dwrite)?;
         Ok(Self {
             factory,
             dwrite,
             wic,
-            caption,
-            title,
-            small,
-            icons: HashMap::new(),
+            text,
+            icons: LruCache::new(ICON_CACHE_CAP),
             offsets: HashMap::new(),
             last_frame: None,
             surface: None,
@@ -125,7 +155,7 @@ impl Painter {
         height: u32,
     ) -> Option<ToastImage> {
         let now = Instant::now();
-        let dt = crate::render::frame_delta(self.last_frame, now);
+        let dt = frame_delta(self.last_frame, now);
         self.last_frame = Some(now);
         if self.surface.as_ref().map(|surface| surface.size) != Some((width, height)) {
             self.surface = None;
@@ -137,16 +167,14 @@ impl Painter {
                 }
             }
         }
-        // Refresh the surface before splitting the borrow: this way `surface`
-        // and `icons` are two independent field borrows of `self`.
+        // Refresh the surface before splitting the borrow: this way `surface`,
+        // `icons` and `text` are independent field borrows of `self`.
         let Painter {
             surface,
             icons,
+            text,
             offsets,
             dwrite,
-            caption,
-            title,
-            small,
             wic,
             ..
         } = self;
@@ -159,12 +187,10 @@ impl Painter {
             b: 0.0,
             a: 0.0,
         }));
-        crate::render::draw_toasts(
+        draw_toasts(
             dwrite,
             &surface.target,
-            caption,
-            title,
-            small,
+            text,
             icons,
             wic,
             toasts,
@@ -194,7 +220,8 @@ impl Painter {
         }
         let needed = (stride as usize).checked_mul(height as usize)?;
         let length = (buffer_size as usize).min(needed);
-        let pixels = std::slice::from_raw_parts(pointer, length).to_vec();
+        let mut pixels = take_pixel_buffer();
+        prepare(&mut pixels, std::slice::from_raw_parts(pointer, length));
 
         Some(ToastImage {
             width,
@@ -231,5 +258,29 @@ impl Painter {
             bitmap,
             size: (width, height),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prepare;
+
+    #[test]
+    fn the_pixel_buffer_is_reused_between_frames() {
+        let mut buffer = Vec::new();
+        prepare(&mut buffer, &[1u8; 128]);
+        let capacity = buffer.capacity();
+        assert_eq!(buffer.len(), 128);
+        prepare(&mut buffer, &[2u8; 128]);
+        assert_eq!(
+            buffer.capacity(),
+            capacity,
+            "the same size must not allocate again"
+        );
+        assert_eq!(buffer.len(), 128);
+        assert!(buffer.iter().all(|byte| *byte == 2));
+        prepare(&mut buffer, &[3u8; 32]);
+        assert_eq!(buffer.len(), 32, "a shorter frame truncates");
+        assert_eq!(buffer.capacity(), capacity);
     }
 }

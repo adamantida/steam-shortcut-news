@@ -9,6 +9,9 @@ node_modules/
 build/
 *.zip
 
+# Local test notes kept by the maintainer (absolute game paths; never commit)
+NEXT.txt
+
 overlay/target/
 overlay-demo/
 

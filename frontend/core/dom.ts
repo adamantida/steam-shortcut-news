@@ -21,6 +21,57 @@ const MIN_PLACEHOLDER_WIDTH = 240;
 const MIN_PLACEHOLDER_HEIGHT = 60;
 const MAX_PLACEHOLDER_TEXT = 600;
 
+/** A cached miss is re-checked after this long even when no mutation was seen. */
+const SCAN_MAX_AGE_MS = 10_000;
+
+type PlaceholderScan = {
+    /** Set by the observer; a clean scan is reused until the DOM changes. */
+    dirty: boolean;
+    /** Epoch milliseconds of the last full scan. */
+    scannedAt: number;
+    /** Kept referenced so the browser does not collect the observer. */
+    observer: MutationObserver | null;
+};
+
+const scans = new WeakMap<Document, PlaceholderScan>();
+
+/**
+ * The placement watcher polls every 2 s, but the page only changes when Steam
+ * adds or replaces nodes. Remember a clean scan and rescan on the next mutation
+ * (or after a bounded age), instead of measuring every div on every tick.
+ */
+function scanState(doc: Document): PlaceholderScan | null {
+    if (typeof MutationObserver === "undefined" || !doc.documentElement) {
+        return null;
+    }
+    const known = scans.get(doc);
+    if (known) {
+        return known;
+    }
+    const state: PlaceholderScan = { dirty: true, scannedAt: 0, observer: null };
+    try {
+        const observer = new MutationObserver(() => {
+            state.dirty = true;
+        });
+        observer.observe(doc.documentElement, { childList: true, subtree: true });
+        state.observer = observer;
+    } catch {
+        return null;
+    }
+    scans.set(doc, state);
+    return state;
+}
+
+function markScanDirty(doc: Document | null | undefined): void {
+    if (!doc) {
+        return;
+    }
+    const state = scans.get(doc);
+    if (state) {
+        state.dirty = true;
+    }
+}
+
 /** Facts about one element, collected outside the pure predicate (frozen in docs/CONTRACTS-0.2.0.md). */
 export type PlaceholderMetrics = {
     width: number;
@@ -115,6 +166,11 @@ export function findPlaceholder(doc: Document): HTMLElement | null {
             return marked;
         }
 
+        const scan = scanState(doc);
+        if (scan && !scan.dirty && Date.now() - scan.scannedAt < SCAN_MAX_AGE_MS) {
+            return null;
+        }
+
         const view = doc.defaultView ?? null;
         let best: HTMLElement | null = null;
         let bestArea = 0;
@@ -134,6 +190,10 @@ export function findPlaceholder(doc: Document): HTMLElement | null {
             }
         }
 
+        if (scan) {
+            scan.dirty = false;
+            scan.scannedAt = Date.now();
+        }
         return best;
     } catch {
         // a page that is being torn down can throw while walking it
@@ -177,6 +237,8 @@ export function unmarkPlaceholder(element: HTMLElement | null | undefined): void
     try {
         element.removeAttribute(HOST_ATTRIBUTE);
         removeHostStyleIfUnused(element.ownerDocument);
+        // The box is available again even when it never left the DOM.
+        markScanDirty(element.ownerDocument);
     } catch (error) {
         report("could not restore the placeholder", error);
     }
@@ -192,6 +254,7 @@ export function restorePlaceholders(doc: Document | null | undefined): void {
             node.removeAttribute(HOST_ATTRIBUTE);
         }
         doc.getElementById(HOST_STYLE_ID)?.remove();
+        markScanDirty(doc);
     } catch {
         // the window may already be gone
     }

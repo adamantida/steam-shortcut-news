@@ -38,7 +38,6 @@ function assertFunctions(module, name, exports) {
 test("api.ts loads through the resolver", () => {
     assertFunctions(api, "api", [
         "getContext",
-        "fetchContext",
         "clearApiCaches",
         "fetchNews",
         "fetchOwnedGames",
@@ -73,7 +72,7 @@ test("resolve.ts loads through the resolver", () => {
 });
 
 test("context.ts loads through the resolver", () => {
-    assertFunctions(context, "context", ["getContext", "fetchContext", "clearContextCache"]);
+    assertFunctions(context, "context", ["getContext", "clearContextCache"]);
 });
 
 test("library.ts loads through the resolver", () => {

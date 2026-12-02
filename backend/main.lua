@@ -4,6 +4,9 @@ local fs = require("fs")
 local json = require("json")
 
 local steam = require("steam")
+-- One redaction implementation for both modules: steam.lua owns the secret
+-- patterns and every main.lua log line goes through the same helper.
+local redact = steam.redact
 local emulators = require("emulators")
 local base64 = require("base64")
 local data = require("data")
@@ -16,22 +19,6 @@ do
     if called and type(module) == "table" then
         utils = module
     end
-end
-
-local SECRET_NAMES = { "key", "access_token", "token" }
-
----Remove secret values from anything that reaches the plugin log.
----Covers query strings (key=..., access_token=...) and key/value or JSON
----forms ("token": "...").
----@param value any
----@return string
-local function redact(value)
-    local text = tostring(value or "")
-    for _, name in ipairs(SECRET_NAMES) do
-        text = string.gsub(text, "([?&]" .. name .. "=)[^&%s\"']*", "%1REDACTED")
-        text = string.gsub(text, "(%f[%w]" .. name .. "\"?%s*[:=]%s*\"?)[^&%s\",}]*", "%1REDACTED")
-    end
-    return text
 end
 
 ---Frontend callables may pass either a bare value or a table with one field.
@@ -264,7 +251,7 @@ function read_emulator_achievements(request)
 
     local called, response = pcall(emulators.read, appid)
     if not called or type(response) ~= "table" then
-        logger:error("[shortcut-news] read_emulator_achievements failed")
+        logger:error("[shortcut-news] read_emulator_achievements failed: " .. redact(tostring(response)))
         return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
     end
 
@@ -298,7 +285,7 @@ function emulator_stamp(request)
 
     local called, response = pcall(emulators.stamp, appid)
     if not called or type(response) ~= "table" then
-        logger:error("[shortcut-news] emulator_stamp failed")
+        logger:error("[shortcut-news] emulator_stamp failed: " .. redact(tostring(response)))
         return json.encode(empty)
     end
 
@@ -783,6 +770,36 @@ local function find_emulator_dll(exe_dir)
     return nil
 end
 
+---Which emulator proves it owns this folder: the steam_emu.ini banner (rune,
+---codex), its steam_settings store (settings) or a GOG Galaxy build (gog). The
+---GOG flag is returned separately because the probe reports a settings folder
+---before a Galaxy64.dll, while the schema writer refuses a GOG build even when
+---a steam_settings folder is also present.
+---@param dir string|nil
+---@return string, boolean
+local function detect_emulator_kind(dir)
+    if type(dir) ~= "string" or dir == "" then
+        return "", false
+    end
+    local ini = path_join(dir, "steam_emu.ini")
+    if path_exists(ini) then
+        local ini_text = read_text(ini) or ""
+        if string.find(ini_text, "RUNE") then
+            return "rune", false
+        elseif string.find(ini_text, "CODEX") then
+            return "codex", false
+        end
+    end
+    local gog = path_exists(path_join(dir, "Galaxy64.dll"))
+    if path_exists(path_join(dir, "steam_settings")) then
+        return "settings", gog
+    end
+    if gog then
+        return "gog", true
+    end
+    return "", false
+end
+
 ---Explain how a shortcut's game talks to the local emulator and what is missing
 ---for achievements. Read-only: nothing is created or changed here.
 ---@param payload string JSON { shortcutAppId, steamAppId, exePath }
@@ -880,26 +897,7 @@ function emulator_probe(payload)
     -- file next to them is useless and must not be offered.
     local dll_kind = ""
     if dll_path then
-        local probe_dir = path_dirname(dll_path) or exe_dir
-        -- steam_emu.ini alone is used by several emulators; only its RUNE/CODEX
-        -- banner proves which one owns the folder.
-        local ini = path_join(probe_dir, "steam_emu.ini")
-        if path_exists(ini) then
-            local ini_text = read_text(ini) or ""
-            if string.find(ini_text, "RUNE") then
-                dll_kind = "rune"
-            elseif string.find(ini_text, "CODEX") then
-                dll_kind = "codex"
-            end
-        end
-        if dll_kind == "" and path_exists(path_join(probe_dir, "steam_settings")) then
-            dll_kind = "settings"
-        end
-        -- A GOG build ships the genuine Valve steam_api64.dll next to Galaxy64.dll;
-        -- it never calls Steam achievements, so it must not look like an emulator.
-        if dll_kind == "" and path_exists(path_join(probe_dir, "Galaxy64.dll")) then
-            dll_kind = "gog"
-        end
+        dll_kind = detect_emulator_kind(path_dirname(dll_path) or exe_dir)
     end
 
     -- Evidence that this folder belongs to an emulator setup: real progress, a
@@ -1007,21 +1005,14 @@ function emulator_write_schema(payload)
     local dll_dir = path_dirname(dll_path) or exe_dir
 
     -- RUNE and CODEX read achievement names from the game, not from a file next
-    -- to them; writing a schema there would only add clutter.
-    local schema_kind = ""
-    local schema_ini = path_join(dll_dir, "steam_emu.ini")
-    if path_exists(schema_ini) then
-        local ini_text = read_text(schema_ini) or ""
-        if string.find(ini_text, "RUNE") then
-            schema_kind = "rune"
-        elseif string.find(ini_text, "CODEX") then
-            schema_kind = "codex"
-        end
-    end
-    if schema_kind ~= "" then
+    -- to them; writing a schema there would only add clutter. A GOG build ships
+    -- the genuine Valve steam_api64.dll next to Galaxy64.dll and never calls
+    -- Steam achievements.
+    local schema_kind, gog_build = detect_emulator_kind(dll_dir)
+    if schema_kind == "rune" or schema_kind == "codex" then
         return json.encode({ ok = false, reason = "emulator-ignores-schema", emulator = schema_kind })
     end
-    if path_exists(path_join(dll_dir, "Galaxy64.dll")) then
+    if gog_build then
         return json.encode({ ok = false, reason = "gog-build" })
     end
 
@@ -1483,9 +1474,6 @@ local function overlay_app_ids(request)
     return ids
 end
 
----Report whether the in-process overlay is installed for one game.
----@param payload string JSON { exePath: string }
----@return string JSON
 ---Steam CDN hosts the overlay may download achievement art from.
 local ICON_HOSTS = {
     "shared.fastly.steamstatic.com",
@@ -1543,14 +1531,25 @@ local function overlay_icons_manifest_path(load_dir)
     return path_join(load_dir, "icons.json")
 end
 
----Count cached icon files without loading them.
+---Count cached icon files without loading them. The overlay writes the cache
+---flat (icons\<name>.<ext>), so the non-recursive listing is enough; the
+---recursive one stays as the fallback for clients without fs.list.
 ---@param dir string
 ---@return number
 local function count_icon_files(dir)
-    if not path_exists(dir) or type(fs.list_recursive) ~= "function" then
+    if not path_exists(dir) then
         return 0
     end
-    local called, entries = pcall(fs.list_recursive, dir)
+    local lister = nil
+    if type(fs.list) == "function" then
+        lister = fs.list
+    elseif type(fs.list_recursive) == "function" then
+        lister = fs.list_recursive
+    end
+    if not lister then
+        return 0
+    end
+    local called, entries = pcall(lister, dir)
     if not called or type(entries) ~= "table" then
         return 0
     end
@@ -1655,6 +1654,9 @@ function overlay_icons(payload)
     return json.encode({ ok = true, count = count, path = manifest_path })
 end
 
+---Report whether the in-process overlay is installed for one game.
+---@param payload string JSON { exePath: string }
+---@return string JSON
 function overlay_status(payload)
     local request = decode_payload(payload)
     if type(request) ~= "table" then
@@ -1978,6 +1980,22 @@ function overlay_migrate_achievements(payload)
     return json.encode(result)
 end
 
+---The 0.9.1 mirror cleanup is a one-time migration: both prunes walk the whole
+---data root, so run them once per backend session instead of on every panel
+---call. A missing %APPDATA% does not consume the one shot.
+local cleanup_done = false
+local function cleanup_once()
+    if cleanup_done then
+        return
+    end
+    if not data.root() then
+        return
+    end
+    cleanup_done = true
+    data.prune_mirrors()
+    data.prune_games()
+end
+
 ---The sound library: what is in %APPDATA%\shcut-news\sounds, which one is
 ---selected and the folder path for the settings panel. Seeding and the 0.9.1
 ---upload migration run before the listing.
@@ -1993,10 +2011,9 @@ local function sound_list_body(payload)
         return json.encode({ ok = false, reason = "no-appdata" })
     end
 
-    -- Also run the one-time 0.9.1 mirror cleanup here: a user who only opens
-    -- the sound settings should not keep the stale files either.
-    data.prune_mirrors()
-    data.prune_games()
+    -- A user who only opens the sound settings still gets the one-time 0.9.1
+    -- mirror cleanup; cleanup_once runs it once per backend session.
+    cleanup_once()
 
     local source = overlay_source_dir()
     local source_sounds = source and path_join(source, "sounds") or nil
@@ -2111,10 +2128,9 @@ local function data_status_body(payload)
         return json.encode({ ok = false, reason = "no-appdata" })
     end
 
-    -- One-time cleanup of the 0.9.1 mirrors, then drop the folders they leave
-    -- behind. Both are no-ops on a clean 0.9.2 install.
-    data.prune_mirrors()
-    data.prune_games()
+    -- One-time cleanup of the 0.9.1 mirrors and the folders they leave behind;
+    -- cleanup_once runs it once per backend session.
+    cleanup_once()
 
     local games = data.games()
     local total = 0

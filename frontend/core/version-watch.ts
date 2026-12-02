@@ -9,6 +9,7 @@
 import { fetchPatchNotes } from "./api";
 import { version_get, version_list, version_set } from "./backend";
 import { debugLog, reportError } from "./debug";
+import { asNumber, asText, parseObject } from "./json";
 import { getAppName } from "./library";
 import { loadMapping } from "./store";
 import { emitUpdate, type UpdateEvent } from "./unlocks";
@@ -24,23 +25,6 @@ export type VersionPatch = {
     checkedAt?: number;
     notifiedBuild?: string;
 };
-
-function parse(value: unknown): Record<string, unknown> | null {
-    try {
-        const raw = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
-        return raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-    } catch {
-        return null;
-    }
-}
-
-function asText(value: unknown): string {
-    return typeof value === "string" ? value : "";
-}
-
-function asNumber(value: unknown): number {
-    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-}
 
 /** One stored record; null when the answer has no usable AppID. */
 function asRecord(value: unknown): VersionRecord | null {
@@ -67,7 +51,7 @@ export async function readVersion(appid: number): Promise<VersionRecord | null> 
         return null;
     }
     try {
-        const answer = parse(await Promise.resolve(version_get({ payload: JSON.stringify({ appid }) })));
+        const answer = parseObject(await Promise.resolve(version_get({ payload: JSON.stringify({ appid }) })));
         if (!answer || answer.ok !== true) {
             return null;
         }
@@ -80,7 +64,7 @@ export async function readVersion(appid: number): Promise<VersionRecord | null> 
 /** Every stored version record, or null when the backend cannot answer. */
 export async function readVersionList(): Promise<VersionRecord[] | null> {
     try {
-        const answer = parse(await Promise.resolve(version_list({ payload: "{}" })));
+        const answer = parseObject(await Promise.resolve(version_list({ payload: "{}" })));
         if (!answer || answer.ok !== true || !Array.isArray(answer.versions)) {
             return null;
         }
@@ -104,7 +88,7 @@ export async function saveVersion(appid: number, patch: VersionPatch): Promise<b
     }
     try {
         const payload = { appid, ...patch };
-        const answer = parse(await Promise.resolve(version_set({ payload: JSON.stringify(payload) })));
+        const answer = parseObject(await Promise.resolve(version_set({ payload: JSON.stringify(payload) })));
         return answer !== null && answer.ok === true;
     } catch {
         return false;
