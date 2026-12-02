@@ -307,7 +307,7 @@ function Assert-SinglePluginFolder {
     Write-Host "Keep exactly one folder named '$PluginName' and delete or rename the others, then run this script again."
     Write-Host "A leftover copy from an older installer (for example '$PluginName.old') can be deleted once you have checked that the folder you keep is the right one."
     Write-Host "The installer keeps its staging, swap and rollback folders outside '$PluginsPath' now ('$BackupPath' holds the rollback backup), so none of them belongs in the plugin folder."
-    Fail 'The plugin folder is in an unsafe state, so nothing was installed. Fix the folders above and run this script again.'
+    Fail 'The plugin folder is in an unsafe state, so nothing was changed. Fix the folders above and run this script again.'
 }
 
 function Restore-InterruptedRun {
