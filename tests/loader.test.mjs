@@ -40,6 +40,7 @@ test("api.ts loads through the resolver", () => {
         "getContext",
         "clearApiCaches",
         "fetchNews",
+        "fetchStoreNews",
         "fetchOwnedGames",
         "fetchSchema",
         "fetchPlayerStats",

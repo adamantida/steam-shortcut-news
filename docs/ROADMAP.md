@@ -5,7 +5,18 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.16
+## Current: 0.9.17
+
+0.9.17 moves the news list onto the store's own partner-events feed (#103), so
+every post finally has its own picture, update posts carry the publisher's
+version line, and the feed mixes news and updates the way the store does. A game
+without store events falls back to the localized Steam news feed. It also fixes
+three bugs: a numeric build typed into "your version" is now compared as that
+build instead of the latest one, the game-page card keeps its hook order across
+page changes (React #300), and Refresh retries the cache clear once before
+reporting a failure. The wrench on update rows is vertically centred.
+
+## Previous: 0.9.16
 
 0.9.16 redesigns the news list after Steam's own store feed (#101): one date
 header per day, each post with its own picture (a post without one is a text

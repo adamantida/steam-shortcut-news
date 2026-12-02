@@ -34,6 +34,7 @@ const overlay = await load("../frontend/core/overlay.ts");
 const layout = await load("../frontend/core/steam-layout.ts");
 const cardUpdatesModule = await load("../frontend/core/card-updates.ts");
 const newsGroupModule = await load("../frontend/core/news-group.ts");
+const versionModule = await load("../frontend/core/version.ts");
 
 // Runtime modules: the loader maps their extensionless imports and the Steam aliases.
 const api = await load("../frontend/core/api.ts");
@@ -3120,6 +3121,108 @@ test("cardUpdates answers an empty news list when nothing is available", () => {
     assert.equal(result.source, "news");
     assert.deepEqual(result.items, []);
 });
+
+/* ------------------------------------------------------------------ */
+/* store news feed (#103)                                             */
+/* ------------------------------------------------------------------ */
+
+const EVENT_HASH = "abc123.png";
+const EVENT_CAPSULE = "def456.png";
+
+function storeEventsPayload() {
+    return {
+        events: [
+            {
+                gid: "509604049186719430",
+                event_name: "Hotfix #36 Now Live!",
+                event_type: 12,
+                rtime32_start_time: 1774536120,
+                jsondata: JSON.stringify({
+                    localized_title_image: EVENT_HASH + ",,,,",
+                    localized_capsule_image: EVENT_CAPSULE + ",,,,",
+                    localized_subtitle: "Version Number: 4.1.1.7209685,,,,",
+                }),
+                announcement_body: { clanid: 35190511, body: "[p]Hello[/p]" },
+            },
+            {
+                gid: "519731440617783386",
+                event_name: "Community Update",
+                event_type: 28,
+                rtime32_start_time: 1774000000,
+                jsondata: JSON.stringify({ localized_capsule_image: EVENT_CAPSULE + ",,,," }),
+                announcement_body: { clanid: 35190511, body: "Hi" },
+            },
+            { gid: "skip", event_name: "", event_type: 12, announcement_body: {} },
+        ],
+    };
+}
+
+test("fetchStoreNews maps the store feed with pictures, kind and version", async () => {
+    resetCallables();
+    const seen = [];
+    setCallable("api_get", async (args) => {
+        seen.push(args.url);
+        return okEnvelope(storeEventsPayload());
+    });
+    const items = await api.fetchStoreNews(1086940, "russian", 5);
+    assert.equal(items.error, null);
+    assert.equal(items.data.length, 2);
+    assert.ok(seen[0].includes("/events/ajaxgetpartnereventspageable/"));
+    assert.ok(seen[0].includes("appid=1086940"));
+    assert.ok(seen[0].includes("count=5"));
+
+    const update = items.data[0];
+    assert.equal(update.gid, "509604049186719430");
+    assert.equal(update.title, "Hotfix #36 Now Live!");
+    assert.equal(update.kind, "update");
+    assert.equal(update.version, "Version Number: 4.1.1.7209685");
+    assert.equal(update.image, "https://clan.akamai.steamstatic.com/images/35190511/" + EVENT_HASH);
+    assert.ok(update.url.includes("/news/app/1086940/view/509604049186719430"));
+
+    const news = items.data[1];
+    assert.equal(news.kind, "news");
+    assert.equal(news.version, undefined);
+    assert.equal(news.image, "https://clan.akamai.steamstatic.com/images/35190511/" + EVENT_CAPSULE);
+});
+
+test("fetchStoreNews falls back to the localized Steam feed when the store has no events", async () => {
+    resetCallables();
+    const seen = [];
+    setCallable("api_get", async (args) => {
+        seen.push(args.url);
+        if (args.url.includes("/events/ajaxgetpartnereventspageable/")) {
+            return okEnvelope({ events: [] });
+        }
+        return okEnvelope({ appnews: { newsitems: [{ gid: "1", title: "Fallback", url: "u", contents: "", date: 1, feedname: "steam", feedlabel: "Community" }] } });
+    });
+    const items = await api.fetchStoreNews(1086940, "english", 5);
+    assert.equal(items.error, null);
+    assert.equal(items.data.length, 1);
+    assert.equal(items.data[0].title, "Fallback");
+    assert.ok(seen.some((url) => url.includes("/ISteamNews/GetNewsForApp/")));
+});
+
+test("buildIdForLabel treats a numeric label as the build and a version as the latest build", () => {
+    const buildIdForLabel = exported(versionModule, "buildIdForLabel");
+    assert.equal(buildIdForLabel("22885603", "26790492", ""), "22885603");
+    assert.equal(buildIdForLabel("1.5.26", "26790492", ""), "26790492");
+    assert.equal(buildIdForLabel("", "", "11111111"), "11111111");
+});
+
+test("clearApiCaches retries once when the bridge rejects the first call", async () => {
+    resetCallables();
+    let calls = 0;
+    setCallable("cache_clear", async () => {
+        calls += 1;
+        if (calls === 1) {
+            throw new Error("bridge is warming up");
+        }
+        return 0;
+    });
+    assert.equal(await api.clearApiCaches(), true);
+    assert.equal(calls, 2);
+});
+
 
 /* ------------------------------------------------------------------ */
 /* news date groups (#101)                                            */

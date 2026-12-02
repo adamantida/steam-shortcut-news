@@ -1,6 +1,6 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { clearApiCaches, fetchAppDetails, fetchNews, fetchPatchNotes } from "../core/api";
+import { clearApiCaches, fetchAppDetails, fetchPatchNotes, fetchStoreNews } from "../core/api";
 import { debugLog, warn } from "../core/debug";
 import type { ApiFailure } from "../core/errors";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
@@ -9,7 +9,7 @@ import { loadSeen, markSeen, newestEntry, unreadGids, type SeenEntry } from "../
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { patchNoteToNewsItem, type PatchNote } from "../core/rss";
 import { takeSelection, takeTab } from "../core/selection";
-import { formatVersionLabel, latestBuildOf, versionState, type VersionRecord } from "../core/version";
+import { buildIdForLabel, formatVersionLabel, latestBuildOf, versionState, type VersionRecord } from "../core/version";
 import { readVersion as readVersionRecord, saveVersion as saveVersionRecord } from "../core/version-watch";
 import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
 import { loadMapping, saveMapping } from "../core/store";
@@ -498,7 +498,7 @@ export function ShortcutNewsPage(): JSX.Element {
 
         setNewsLoading(true);
         void (async () => {
-            const result = await fetchNews(selectedSteamAppId, config.language);
+            const result = await fetchStoreNews(selectedSteamAppId, config.language);
             if (token !== newsToken.current) {
                 return;
             }
@@ -843,7 +843,11 @@ export function ShortcutNewsPage(): JSX.Element {
         setVersionBusy(true);
         // Saving marks "the build I run": the newest known one, or the previous
         // choice when SteamDB could not answer this time.
-        const buildId = latestBuild ? latestBuild.buildId : savedVersion ? savedVersion.buildId : "";
+        const buildId = buildIdForLabel(
+            versionDraft,
+            latestBuild ? latestBuild.buildId : "",
+            savedVersion ? savedVersion.buildId : "",
+        );
         const now = Math.floor(Date.now() / 1000);
         const label = versionDraft.trim();
         const ok = await saveVersionRecord(runAppid, { label, buildId, checkedAt: now });

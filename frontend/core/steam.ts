@@ -7,6 +7,8 @@ export const SHORTCUT_APP_TYPE = 1073741824;
 /** Shortcut AppIDs carry the high bit; real store AppIDs stay below it. */
 export const SHORTCUT_APPID_FLOOR = 2147483648;
 
+export type NewsKind = "news" | "update";
+
 export type NewsItem = {
     gid: string;
     title: string;
@@ -16,6 +18,12 @@ export type NewsItem = {
     feedname: string;
     feedlabel: string;
     tags?: string[];
+    /** Store feed: the post's own picture, already a full URL. */
+    image?: string;
+    /** Store feed: an update/changelog post rather than a news announcement. */
+    kind?: NewsKind;
+    /** Store feed: the publisher's version line, e.g. "Version Number: 4.1.1.7209685". */
+    version?: string;
 };
 
 export type Achievement = {
