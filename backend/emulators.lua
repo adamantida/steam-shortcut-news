@@ -313,7 +313,7 @@ local function candidate_before(left, right)
     return PRIORITY[left.key] < PRIORITY[right.key]
 end
 
-local function build(appid)
+local function build(appid, preferred)
     local candidates = {}
     for _, store in ipairs(STORES) do
         local called, candidate = pcall(read_store, store, appid)
@@ -328,9 +328,20 @@ local function build(appid)
         return empty_result()
     end
 
-    -- Known file times sort first (newest wins); unknown times fall back to the
+    -- The running emulator's store wins when it has data: a GSE game whose
+    -- Goldberg folder happens to be newer must not be read from Goldberg.
+    -- Known file times sort next (newest wins); unknown times fall back to the
     -- fixed store priority, so the winner stays deterministic.
-    table.sort(candidates, candidate_before)
+    table.sort(candidates, function(left, right)
+        if preferred then
+            local left_preferred = left.key == preferred and (tonumber(left.entries) or 0) > 0
+            local right_preferred = right.key == preferred and (tonumber(right.entries) or 0) > 0
+            if left_preferred ~= right_preferred then
+                return left_preferred
+            end
+        end
+        return candidate_before(left, right)
+    end)
 
     local best = candidates[1]
     local sources = {}
@@ -434,25 +445,26 @@ end
 ---Never throws: unreadable or malformed stores simply produce no entries.
 ---@param appid number|string
 ---@return table { source = string, entries = number, earned = table, sources = table }
-function M.read(appid)
+function M.read(appid, preferred)
     local identifier = normalize_appid(appid)
     if not identifier then
         return empty_result()
     end
 
     local current = os.time()
-    local hit = cache[identifier]
+    local cache_key = identifier .. "|" .. tostring(preferred or "")
+    local hit = cache[cache_key]
     if hit and hit.expires > current then
         return copy_result(hit.value)
     end
 
-    local called, value = pcall(build, identifier)
+    local called, value = pcall(build, identifier, preferred)
     if not called or type(value) ~= "table" then
         debug_log("could not read emulator stores")
         value = empty_result()
     end
 
-    cache[identifier] = { value = value, expires = current + CACHE_TTL }
+    cache[cache_key] = { value = value, expires = current + CACHE_TTL }
     return copy_result(value)
 end
 

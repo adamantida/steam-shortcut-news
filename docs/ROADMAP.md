@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.12
+## Current: 0.9.13
+
+0.9.13 fixes the "plugin copy" block on GSE games. Some GSE builds have no
+`load_dlls` marker, so the plugin reported the game as Goldberg: the restore
+label was wrong and a restore would have written into the Goldberg store while
+the game reads GSE. The emulator is now detected from the DLL's store path
+string, the read prefers the running emulator's store over a newer foreign one,
+and a plugin copy on the real AppID no longer stops the panel from checking the
+shortcut AppID store.
+
+## Previous: 0.9.12
 
 0.9.12 fixes the label on the "plugin copy" block: it always said "Restore to
 Goldberg" even when the game runs GSE. The button and the hint now name the
