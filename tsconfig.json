@@ -11,6 +11,7 @@
         "esModuleInterop": true,
         "noImplicitReturns": true,
         "noImplicitThis": true,
+        "strict": true,
         "noImplicitAny": true,
         "allowSyntheticDefaultImports": true,
         "skipLibCheck": true,
