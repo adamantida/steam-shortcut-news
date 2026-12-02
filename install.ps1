@@ -30,18 +30,33 @@
     more than one steam-shortcut-news* folder, or a single one under a different
     name, and prints the exact paths.
 
-    Steam must be closed while the files are replaced.
+    With -Uninstall it removes only that one plugin folder and keeps the
+    plugin's data root %APPDATA%\shcut-news (the sound library, the achievement
+    copies and the saved versions); -PurgeData deletes that folder too. It never
+    touches a game folder: the per-game overlay files are removed from the panel.
+
+    Steam must be closed while the files are replaced or removed.
 
 .PARAMETER SteamPath
     The Steam installation folder. Default: C:\Program Files (x86)\Steam
 
 .PARAMETER Force
-    Install even if Steam is running.
+    Install or uninstall even if Steam is running.
 
 .PARAMETER DryRun
     Print every path and every action without changing anything. Works while
     Steam is running, does not build the plugin and needs no build output. Exit
     code 1 means a real run would stop at the same point.
+
+.PARAMETER Uninstall
+    Remove the installed plugin instead of installing it. Only
+    <Steam>\millennium\plugins\steam-shortcut-news is deleted; per-game overlay
+    files and game folders are left alone. The data root %APPDATA%\shcut-news is
+    kept.
+
+.PARAMETER PurgeData
+    With -Uninstall, also delete %APPDATA%\shcut-news (the sound library,
+    achievement copies and saved versions). Only valid with -Uninstall.
 
 .EXAMPLE
     .\install.ps1
@@ -51,12 +66,17 @@
 
 .EXAMPLE
     .\install.ps1 -DryRun
+
+.EXAMPLE
+    .\install.ps1 -Uninstall -PurgeData
 #>
 [CmdletBinding()]
 param(
     [string]$SteamPath = 'C:\Program Files (x86)\Steam',
     [switch]$Force,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Uninstall,
+    [switch]$PurgeData
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,6 +105,10 @@ function Fail {
 function Write-Planned {
     param([string]$Text)
     Write-Host "  would $Text" -ForegroundColor DarkGray
+}
+
+if ($PurgeData -and (-not $Uninstall)) {
+    Fail '-PurgeData only applies with -Uninstall. Nothing was changed.'
 }
 
 function Invoke-Pnpm {
@@ -283,7 +307,7 @@ function Assert-SinglePluginFolder {
     Write-Host "Keep exactly one folder named '$PluginName' and delete or rename the others, then run this script again."
     Write-Host "A leftover copy from an older installer (for example '$PluginName.old') can be deleted once you have checked that the folder you keep is the right one."
     Write-Host "The installer keeps its staging, swap and rollback folders outside '$PluginsPath' now ('$BackupPath' holds the rollback backup), so none of them belongs in the plugin folder."
-    Fail 'The plugin folder is in an unsafe state, so nothing was installed. Fix the folders above and run this script again.'
+    Fail 'The plugin folder is in an unsafe state, so nothing was changed. Fix the folders above and run this script again.'
 }
 
 function Restore-InterruptedRun {
@@ -408,14 +432,68 @@ function Restore-PreviousInstall {
     Fail "$Reason The previous install, if any, is unchanged and the staged copy was removed."
 }
 
-Write-Host 'Shortcut News installer' -ForegroundColor White
+function Remove-InstalledPlugin {
+    param(
+        [string]$PluginPath,
+        [string]$DataRoot
+    )
+
+    Write-Step 'Removing the plugin folder'
+    if (Test-Path -LiteralPath $PluginPath -PathType Container) {
+        if ($script:DryRunMode) {
+            Write-Planned "remove '$PluginPath'"
+        } else {
+            try {
+                Remove-Item -LiteralPath $PluginPath -Recurse -Force
+                Write-Host "  removed '$PluginPath'"
+            } catch {
+                Fail "Could not remove '$PluginPath': $($_.Exception.Message). Close Steam, then try again; if it keeps failing, run PowerShell as Administrator."
+            }
+        }
+    } else {
+        Write-Host "  '$PluginPath' does not exist, so there is nothing to remove"
+    }
+
+    if ($PurgeData) {
+        if ($DataRoot -and (Test-Path -LiteralPath $DataRoot -PathType Container)) {
+            if ($script:DryRunMode) {
+                Write-Planned "remove '$DataRoot'"
+            } else {
+                try {
+                    Remove-Item -LiteralPath $DataRoot -Recurse -Force
+                    Write-Host "  removed '$DataRoot'"
+                } catch {
+                    Fail "The plugin folder was removed, but '$DataRoot' could not be removed: $($_.Exception.Message). Delete it by hand if you do not need it."
+                }
+            }
+        } else {
+            Write-Host '  -PurgeData was passed; there is no saved data to remove'
+        }
+    } elseif ($DataRoot -and (Test-Path -LiteralPath $DataRoot -PathType Container)) {
+        Write-Host "  kept the saved data in '$DataRoot' (pass -PurgeData to delete it)"
+    } else {
+        Write-Host '  there is no saved data to keep'
+    }
+
+    Write-Host ''
+    Write-Host 'Not touched by the uninstaller:' -ForegroundColor Yellow
+    Write-Host '  per-game overlay files (<game>\steam_settings\load_dlls\*) and the dxgi.dll proxy in some game roots'
+    Write-Host '  Remove those per game from the Shortcut News panel, or delete them by hand.'
+    Write-Host '  Achievement stores, saves and steam_api64.dll are never touched.'
+}
+
+if ($Uninstall) {
+    Write-Host 'Shortcut News uninstaller' -ForegroundColor White
+} else {
+    Write-Host 'Shortcut News installer' -ForegroundColor White
+}
 Write-Host "Source:  $SourceRoot"
 Write-Host "Steam:   $SteamPath"
 if ($script:DryRunMode) {
     Write-Host 'Mode:    dry run, nothing is changed'
 }
 
-if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot 'plugin.json') -PathType Leaf)) {
+if ((-not $Uninstall) -and (-not (Test-Path -LiteralPath (Join-Path $SourceRoot 'plugin.json') -PathType Leaf))) {
     Fail "plugin.json was not found next to this script. Run install.ps1 from the root of the steam-shortcut-news repository."
 }
 
@@ -445,40 +523,66 @@ if ($steamRunning) {
         Write-Host ''
         Write-Host 'Steam is running.' -ForegroundColor Yellow
         Write-Host 'Quit Steam completely (right click the tray icon, choose Exit), then run this script again.'
-        Write-Host 'Or pass -Force to copy the plugin files while Steam is open.'
+        Write-Host 'Or pass -Force to continue while Steam is open.'
         exit 1
     } else {
         Write-Host ''
-        Write-Host 'WARNING: Steam is running. Installing because -Force was passed.' -ForegroundColor Yellow
+        if ($Uninstall) {
+            Write-Host 'WARNING: Steam is running. Removing the plugin because -Force was passed.' -ForegroundColor Yellow
+        } else {
+            Write-Host 'WARNING: Steam is running. Installing because -Force was passed.' -ForegroundColor Yellow
+        }
     }
 }
 
 $millenniumDir = Join-Path $SteamPath 'millennium'
 $pluginsDir = Join-Path $millenniumDir 'plugins'
 $pluginDir = Join-Path $pluginsDir $PluginName
+
+$appDataRoot = $env:APPDATA
+if ([string]::IsNullOrEmpty($appDataRoot)) {
+    $appDataRoot = [Environment]::GetFolderPath('ApplicationData')
+}
+$dataRoot = $null
+$backupRoot = $null
+if (-not [string]::IsNullOrEmpty($appDataRoot)) {
+    $dataRoot = Join-Path $appDataRoot 'shcut-news'
+    $backupRoot = Join-Path $dataRoot 'backup'
+} else {
+    $backupRoot = Join-Path $millenniumDir '.scn-backup'
+}
+
+# The duplicate check must run for the uninstall path too: removing the
+# canonical folder while a leftover copy stays behind is the 0.7.3 hazard.
+Assert-SinglePluginFolder -PluginsPath $pluginsDir -PluginFolder $pluginDir -BackupPath $backupRoot
+
+if ($Uninstall) {
+    Remove-InstalledPlugin -PluginPath $pluginDir -DataRoot $dataRoot
+    Write-Host ''
+    if ($script:DryRunMode) {
+        Write-Host 'Dry run finished. Nothing was changed.' -ForegroundColor Green
+        Write-Host 'Run install.cmd -Uninstall without -DryRun, with Steam closed, to remove the plugin.'
+    } else {
+        Write-Host 'Shortcut News was removed.' -ForegroundColor Green
+        if ((-not $PurgeData) -and $dataRoot -and (Test-Path -LiteralPath $dataRoot -PathType Container)) {
+            Write-Host "  Your saved data is still in '$dataRoot'."
+        }
+        Write-Host ''
+        Write-Host 'Restart Steam if it was running.'
+    }
+    exit 0
+}
+
 $swapDir = Join-Path $millenniumDir '.scn-swap'
 $oldDir = Join-Path $millenniumDir '.scn-old'
 
 $tempRoot = [System.IO.Path]::GetTempPath()
 $stageDir = Join-Path $tempRoot ("shcut-news-install-" + $PID)
 
-$appDataRoot = $env:APPDATA
-if ([string]::IsNullOrEmpty($appDataRoot)) {
-    $appDataRoot = [Environment]::GetFolderPath('ApplicationData')
-}
-$backupRoot = $null
-if (-not [string]::IsNullOrEmpty($appDataRoot)) {
-    $backupRoot = Join-Path (Join-Path $appDataRoot 'shcut-news') 'backup'
-} else {
-    $backupRoot = Join-Path $millenniumDir '.scn-backup'
-}
-
 Assert-OutsidePlugins -Path $stageDir -What 'The staging folder' -PluginsPath $pluginsDir
 Assert-OutsidePlugins -Path $swapDir -What 'The swap folder' -PluginsPath $pluginsDir
 Assert-OutsidePlugins -Path $oldDir -What 'The rollback folder' -PluginsPath $pluginsDir
 Assert-OutsidePlugins -Path $backupRoot -What 'The backup folder' -PluginsPath $pluginsDir
-
-Assert-SinglePluginFolder -PluginsPath $pluginsDir -PluginFolder $pluginDir -BackupPath $backupRoot
 
 $pluginFolderExists = Restore-InterruptedRun -PluginFolder $pluginDir -RollbackFolder $oldDir -SwapFolder $swapDir
 
@@ -615,7 +719,14 @@ if ((Test-Path -LiteralPath $overlayDll -PathType Leaf) -and ($soundPresets.Coun
         Write-Host '           then copy overlay\target\release\dxgi.dll into overlay\.'
     }
 } else {
-    Write-Host '  skip overlay (build it first with: cargo build --workspace --manifest-path overlay/Cargo.toml --release; copy both DLLs into overlay/; keep overlay/sounds/*.wav)' -ForegroundColor DarkGray
+    if (-not (Test-Path -LiteralPath $overlayDll -PathType Leaf)) {
+        Write-Host "  skip overlay: '$overlayDll' is missing, so the in-game overlay is not installed." -ForegroundColor DarkGray
+        Write-Host '  Build it with: cargo build --workspace --manifest-path overlay/Cargo.toml --release' -ForegroundColor DarkGray
+        Write-Host '  then copy overlay\target\release\shortcut_news_overlay.dll and dxgi.dll into overlay\.' -ForegroundColor DarkGray
+    } else {
+        Write-Host "  skip overlay: '$overlaySounds' has no .wav presets, so the in-game overlay is not installed." -ForegroundColor DarkGray
+        Write-Host '  Restore overlay\sounds\*.wav (or copy them from the release zip) and run the installer again.' -ForegroundColor DarkGray
+    }
 }
 
 Write-Step 'Checking the staged files'
@@ -740,3 +851,5 @@ if ($script:DryRunMode) {
     Write-Host 'Then open the Shortcut News panel under Millennium.'
     Write-Host 'News work without a key. Achievements need a free Steam Web API key from https://steamcommunity.com/dev/apikey.'
 }
+
+exit 0

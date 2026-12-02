@@ -28,6 +28,54 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Parse the PowerShell scripts
+        shell: powershell
+        run: |
+          # shell: powershell is Windows PowerShell 5.1 here, the version
+          # install.ps1 requires, so a parse also rejects PS7-only syntax
+          # (ternary, ??, &&) that would fail for users.
+          $ErrorActionPreference = 'Stop'
+          $tokens = $null
+          $errors = $null
+          foreach ($file in 'install.ps1', 'scripts/open-plugin-settings.ps1') {
+              [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tokens, [ref]$errors)
+              if ($errors.Count -gt 0) {
+                  $errors | ForEach-Object { Write-Host "::error::${file}: $($_.Message)" }
+                  exit 1
+              }
+              $tokens = $null
+              $errors = $null
+          }
+          if (-not (Test-Path -LiteralPath 'install.cmd' -PathType Leaf)) {
+              Write-Host '::error::install.cmd is missing'
+              exit 1
+          }
+          if (-not (Select-String -LiteralPath 'install.cmd' -Pattern 'install\.ps1' -Quiet)) {
+              Write-Host '::error::install.cmd no longer invokes install.ps1'
+              exit 1
+          }
+          Write-Host 'The PowerShell scripts parse and install.cmd still invokes install.ps1'
+
+      - name: Set up pnpm for the installer dry run
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 12
+
+      - name: Dry-run the installer
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $steam = Join-Path $env:RUNNER_TEMP 'steam'
+          New-Item -ItemType Directory -Path $steam -Force | Out-Null
+          New-Item -ItemType File -Path (Join-Path $steam 'steam.exe') -Force | Out-Null
+          & ./install.ps1 -SteamPath $steam -DryRun
+          if (-not $?) { throw 'install.ps1 -DryRun raised an error' }
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -DryRun exited with $LASTEXITCODE" }
+          & ./install.ps1 -SteamPath $steam -Uninstall -DryRun
+          if (-not $?) { throw 'install.ps1 -Uninstall -DryRun raised an error' }
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 -Uninstall -DryRun exited with $LASTEXITCODE" }
+          Write-Host 'The installer dry runs changed nothing and exited 0'
+
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
@@ -88,7 +136,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # The version is hard-coded in three files; they must agree with each other and with a release tag.
+          # The version is hard-coded in four places; they must agree with each other and with a release tag.
           # grep -m 1 stops after the first match; no "| head" under pipefail (SIGPIPE would fail the step).
           read_json_version() {
             grep -m 1 -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$1" | sed 's/^.*"\([^"]*\)"$/\1/' || true
@@ -97,12 +145,16 @@ jobs:
           package_version="$(read_json_version package.json)"
           plugin_version="$(read_json_version plugin.json)"
           user_agent_version="$(grep -m 1 -oE 'SteamShortcutNews/[^ )"]+' backend/steam.lua | sed 's/^SteamShortcutNews\///' || true)"
+          readme_badge="$(grep -m 1 -oE 'release-[0-9]+\.[0-9]+\.[0-9]+' README.md | sed 's/^release-//' || true)"
+          readme_alt="$(grep -m 1 -oE 'alt="Release [0-9]+\.[0-9]+\.[0-9]+"' README.md | sed 's/^alt="Release //; s/"$//' || true)"
 
           echo "package.json version:       ${package_version:-<missing>}"
           echo "plugin.json version:        ${plugin_version:-<missing>}"
           echo "backend/steam.lua UA:       ${user_agent_version:-<missing>}"
+          echo "README.md badge:            ${readme_badge:-<missing>}"
+          echo "README.md badge alt text:   ${readme_alt:-<missing>}"
 
-          for pair in "package.json:$package_version" "plugin.json:$plugin_version" "backend/steam.lua:$user_agent_version"; do
+          for pair in "package.json:$package_version" "plugin.json:$plugin_version" "backend/steam.lua:$user_agent_version" "README.md badge:$readme_badge" "README.md badge alt text:$readme_alt"; do
             name="${pair%%:*}"
             value="${pair#*:}"
             if [[ ! "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -117,6 +169,14 @@ jobs:
           fi
           if [[ "$package_version" != "$user_agent_version" ]]; then
             echo "::error::Version mismatch: package.json is $package_version but backend/steam.lua User-Agent says $user_agent_version"
+            exit 1
+          fi
+          if [[ "$package_version" != "$readme_badge" ]]; then
+            echo "::error::Version mismatch: package.json is $package_version but the README.md release badge says $readme_badge"
+            exit 1
+          fi
+          if [[ "$package_version" != "$readme_alt" ]]; then
+            echo "::error::Version mismatch: package.json is $package_version but the README.md badge alt text says $readme_alt"
             exit 1
           fi
 
@@ -239,14 +299,32 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the tagged tree
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
       - name: Download the plugin artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: steam-shortcut-news
           path: build
 
+      - name: Resolve the release notes
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Tags are vX.Y.Z; the tracked notes file drops the v.
+          notes="docs/releases/${GITHUB_REF_NAME#v}.md"
+          if [ ! -f "$notes" ]; then
+            echo "::error::Release notes are missing: $notes. Write and commit them before tagging."
+            exit 1
+          fi
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          echo "Publishing the release body from $notes"
+
       - name: Attach the zip to the release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: build/steam-shortcut-news.zip
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.notes }}

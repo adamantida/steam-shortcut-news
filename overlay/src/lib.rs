@@ -10,28 +10,107 @@ mod toast_image;
 mod watch;
 
 use std::ffi::c_void;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::HMODULE;
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use windows::core::w;
+use windows::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+use windows::Win32::System::LibraryLoader::{
+    DisableThreadLibraryCalls, GetModuleFileNameW, LoadLibraryW,
+};
+
+/// The module handle, recorded by `DllMain` and read by both start paths.
+static INSTANCE: AtomicIsize = AtomicIsize::new(0);
+
+/// Start-up state: 0 = not started, 1 = starting, 2 = started.
+static START: AtomicU8 = AtomicU8::new(0);
 
 #[no_mangle]
 pub extern "system" fn DllMain(instance: isize, reason: u32, _reserved: *mut c_void) -> i32 {
     const DLL_PROCESS_ATTACH: u32 = 1;
     if reason == DLL_PROCESS_ATTACH {
-        let instance = instance as usize;
+        INSTANCE.store(instance, Ordering::SeqCst);
+        // This DLL handles no per-thread attach work; without this every thread
+        // the game creates calls back into it.
+        unsafe {
+            let _ = DisableThreadLibraryCalls(HMODULE(instance as *mut c_void));
+        }
+        // `DllMain` runs with the loader lock held, so it must not do any COM,
+        // D3D or `LoadLibrary` work itself. Creating the thread is allowed only
+        // because its first statement parks on the loader lock and returns
+        // after this function has (see `loader_lock_gate`). Emulators with a
+        // Goldberg `load_dlls` hook have no other way in; the `dxgi.dll` proxy
+        // calls `overlay_start` instead.
         let _ = std::thread::Builder::new()
             .name("shortcut-news-overlay-init".into())
-            .spawn(move || init(instance as *mut c_void));
+            .spawn(|| {
+                loader_lock_gate();
+                start_once("DllMain thread");
+            });
     }
     1
 }
 
-fn init(instance: *mut c_void) {
+/// Start the overlay from outside `DllMain`.
+///
+/// `overlay/loader` resolves this export right after it loads the DLL and calls
+/// it from the game's first forwarded dxgi call, which runs with the loader
+/// lock free. That path starts the overlay on a game thread before the first
+/// swap chain exists, without the loader-lock hazard `DllMain` has.
+#[no_mangle]
+pub extern "system" fn overlay_start() {
+    start_once("loader export");
+}
+
+/// Run start-up on whichever path gets here first.
+///
+/// The loader export and the `DllMain` fallback thread race. The loser returns
+/// immediately instead of waiting: the loader's thread is inside its own
+/// `Once` while the winner calls back into the proxy for its dummy devices, so
+/// blocking there would deadlock. A panic is contained so it cannot unwind
+/// into the loader's call site or abort the game through an `extern "system"`
+/// boundary.
+fn start_once(source: &'static str) {
+    let instance = INSTANCE.load(Ordering::SeqCst);
+    if instance == 0 || !claim_start(&START) {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| init(instance as *mut c_void, source)));
+    START.store(2, Ordering::SeqCst);
+}
+
+/// Claim the right to run start-up. `false` means another path already is or
+/// did, and the caller must return rather than wait.
+fn claim_start(state: &AtomicU8) -> bool {
+    state
+        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
+
+/// Block until the thread that entered `DllMain` has returned.
+///
+/// `DllMain` holds the loader lock, and `LoadLibraryW` takes the same lock, so
+/// this call parks the fallback thread until the attach has finished instead of
+/// letting its COM and D3D work run under the loader lock — the crash this
+/// repository's own `dxgi.dll` proxy documents. `kernel32.dll` is already
+/// loaded, so the call only takes the lock and bumps a reference count. The
+/// wait ends when `DllMain` returns, well before the game creates a swap chain,
+/// so the hook is not delayed.
+fn loader_lock_gate() {
+    let Ok(module) = (unsafe { LoadLibraryW(w!("kernel32.dll")) }) else {
+        return;
+    };
+    unsafe {
+        let _ = FreeLibrary(module);
+    }
+}
+
+fn init(instance: *mut c_void, source: &'static str) {
     let dir = module_dir(instance);
     if let Some(dir) = &dir {
         log::init(dir.join("overlay.log"));
-        log::write(&format!("init: module dir {}", dir.display()));
+        log::write(&format!("init: via {source}, module dir {}", dir.display()));
     }
 
     state::load_config(dir.as_deref());
@@ -135,5 +214,20 @@ mod tests {
     #[test]
     fn an_unreadable_host_name_keeps_the_overlay_enabled() {
         assert!(host_matches("SomeGame.exe", ""));
+    }
+
+    #[test]
+    fn only_the_first_start_path_runs_the_overlay() {
+        use super::claim_start;
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        let state = AtomicU8::new(0);
+        assert!(claim_start(&state), "the first path runs start-up");
+        assert!(
+            !claim_start(&state),
+            "the second path must return instead of waiting for the first"
+        );
+        state.store(2, Ordering::SeqCst);
+        assert!(!claim_start(&state), "a finished start is never repeated");
     }
 }

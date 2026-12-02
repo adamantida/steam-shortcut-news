@@ -24,7 +24,11 @@ export type Achievement = {
     icon: string;
     icongray: string;
     hidden: boolean;
-    unlocked: boolean;
+    /**
+     * Tri-state: true earned, false locked, null when no source proved the progress.
+     * A renderer that shows a "0 / N" bar must gate on progressSource, not on this.
+     */
+    unlocked: boolean | null;
     unlockTime?: number;
     globalPercent?: number;
 };

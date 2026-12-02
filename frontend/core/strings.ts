@@ -177,6 +177,8 @@ export type UiStrings = {
     // Settings
     readonly apiKeyLabel: string;
     readonly apiKeyDescription: string;
+    /** A2-9: where the key is kept and where it is sent. */
+    readonly apiKeyStorage: string;
     readonly saveAndTest: string;
     readonly testing: string;
     readonly pasteKeyFirst: string;
@@ -212,6 +214,8 @@ export type UiStrings = {
     readonly resetSettings: string;
     readonly confirmResetSettings: string;
     readonly settingsReset: string;
+    /** A2-2: the store refused the write, so the setting did not apply. */
+    readonly configSaveFailed: string;
 
     // Notification sound and the plugin's own data folder (0.9.0, #27/#28)
     readonly soundLabel: string;
@@ -695,6 +699,7 @@ const EN: UiStrings = {
 
     apiKeyLabel: "Steam Web API key",
     apiKeyDescription: "Only needed for achievements. News works without it. Create a free key at steamcommunity.com/dev/apikey.",
+    apiKeyStorage: "The key is stored unencrypted in the Steam client's local storage and is only sent to api.steampowered.com.",
     saveAndTest: "Save & test",
     testing: "Testing…",
     pasteKeyFirst: "Paste a Steam Web API key first. News works without one.",
@@ -730,6 +735,7 @@ const EN: UiStrings = {
     resetSettings: "Reset settings",
     confirmResetSettings: "Confirm reset settings",
     settingsReset: "Settings restored to defaults.",
+    configSaveFailed: "This setting could not be saved. Steam's local storage refused the write.",
 
     soundLabel: "Sound in the Steam window",
     soundDescription: "Play a sound when an achievement toast appears. Pick a WAV from the plugin's sounds folder; the overlay plays the same file inside the game.",
@@ -961,6 +967,7 @@ const RU: UiStrings = {
 
     apiKeyLabel: "Ключ Steam Web API",
     apiKeyDescription: "Нужен только для достижений. Новости работают и без него. Бесплатный ключ можно создать на steamcommunity.com/dev/apikey.",
+    apiKeyStorage: "Ключ хранится в локальном хранилище клиента Steam без шифрования и отправляется только на api.steampowered.com.",
     saveAndTest: "Сохранить и проверить",
     testing: "Проверяем…",
     pasteKeyFirst: "Сначала вставьте ключ Steam Web API. Новости работают и без него.",
@@ -996,6 +1003,7 @@ const RU: UiStrings = {
     resetSettings: "Сбросить настройки",
     confirmResetSettings: "Подтвердить сброс настроек",
     settingsReset: "Настройки восстановлены по умолчанию.",
+    configSaveFailed: "Не удалось сохранить настройку. Локальное хранилище Steam отклонило запись.",
 
     soundLabel: "Звук в окне Steam",
     soundDescription: "Играть звук при появлении уведомления о достижении. Выберите WAV из папки звуков плагина; оверлей играет тот же файл в игре.",

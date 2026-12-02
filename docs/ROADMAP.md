@@ -1,7 +1,9 @@
 # Roadmap
 
 Releases are GitHub tags (`vX.Y.Z`). This page is the honest history: what each
-release changed and why, followed by what is next.
+release changed and why, followed by what is next. The full notes for each
+release live in `docs/releases/<version>.md` and are the text the GitHub
+release publishes.
 
 ## Current: 0.9.7
 
@@ -76,7 +78,85 @@ paths:
   duplicate plugin folders, and `-DryRun` prints the plan without touching
   anything.
 
+The medium wave finishes the same release across the five lanes:
+
+- **Overlay and loader.** `DllMain` only records the module handle, disables
+  thread-library calls and spawns an init thread whose first statement is a
+  `LoadLibraryW(kernel32)`/`FreeLibrary` gate that parks until `DllMain`
+  returns; the `dxgi.dll` proxy calls the new `overlay_start` export, and both
+  paths meet in `start_once` where the loser returns. `install_flip` falls back
+  from a D3D12 dummy to a D3D11 `FLIP_DISCARD` dummy for the same Present class,
+  and a failed `ExecuteCommandLists` detour no longer aborts the Present hook
+  (`SHORTCUT_NEWS_NO_D3D12=1` forces the fallback). The loader forwards both
+  six-argument `DXGID3D10*` exports.
+- **Backend.** The repair writes `steam_appid.txt` only after the schema is
+  created and never overwrites one; overlay install edits GSE's
+  `configs.overlay.ini` only when it still enables GSE's overlay and answers
+  `write-failed` when that edit fails; achievement-store writes are atomic
+  (temporary, size-checked, `.old` restored); all 25 frontend callables are
+  wrapped so a raise answers JSON; the store cache is 20 s so the 15 s probe
+  poll hits it and `data_restore` clears it; `overlay_status`/`overlay_install`
+  read `steam_api64.dll` once; INI sections compare case-insensitively.
+- **Frontend core.** Every callable call is bounded (15 s default, 25 s for
+  `api_get`/`emulator_stamp`/`read_emulator_achievements`, 60 s for writes,
+  per-call override); `saveConfig`/`saveMapping` answer `false` and the
+  settings panel reports a refused write; a version pass examines at most 25
+  records and 120 s, rotates what it missed to the next pass, shares one
+  request per Steam AppID and never overlaps; unknown achievement progress is
+  `null` and renderers gate on `progressSource`.
+- **UI.** The toast layer is `2147483647` above the floating card's
+  `2147482000`, `achievementsLoadKey` keeps display-only settings and unrelated
+  mapping writes from refetching, and the settings panel states that the key is
+  stored unencrypted in the client's local storage and only sent to
+  `api.steampowered.com`.
+
+The build and docs wave closes the same audit's tooling gaps: `install.ps1`
+gains `-Uninstall` (it keeps `%APPDATA%\shcut-news` by default and prints where
+it is; `-PurgeData` deletes that folder, `-DryRun` prints the plan), CI parses
+both PowerShell scripts and dry-runs the install and uninstall paths, the
+version guard checks the README badge text and alt text, `tests/docs.test.mjs`
+keeps the callable list, the module/test maps and the badge from drifting, and
+release notes move from gitignored `build/` to tracked `docs/releases/`, which
+the tag job publishes as the release body.
+
 ## Release history
+
+### 0.9.6 — the fix offer follows the probe
+
+- The panel used its own guess to decide whether to offer **Исправить**, so
+  RUNE (Slime Rancher 2), GOG (Ancestors) and emulator folders without evidence
+  still showed the button after the backend had said no. The offer now uses the
+  backend's `suggested` flag, which excludes RUNE/CODEX/GOG and folders without
+  a store, a settings folder or an AppID file.
+- The empty-store hint suggests SteamAutoCrack when a repack never creates an
+  emulator store (Elin), because that is outside the plugin.
+
+### 0.9.5 — GOG builds are not emulators
+
+- A genuine Valve `steam_api64.dll` next to `Galaxy64.dll` is a GOG build, not
+  an emulator: the probe reports `emulatorType: "gog"`, never offers
+  **Исправить**, and the panel says the copy has no Steam emulator instead of
+  pretending the store is merely empty.
+- `emulator_write_schema` refuses such a folder with `gog-build`, so a stray
+  click cannot create `steam_settings` in a GOG game.
+- KCD2 note: its RUNE store is empty because the game never wrote an unlock
+  there; switching that copy to gde_fork keeps the same Goldberg store path
+  (`%APPDATA%\Goldberg SteamEmu Saves\<appid>`), which the plugin reads.
+
+### 0.9.4 — emulator discovery, AppID file and honest empty states
+
+- `find_emulator_dll` probes the layouts repacks actually use — Unity under
+  `<Game>_Data\Plugins\x86_64`, Unreal under
+  `Engine\Binaries\ThirdParty\Steamworks\<version>\Win64` — so the repair
+  works for Gacha Capsule Shop, Slime Rancher 2, Elin and similar builds.
+- The consent-gated fix also writes `steam_settings\steam_appid.txt` when it is
+  missing, because a repack without it is the usual reason the emulator writes
+  no store at all.
+- RUNE/CODEX are not offered a schema (they take achievement names from the
+  game); the probe reports the emulator kind and the panel skips the offer.
+- Empty progress is explained in one line instead of a bare "list only": no
+  emulator in this copy, RUNE/CODEX manage achievements themselves, or the
+  emulator is set up but its store is still empty.
 
 ### 0.9.3 — the emulator fix writes into the right game
 

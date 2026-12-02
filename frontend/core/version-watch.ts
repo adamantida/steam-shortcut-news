@@ -111,26 +111,77 @@ export async function saveVersion(appid: number, patch: VersionPatch): Promise<b
     }
 }
 
+/** Records one pass may examine; whatever is left over goes first in the next pass. */
+export const MAX_RECORDS_PER_PASS = 25;
+
+/** A pass stops after this long; a record it did not reach is retried next pass. */
+export const VERSION_PASS_DEADLINE_MS = 120_000;
+
+/** Caller-tunable bounds for one pass; the shipped defaults are the two above. */
+export type VersionPassLimits = {
+    maxRecords?: number;
+    deadlineMs?: number;
+};
+
+/** Appids the previous pass examined, so a capped record gets its turn next time. */
+let lastPassChecked = new Set<number>();
+
+type FeedResult = Awaited<ReturnType<typeof fetchPatchNotes>>;
+
 /**
- * Compare every saved record with its SteamDB feed and return the builds that
- * are newer than both the saved version and the last announced build. Only
- * records with a saved buildId are checked: without one there is nothing to
- * compare, and inventing "an update is available" for a fresh record would be
- * exactly the false positive the tab is supposed to avoid.
+ * One SteamDB request bounded by what is left of the pass. A request still in
+ * flight when the deadline passes answers null; the record stays unchecked, so
+ * the next pass asks again instead of dropping it.
+ */
+async function fetchWithinPass(steamAppId: number, remainingMs: number): Promise<FeedResult | null> {
+    if (!(remainingMs > 0)) {
+        return null;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+        const deadline = new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), remainingMs);
+        });
+        return await Promise.race([fetchPatchNotes(steamAppId, 10), deadline]);
+    } finally {
+        if (timer !== null) {
+            clearTimeout(timer);
+        }
+    }
+}
+
+/**
+ * Compare saved records with their SteamDB feeds and return the builds that are
+ * newer than both the saved version and the last announced build. Only records
+ * with a saved buildId are checked: without one there is nothing to compare, and
+ * inventing "an update is available" for a fresh record would be exactly the
+ * false positive the tab is supposed to avoid.
+ *
+ * One pass is bounded (#54): at most MAX_RECORDS_PER_PASS records and at most
+ * VERSION_PASS_DEADLINE_MS of wall-clock time. Records the previous pass did not
+ * reach are examined first, so the cap rotates instead of starving the tail of a
+ * long library. Two records for the same Steam AppID share one request.
  *
  * This only finds updates; runVersionCheckOnce() announces them and writes the
  * announced build back, so a build nobody could hear is retried instead of
  * being silently marked as seen.
  */
-export async function checkForUpdates(): Promise<UpdateEvent[]> {
+export async function checkForUpdates(limits: VersionPassLimits = {}): Promise<UpdateEvent[]> {
+    const maxRecords = typeof limits.maxRecords === "number" && limits.maxRecords > 0
+        ? Math.trunc(limits.maxRecords)
+        : MAX_RECORDS_PER_PASS;
+    const deadlineMs = typeof limits.deadlineMs === "number" && limits.deadlineMs > 0
+        ? limits.deadlineMs
+        : VERSION_PASS_DEADLINE_MS;
+
     const records = await readVersionList();
     if (!records || records.length === 0) {
+        lastPassChecked = new Set();
         return [];
     }
 
     const mapping = loadMapping();
-    const updates: UpdateEvent[] = [];
-
+    const candidates: Array<{ record: VersionRecord; steamAppId: number; current: string; name: string }> = [];
     for (const record of records) {
         const current = normalizeBuildId(record.buildId);
         if (!current) {
@@ -140,10 +191,40 @@ export async function checkForUpdates(): Promise<UpdateEvent[]> {
         if (!mapped || !Number.isSafeInteger(mapped.steamAppId) || mapped.steamAppId <= 0) {
             continue;
         }
+        candidates.push({ record, steamAppId: mapped.steamAppId, current, name: mapped.name });
+    }
 
-        const result = await fetchPatchNotes(mapped.steamAppId, 10);
+    const fresh = candidates.filter((candidate) => !lastPassChecked.has(candidate.record.appid));
+    const repeated = candidates.filter((candidate) => lastPassChecked.has(candidate.record.appid));
+    const ordered = fresh.concat(repeated);
+
+    const started = Date.now();
+    const checked = new Set<number>();
+    const feeds = new Map<number, FeedResult | null>();
+    const updates: UpdateEvent[] = [];
+
+    for (const candidate of ordered) {
+        if (checked.size >= maxRecords) {
+            break;
+        }
+        if (Date.now() - started >= deadlineMs) {
+            break;
+        }
+
+        const { record, steamAppId, current } = candidate;
+        let result = feeds.get(steamAppId);
+        if (result === undefined) {
+            // Two shortcuts for the same game share one SteamDB answer.
+            result = await fetchWithinPass(steamAppId, deadlineMs - (Date.now() - started));
+            feeds.set(steamAppId, result);
+        }
+        checked.add(record.appid);
+
+        if (!result) {
+            continue;
+        }
         if (result.error) {
-            debugLog("version check: SteamDB failed", mapped.steamAppId);
+            debugLog("version check: SteamDB failed", steamAppId);
             continue;
         }
         const latest = latestBuildOf(result.data);
@@ -159,35 +240,49 @@ export async function checkForUpdates(): Promise<UpdateEvent[]> {
 
         updates.push({
             appid: record.appid,
-            steamAppId: mapped.steamAppId,
-            gameName: getAppName(record.appid) || mapped.name || String(record.appid),
+            steamAppId,
+            gameName: getAppName(record.appid) || candidate.name || String(record.appid),
             buildId: latest.buildId,
         });
     }
 
+    lastPassChecked = checked;
     return updates;
 }
+
+let passRunning = false;
 
 /**
  * One full pass: find updates, announce them, and only then remember the build
  * that was announced. A pass where the toast host is not mounted yet leaves the
  * record untouched, so the next pass can still tell the player.
+ *
+ * Answers 0 while another pass is running: the 30-minute tick must not overlap a
+ * slow pass and announce the same build twice.
  */
 export async function runVersionCheckOnce(): Promise<number> {
-    const updates = await checkForUpdates();
-    let announced = 0;
-    for (const update of updates) {
-        if (!emitUpdate(update)) {
-            continue;
-        }
-        announced += 1;
-        // A failed write only means one extra toast after a restart.
-        await saveVersion(update.appid, {
-            notifiedBuild: update.buildId,
-            checkedAt: Math.floor(Date.now() / 1000),
-        });
+    if (passRunning) {
+        return 0;
     }
-    return announced;
+    passRunning = true;
+    try {
+        const updates = await checkForUpdates();
+        let announced = 0;
+        for (const update of updates) {
+            if (!emitUpdate(update)) {
+                continue;
+            }
+            announced += 1;
+            // A failed write only means one extra toast after a restart.
+            await saveVersion(update.appid, {
+                notifiedBuild: update.buildId,
+                checkedAt: Math.floor(Date.now() / 1000),
+            });
+        }
+        return announced;
+    } finally {
+        passRunning = false;
+    }
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;

@@ -18,8 +18,10 @@ end
 
 local M = {}
 
----How long one AppID answer is reused before the stores are read again.
-local CACHE_TTL = 10
+---How long one AppID answer is reused before the stores are read again. The
+---panel polls the probe every 15 s, so the TTL has to be longer than that or
+---every poll misses the cache and re-reads all five stores.
+local CACHE_TTL = 20
 
 ---Store order is also the mtime tie-break:
 ---gse > goldberg > onlinefix > rune > codex.
@@ -670,9 +672,48 @@ function M.merge_earned(existing, earned)
     return merged, migrated
 end
 
+---Replace `path` with the already-written `temporary`. The Windows CRT
+---rename refuses to replace an existing file, so the old store is moved aside
+---and put back when the swap fails: the player's store is never deleted before
+---the new copy is in place.
+---@param temporary string
+---@param path string
+---@return boolean
+local function replace_file(temporary, path)
+    if os.rename(temporary, path) then
+        return true
+    end
+    -- A missing destination cannot be preserved, but an existing 0-byte store
+    -- is a corrupt store and must still be replaced: only "no file at all"
+    -- means there is nothing to park as .old.
+    local existing = io.open(path, "rb")
+    if not existing then
+        pcall(os.remove, temporary)
+        return false
+    end
+    existing:close()
+    local backup = path .. ".old"
+    pcall(os.remove, backup)
+    if not os.rename(path, backup) then
+        pcall(os.remove, temporary)
+        return false
+    end
+    if os.rename(temporary, path) then
+        pcall(os.remove, backup)
+        return true
+    end
+    -- Restore the previous store; keep the temporary when the restore failed.
+    if os.rename(backup, path) then
+        pcall(os.remove, temporary)
+    end
+    return false
+end
+
 ---Write a Goldberg-shaped achievements map. Used by the migration and by
 ---data_restore; JSON is text, but it is still written as bytes so no UTF-8
----helper can change the payload.
+---helper can change the payload. The store is written to a temporary next to
+---it, size-checked, then swapped in: a failed write leaves the old store
+---untouched instead of truncating it.
 ---@param path string
 ---@param map table
 ---@return boolean
@@ -684,13 +725,27 @@ function M.write_earned(path, map)
     if not encoded_ok or type(encoded) ~= "string" then
         return false
     end
-    local output = io.open(path, "wb")
+    local temporary = path .. ".tmp"
+    -- A stale temporary from an earlier failed attempt must not be mistaken
+    -- for the fresh copy.
+    pcall(os.remove, temporary)
+    local output = io.open(temporary, "wb")
     if not output then
         return false
     end
-    local wrote = output:write(encoded)
-    output:close()
-    return wrote ~= nil
+    local wrote, write_result = pcall(output.write, output, encoded)
+    local closed_ok, closed = pcall(output.close, output)
+    if not wrote or write_result == nil or not closed_ok or closed ~= true then
+        pcall(os.remove, temporary)
+        return false
+    end
+    -- The handle's own results and the file's size both have to prove the
+    -- bytes reached the disk before the old store is touched.
+    if file_size(temporary) ~= #encoded then
+        pcall(os.remove, temporary)
+        return false
+    end
+    return replace_file(temporary, path)
 end
 
 ---Path of the achievements file for one writable store (gse or goldberg).

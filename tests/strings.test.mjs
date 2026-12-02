@@ -292,6 +292,25 @@ test("the sound library strings describe a folder, not an upload", () => {
     assert.equal("soundCustomLabel" in EN, false);
 });
 
+test("the key notice names the storage and the only host the key is sent to", () => {
+    // A2-9: the UI must say where the key lives and that it leaves only for Steam.
+    assert.match(EN.apiKeyStorage, /unencrypted/i);
+    assert.match(EN.apiKeyStorage, /local storage/i);
+    assert.match(EN.apiKeyStorage, /api\.steampowered\.com/);
+    assert.match(RU.apiKeyStorage, /без шифрования/);
+    assert.match(RU.apiKeyStorage, /локальном хранилище/);
+    assert.match(RU.apiKeyStorage, /api\.steampowered\.com/);
+    assert.doesNotMatch(EN.apiKeyStorage.replace(/unencrypted/gi, ""), /encrypted/i, "must not claim the key is encrypted");
+});
+
+test("a refused config write is reported instead of claiming the setting applied", () => {
+    // A2-2: the settings panel says the write failed; it does not reuse a success line.
+    assert.match(EN.configSaveFailed, /could not be saved/i);
+    assert.match(RU.configSaveFailed, /Не удалось сохранить/);
+    assert.notEqual(EN.configSaveFailed, EN.settingsReset);
+    assert.notEqual(RU.configSaveFailed, RU.settingsReset);
+});
+
 test("update strings name the build without borrowing the achievement wording", () => {
     assert.equal(EN.updateToastTitle("Game"), "Game: an update is available");
     assert.equal(RU.updateToastTitle("Игра"), "Игра: доступно обновление");

@@ -79,6 +79,20 @@ export const TYPE = {
 /** Steam's own UI font stack, with a safe fallback. */
 export const FONT_FAMILY = '"Motiva Sans", Arial, Helvetica, sans-serif';
 
+/**
+ * Stacking order of the plugin's fixed layers, lowest first. Both layers sit
+ * above Steam's own chrome; the toast must stay above the floating news card,
+ * because the card host is appended later and would otherwise paint over an
+ * equal z-index (A3-4). Keep the toast at the largest valid z-index so no
+ * Steam dialog can land between the two.
+ */
+export const LAYER = {
+    /** The floating news card: 2147482000, above Steam's page. */
+    floatingCard: 2147482000,
+    /** The toast host and its card: 2147483647, the topmost plugin layer. */
+    toast: 2147483647,
+} as const;
+
 /** The achievement progress gradient: champagne into achievement gold. */
 export const PROGRESS_GRADIENT = "linear-gradient(90deg, #f2d7a4 0%, " + GOLD + " 100%)";
 

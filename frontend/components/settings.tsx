@@ -22,6 +22,7 @@ import {
     DANGER,
     FAINT,
     HEADING,
+    LAYER,
     MUTED,
     RADIUS_ICON,
     SPACE,
@@ -152,6 +153,8 @@ export function SettingsContent(): JSX.Element {
     const [keyDraft, setKeyDraft] = useState(config.apiKey);
     const [test, setTest] = useState<KeyTest>({ kind: "idle", message: "" });
     const [status, setStatus] = useState<string | null>(null);
+    // A failed save tints the same line red instead of claiming the setting applied.
+    const [statusError, setStatusError] = useState(false);
     const [confirm, setConfirm] = useState<"mapping" | "settings" | "data" | null>(null);
     const [toastPreview, setToastPreview] = useState<UnlockEvent | null>(null);
     const [soundLibrary, setSoundLibrary] = useState<SoundListResult | null>(null);
@@ -194,9 +197,12 @@ export function SettingsContent(): JSX.Element {
         };
     }, []);
 
+    // A2-2: saveConfig answers false when the client refused the write, so a
+    // failed save is reported instead of pretending the setting took effect.
     const update = (patch: Partial<typeof config>): void => {
-        saveConfig({ ...config, ...patch });
-        setStatus(null);
+        const failed = !saveConfig({ ...config, ...patch });
+        setStatus(failed ? ui.configSaveFailed : null);
+        setStatusError(failed);
         setConfirm(null);
     };
 
@@ -261,14 +267,20 @@ export function SettingsContent(): JSX.Element {
     const saveAndTest = async (): Promise<void> => {
         const apiKey = keyDraft.trim();
         if (!apiKey) {
-            saveConfig({ ...config, apiKey: "" });
+            if (!saveConfig({ ...config, apiKey: "" })) {
+                setTest({ kind: "error", message: ui.configSaveFailed });
+                return;
+            }
             invalidateOwnedGames();
             setTest({ kind: "error", message: ui.pasteKeyFirst });
             return;
         }
 
         const next = { ...config, apiKey };
-        saveConfig(next);
+        if (!saveConfig(next)) {
+            setTest({ kind: "error", message: ui.configSaveFailed });
+            return;
+        }
         invalidateOwnedGames();
         setTest({ kind: "testing", message: ui.checkingKey });
 
@@ -321,18 +333,21 @@ export function SettingsContent(): JSX.Element {
         // #13: the cached SteamID context must not survive a "Switch User".
         clearContextCache();
         setStatus(cleared ? ui.cacheCleared : ui.cacheBackendDown);
+        setStatusError(false);
     };
 
     const resetMatches = (): void => {
-        saveMapping({});
+        const failed = !saveMapping({});
         setConfirm(null);
-        setStatus(ui.matchesReset);
+        setStatus(failed ? ui.configSaveFailed : ui.matchesReset);
+        setStatusError(failed);
     };
 
     const resetSettings = (): void => {
-        saveConfig(defaultConfig);
+        const failed = !saveConfig(defaultConfig);
         setConfirm(null);
-        setStatus(ui.settingsReset);
+        setStatus(failed ? ui.configSaveFailed : ui.settingsReset);
+        setStatusError(failed);
     };
 
     const testStyle: React.CSSProperties = {
@@ -371,6 +386,9 @@ export function SettingsContent(): JSX.Element {
                             </DialogButton>
                         </div>
                         {test.message ? <div style={testStyle}>{test.message}</div> : null}
+                        <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
+                            {ui.apiKeyStorage}
+                        </div>
                     </div>
                 </SettingRow>
             </SettingsGroup>
@@ -698,6 +716,7 @@ export function SettingsContent(): JSX.Element {
                             onClick={() => {
                                 clearEmulatorFixes();
                                 setStatus(ui.emulatorFixesCleared);
+                                setStatusError(false);
                             }}
                         >
                             {ui.resetEmulatorFixes}
@@ -718,7 +737,11 @@ export function SettingsContent(): JSX.Element {
                         )}
                     </div>
                 </div>
-                {status ? <div style={{ color: ACCENT, fontSize: TYPE.body, lineHeight: 1.45 }}>{status}</div> : null}
+                {status ? (
+                    <div style={{ color: statusError ? DANGER : ACCENT, fontSize: TYPE.body, lineHeight: 1.45 }}>
+                        {status}
+                    </div>
+                ) : null}
             </SettingsGroup>
 
             {toastPreview ? (
@@ -729,7 +752,9 @@ export function SettingsContent(): JSX.Element {
                         bottom: 16,
                         width: 360,
                         maxWidth: "calc(100vw - 32px)",
-                        zIndex: 2147483000,
+                        // A3-4: the preview is a toast, so it uses the toast layer
+                        // (2147483647) above the floating card (2147482000).
+                        zIndex: LAYER.toast,
                     }}
                 >
                     <AchievementToastCard

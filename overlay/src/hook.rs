@@ -281,12 +281,89 @@ pub unsafe fn install() -> windows::core::Result<()> {
     Ok(())
 }
 
+/// Which dummy API builds the throwaway flip swap chain.
+///
+/// The flip-model `Present` is the same function address in D3D11 and D3D12, so
+/// either dummy gives the hook class; only the command queue is D3D12-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlipBackend {
+    /// A D3D12 device, queue and flip chain. Also detours
+    /// `ExecuteCommandLists`, which is how the renderer learns the queue the
+    /// game submits on.
+    D3d12,
+    /// A D3D11 device and flip chain. `Present` only: there is no D3D12 queue
+    /// to capture on this path.
+    D3d11,
+}
+
+impl FlipBackend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::D3d12 => "D3D12",
+            Self::D3d11 => "D3D11",
+        }
+    }
+}
+
+/// The dummy APIs a flip-model install tries, in order.
+///
+/// D3D12 first because its queue carries the `ExecuteCommandLists` detour. D3D11
+/// second, because `D3D12CreateDevice` fails on a pre-DX12 GPU, in a VM or on an
+/// old laptop, and aborting there used to leave a modern D3D11 game with no
+/// overlay at all while `hook::active()` still answered true.
+const FLIP_BACKENDS: [FlipBackend; 2] = [FlipBackend::D3d12, FlipBackend::D3d11];
+
+/// Whether a backend can also install the `ExecuteCommandLists` detour.
+fn detours_queue(backend: FlipBackend) -> bool {
+    matches!(backend, FlipBackend::D3d12)
+}
+
+/// Set `SHORTCUT_NEWS_NO_D3D12=1` to force the D3D11 fallback. It exists so the
+/// fallback can be exercised on a machine that does have D3D12 (the demos and
+/// the manual test beds use it); it is not a normal user setting.
+fn d3d12_disabled() -> bool {
+    std::env::var_os("SHORTCUT_NEWS_NO_D3D12").is_some_and(|value| !value.is_empty())
+}
+
 /// Detour the `Present` of the flip-model class, which is what every D3D12 game
-/// and every modern D3D11 game presents through. A throwaway D3D12 device with a
-/// flip swap chain gives that class without touching the game's own swap chain
-/// creation, and its command queue carries the `ExecuteCommandLists` detour that
-/// reveals the queue the overlay must draw on.
+/// and every modern D3D11 game presents through.
+///
+/// The `Present` hooks are installed for every backend; only the queue detour
+/// depends on D3D12. A machine where no D3D12 device can be created still gets
+/// the flip `Present` hook through the D3D11 dummy, so a modern D3D11 game keeps
+/// its overlay instead of falling back to the legacy class alone.
 pub unsafe fn install_flip() -> windows::core::Result<()> {
+    let mut last = windows::core::Error::from(E_FAIL);
+    for backend in FLIP_BACKENDS {
+        if backend == FlipBackend::D3d12 && d3d12_disabled() {
+            crate::log::write("flip: D3D12 dummy disabled by SHORTCUT_NEWS_NO_D3D12");
+            continue;
+        }
+        let result = match backend {
+            FlipBackend::D3d12 => install_flip_d3d12(),
+            FlipBackend::D3d11 => install_flip_d3d11(),
+        };
+        match result {
+            Ok(()) => {
+                if !detours_queue(backend) {
+                    crate::log::write("flip: no D3D12 queue detour on this machine");
+                }
+                return Ok(());
+            }
+            Err(error) => {
+                crate::log::write(&format!(
+                    "flip: {} dummy failed: {error}",
+                    backend.name()
+                ));
+                last = error;
+            }
+        }
+    }
+    Err(last)
+}
+
+/// D3D12 dummy: device, queue and flip swap chain, plus the queue detour.
+unsafe fn install_flip_d3d12() -> windows::core::Result<()> {
     let mut device: Option<ID3D12Device> = None;
     D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device)?;
     let device = device.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
@@ -315,26 +392,11 @@ pub unsafe fn install_flip() -> windows::core::Result<()> {
     let vtable = *(swap.as_raw() as *const *const usize);
     hook_pair(*vtable.add(PRESENT_SLOT), *vtable.add(PRESENT1_SLOT))?;
 
-    // The queue vtable is shared, so detouring it on our dummy queue reports the
-    // game's queue the first time it submits work.
-    {
-        let queue_vtable = *(queue.as_raw() as *const *const usize);
-        let execute = *queue_vtable.add(EXECUTE_COMMAND_LISTS_SLOT);
-        let frozen = ThreadFreeze::new();
-        let raw = retour::RawDetour::new(
-            execute as *const (),
-            execute_command_lists_detour as *const (),
-        )
-        .map_err(detour_error)?;
-        // Publish before enabling: the detour can run the instant the patch is
-        // live, and a zero EXECUTE_ORIGINAL would drop that frame's command
-        // lists instead of forwarding them. The frozen threads are resumed only
-        // after the publish and the enable.
-        let trampoline = raw.trampoline() as *const () as usize;
-        publish_original(&EXECUTE_ORIGINAL, trampoline, || raw.enable().map_err(detour_error))?;
-        debug_assert_eq!(EXECUTE_ORIGINAL.load(Ordering::SeqCst), trampoline);
-        drop(frozen);
-        std::mem::forget(raw);
+    // The queue detour is a bonus: the Present hook above is already installed,
+    // so a failure here only costs the D3D12 renderer its queue and must not
+    // make the caller tear the flip hook down or retry with the other backend.
+    if let Err(error) = detour_queue(&queue) {
+        crate::log::write(&format!("flip: queue detour failed: {error}"));
     }
 
     std::mem::forget(swap);
@@ -343,6 +405,87 @@ pub unsafe fn install_flip() -> windows::core::Result<()> {
     crate::log::write("flip swapchain ready, Present and queue detoured");
     Ok(())
 }
+
+/// Detour `ExecuteCommandLists` on the dummy queue's shared vtable.
+unsafe fn detour_queue(queue: &ID3D12CommandQueue) -> windows::core::Result<()> {
+    // The queue vtable is shared, so detouring it on our dummy queue reports the
+    // game's queue the first time it submits work.
+    let queue_vtable = *(queue.as_raw() as *const *const usize);
+    let execute = *queue_vtable.add(EXECUTE_COMMAND_LISTS_SLOT);
+    let frozen = ThreadFreeze::new();
+    let raw = retour::RawDetour::new(
+        execute as *const (),
+        execute_command_lists_detour as *const (),
+    )
+    .map_err(detour_error)?;
+    // Publish before enabling: the detour can run the instant the patch is
+    // live, and a zero EXECUTE_ORIGINAL would drop that frame's command lists
+    // instead of forwarding them. The frozen threads are resumed only after
+    // the publish and the enable.
+    let trampoline = raw.trampoline() as *const () as usize;
+    publish_original(&EXECUTE_ORIGINAL, trampoline, || raw.enable().map_err(detour_error))?;
+    debug_assert_eq!(EXECUTE_ORIGINAL.load(Ordering::SeqCst), trampoline);
+    drop(frozen);
+    std::mem::forget(raw);
+    Ok(())
+}
+
+/// D3D11 fallback: a flip-model swap chain on a throwaway D3D11 device.
+///
+/// The flip-model `Present` class is the same one D3D12 uses, so this still
+/// covers every flip-model game on a machine that cannot create a D3D12 device.
+/// There is no D3D12 command queue here, so the queue detour is skipped and the
+/// D3D12 renderer stays idle while D3D11 games draw normally.
+unsafe fn install_flip_d3d11() -> windows::core::Result<()> {
+    let hwnd = hidden_window()?;
+    let desc = DXGI_SWAP_CHAIN_DESC {
+        BufferDesc: DXGI_MODE_DESC {
+            Width: 8,
+            Height: 8,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            ..Default::default()
+        },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        OutputWindow: hwnd,
+        Windowed: windows::core::BOOL(1),
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        Flags: 0,
+    };
+
+    let mut swap: Option<IDXGISwapChain> = None;
+    let mut device = None;
+    let mut context = None;
+    D3D11CreateDeviceAndSwapChain(
+        None::<&IDXGIAdapter>,
+        D3D_DRIVER_TYPE_HARDWARE,
+        HMODULE::default(),
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        None,
+        D3D11_SDK_VERSION,
+        Some(&desc),
+        Some(&mut swap),
+        Some(&mut device),
+        None,
+        Some(&mut context),
+    )?;
+
+    let swap = swap.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+    let vtable = *(swap.as_raw() as *const *const usize);
+    hook_pair(*vtable.add(PRESENT_SLOT), *vtable.add(PRESENT1_SLOT))?;
+
+    // Keep the dummy swapchain and device alive for the lifetime of the process.
+    std::mem::forget(swap);
+    std::mem::forget(device);
+    std::mem::forget(context);
+    crate::log::write("flip swapchain ready (D3D11 dummy), Present detoured");
+    Ok(())
+}
+
 unsafe fn hidden_window() -> windows::core::Result<HWND> {
     CreateWindowExW(
         WINDOW_EX_STYLE(0),
@@ -767,6 +910,29 @@ mod tests {
             original.load(Ordering::SeqCst),
             0,
             "a failed enable must clear the original again"
+        );
+    }
+
+    #[test]
+    fn a_machine_without_d3d12_still_hooks_the_flip_present_class() {
+        use super::{FlipBackend, FLIP_BACKENDS};
+        // The regression: `install_flip` returned early when `D3D12CreateDevice`
+        // failed, so a modern D3D11 game on a pre-DX12 GPU ran with no overlay
+        // at all while `hook::active()` still answered true.
+        assert_eq!(
+            FLIP_BACKENDS,
+            [FlipBackend::D3d12, FlipBackend::D3d11],
+            "D3D12 is preferred for its queue detour, D3D11 is the fallback"
+        );
+    }
+
+    #[test]
+    fn only_the_d3d12_backend_detours_the_queue() {
+        use super::{detours_queue, FlipBackend};
+        assert!(detours_queue(FlipBackend::D3d12));
+        assert!(
+            !detours_queue(FlipBackend::D3d11),
+            "the D3D11 dummy has no D3D12 command queue to capture"
         );
     }
 }

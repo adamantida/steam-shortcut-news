@@ -39,23 +39,26 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `components/achievements-view.tsx` | Full achievements tab |
 | `components/news-list.tsx`, `news-row.tsx` | News list, updates filter, one entry with date, feed and thumbnail |
 | `components/unlock-toast.tsx` | Client toast: card, queue, slide-in host, settings preview |
-| `components/settings.tsx` | Settings panel |
+| `components/settings.tsx` | Settings panel; states where the API key is stored and reports a refused save |
 | `components/error-boundary.tsx` | Keeps a render error from taking down the Steam page |
 | `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads |
-| `core/backend.ts` | `callable(...)` bindings for the Lua methods |
+| `core/errors.ts` | `ApiFailure` kinds and redacted messages shared by api, resolve and the UI |
+| `core/backend.ts` | `callable(...)` bindings for the Lua methods; every call is bounded (15 s default, 25 s for `api_get`/`emulator_stamp`/`read_emulator_achievements`, 60 s for writes, trailing per-call override) |
+| `core/plugin-data.ts` | Typed bindings for `data_status`/`data_clear`/`data_restore` |
+| `core/sound.ts` | Sound library: list, select, base64 fetch for the client toast |
 | `core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
 | `core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
-| `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn` |
+| `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, `achievementsLoadKey` |
 | `core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated schema write |
 | `core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `core/dom.ts` | Placeholder detection, marking and restore |
 | `core/steam-layout.ts` | Hashed Steam CSS-module lookup and right-column anchor |
 | `core/steam.ts` | Name normalisation, noise words, scoring, text cleanup, first image, AppID parsing |
-| `core/store.ts`, `use-store.ts` | localStorage config and mappings, sanitising, React bindings |
+| `core/store.ts`, `use-store.ts` | localStorage config and mappings, sanitising, React bindings; `saveConfig`/`saveMapping` answer `false` when storage refuses |
 | `core/context.ts`, `library.ts`, `router.ts` | SteamID/context, shortcuts, current AppID |
 | `core/strings.ts` | EN + RU tables and formatters |
-| `core/theme.ts`, `format.ts`, `navigation.ts`, `selection.ts`, `debug.ts`, `use-language.ts` | Colours, formatting, links, selection, debug flag, language |
+| `core/theme.ts`, `format.ts`, `navigation.ts`, `selection.ts`, `debug.ts`, `use-language.ts` | Colours and `LAYER` z-index constants, formatting, links, selection, debug flag, language |
 | `core/ui-css.ts` | Injected `scn-*` stylesheet built from the theme tokens: hover, focus, keyframes, reduced motion |
 
 ### Placement
@@ -119,28 +122,41 @@ Millennium into a narrow column (~340 px), so wide rows use Steam's `Field`
 capped at 50 % of the row and cannot shrink, which is what pushed the key field
 past the panel edge.
 
+`LAYER` in `core/theme.ts` fixes the two plugin-wide fixed layers: the floating
+news card is `2147482000` and the toast host and its card are `2147483647`. The
+toast must stay above the card because the card host is appended later, and
+equal z-index would let DOM order decide; the settings toast preview uses the
+toast layer too.
+
 ## 2. Backend
 
 | Module | Responsibility |
 |---|---|
 | `backend/main.lua` | Lifecycle, every frontend callable, file helpers, SteamID lookup from `loginusers.vdf` |
 | `backend/steam.lua` | Endpoint whitelist, TTL cache, negative cache, `http.get`, User-Agent |
-| `backend/emulators.lua` | Five fixed store paths, AppID validation, newest-file choice, 10 s cache, `stamp` |
+| `backend/emulators.lua` | Five fixed store paths, AppID validation, newest-file choice, 20 s cache, `stamp` |
 | `backend/emulator_formats.lua` | Pure INI and GSE JSON parsing — no filesystem, network or Steam globals |
 
 ### Callables
 
 `backend/main.lua` returns one table; a function missing from it is unreachable
-from the frontend. It exports fifteen frontend callables plus three Millennium
-lifecycle hooks:
+from the frontend. It exports twenty-five frontend callables plus three
+Millennium lifecycle hooks:
 
 ```text
 log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
-overlay_migrate_saves  overlay_migrate_achievements
+overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
+sound_list  sound_select  sound_get
+data_status  data_clear  data_restore
+version_get  version_set  version_list
 on_frontend_loaded  on_load  on_unload
 ```
+
+The last three are Millennium lifecycle hooks, not frontend callables.
+`tests/docs.test.mjs` fails when this list and the returned table differ, so
+keep it one name per token.
 
 Every callable answers JSON and never raises. `api_get` returns an envelope so
 the frontend can tell a failure from an empty answer:
@@ -182,12 +198,17 @@ or logged. A keyless endpoint keeps one shared public entry:
 | Store search | 24 hours |
 | SteamDB patch notes | 10 minutes |
 | App details | 24 hours |
-| Emulator stores (one answer per AppID) | 10 seconds |
+| Emulator stores (one answer per AppID) | 20 seconds |
 
 Failures are cached too, so a broken key cannot cause a request storm: 401/403
 and 429 for 60 seconds, 5xx and network errors for 30 seconds. The HTTP cache is
 capped at `MAX_ENTRIES` (256) and evicts the oldest. Every request has a 15
 second timeout. `cache_clear` empties the HTTP and emulator caches together.
+
+The emulator store cache is 20 seconds — longer than the panel's 15 second
+probe poll, so a poll is served from cache instead of re-reading five stores.
+`data_restore` and a successful achievement migration clear it after writing,
+so the next read sees the new store.
 
 Frontend: in-flight requests are deduplicated by URL with a 20 second timeout.
 The owned-games list is cached for 1 hour, keyed by `apiKey + steamid64`;
@@ -265,6 +286,15 @@ an answer from Steam; the proxy's reason word never becomes user text.
 `owned === null` means unknown and is never collapsed to `false`. If
 `owned === false`, `GetPlayerAchievements` is not called at all.
 
+`Achievement.unlocked` is tri-state: `true`, `false`, or `null` when no source
+proved the progress. The bar is gated on `progressSource`, so `null` is never
+rendered as locked and never becomes a fake 0 of N.
+
+Both achievements loads depend only on primitives: the right-column panel uses
+`achievementsLoadKey` and the page lists the same fields in its effect, so a
+display-only setting (hidden achievements, toasts, sound) or a mapping write for
+another game does not refetch either view.
+
 Ownership stays unknown when Steam withholds the library. A positive
 `game_count` without a `games` list is not an empty library; only an explicit
 `game_count: 0` is a visible empty one, and an empty `response` object (the
@@ -326,11 +356,13 @@ file is already present. Only when the emulator has store data but no schema doe
 the panel offer a fix.
 
 Nothing is written before a confirmation that names the target file and what
-stays untouched. The write creates only `steam_settings\achievements.json` from
-the Steam schema already loaded for the game; an existing file is never
-overwritten and the AppID, saves and binaries are not touched. Deleting the file
-undoes the change. The decision (done or declined) is stored per shortcut; the
-settings panel can clear it.
+stays untouched. The write creates `steam_settings\achievements.json` from the
+Steam schema already loaded for the game; an existing file is never overwritten
+and the AppID, saves and binaries are not touched. A missing
+`steam_settings\steam_appid.txt` is added only after the schema exists and only
+when it is missing: an existing schema never adds one, and an existing AppID
+file is never rewritten. Deleting the schema undoes the change. The decision
+(done or declined) is stored per shortcut; the settings panel can clear it.
 
 ### Migration
 
@@ -374,11 +406,15 @@ tab on click. The card is drawn by the plugin rather than Valve's notification
 API to keep the desktop look predictable.
 
 Since 0.9.1 the same host also renders update toasts. `core/version-watch.ts`
-runs once at start and then every 30 minutes: it reads every `version.json`
-record with a saved build, resolves the Steam AppID through the mapping, fetches
-the SteamDB feed and emits one neutral event per newer build. The announced build
-is written back only after the host accepted the event, so a build nobody could
-hear is retried. The card has no gold edge — gold stays reserved for earned
+runs once at start and then every 30 minutes. One pass examines at most 25
+records and stops after 120 seconds; records it did not reach go first in the
+next pass, two shortcuts for the same Steam AppID share one SteamDB request, and
+a tick that fires while a pass is running is ignored (it answers 0), so one
+build is never announced twice. Within that budget it compares the `version.json`
+records that have a saved build against the SteamDB feed, resolves the Steam
+AppID through the mapping and emits one neutral event per newer build. The
+announced build is written back only after the host accepted the event, so a
+build nobody could hear is retried. The card has no gold edge — gold stays reserved for earned
 achievements — and its click opens the Updates tab.
 
 ## 6a. Patch notes and versions
@@ -409,12 +445,27 @@ in-process renderer. It is installed per game from the achievements panel.
   the overlay reads it from the plugin data folder (see below), so one choice
   applies to every game.
 - The loader is used for RUNE, CODEX and the regular Goldberg build. It forwards
-  all 20 system `dxgi.dll` exports, loads the overlay from `load_dlls` (falling
-  back to the exe folder, because RE Engine copies `dxgi.dll` into `_storage_`)
-  and refuses to overwrite a foreign `dxgi.dll`.
+  all 20 system `dxgi.dll` exports — including the wide
+  `DXGID3D10CreateDevice`/`DXGID3D10CreateLayeredDevice` shims — loads the
+  overlay from `load_dlls` (falling back to the exe folder, because RE Engine
+  copies `dxgi.dll` into `_storage_`), calls the overlay's `overlay_start`
+  export right after loading and refuses to overwrite a foreign `dxgi.dll`.
+  The overlay's `DllMain` only records `INSTANCE`, disables thread-library calls
+  and spawns an init thread whose first statement is a
+  `LoadLibraryW(kernel32)` + `FreeLibrary` gate that parks until `DllMain`
+  returns. The proxy's export and that thread meet in `start_once`: a
+  non-blocking claim decides the winner and the loser returns. The log line
+  says `init: via loader export` or `init: via DllMain thread`.
 - The overlay hooks `Present`/`Present1` as function detours from throwaway swap
   chains, so the hook is in place before the game creates its own. It never
   rewrites a swap chain vtable.
+- The flip `Present` class is hooked through two possible dummy chains: a D3D12
+  device, queue and flip chain first (the queue carries the
+  `ExecuteCommandLists` detour), then a D3D11 `FLIP_DISCARD` dummy for the same
+  class when `D3D12CreateDevice` fails. Only the D3D12 backend detours the
+  queue, and a failed queue detour only logs — it no longer tears down the
+  Present hook. `SHORTCUT_NEWS_NO_D3D12=1` forces the D3D11 fallback for
+  testing.
 - A detour's trampoline is published before the detour is enabled: `retour`
   builds it in `RawDetour::new`, the store happens before `enable()` patches
   the prologue, and the frozen threads are resumed only after both. A `Present`
@@ -519,6 +570,13 @@ stale `.old` copy is not removed automatically. The old file is never deleted
 before the temporary lands, so a failed write does not destroy the previous
 bytes — it can still leave the target path empty.
 
+The achievement store has its own atomic write (`emulators.write_earned`): the
+JSON bytes go to `<store>.tmp`, the handle's `write` and `close` results and the
+temporary's size must all prove the bytes, then the old store is moved to
+`<store>.old` and the temporary renamed into place. A failed rename puts `.old`
+back; only a restore that also fails leaves the previous bytes parked in `.old`.
+A failed temporary write never touches the store.
+
 A game folder is listed through `fs.list_recursive` when the build has it. The
 fallback walks the shared `GAME_FILES` list — `meta.json`,
 `achievements.json`, `icons.json`, `overlay.json` and `version.json` — so a
@@ -541,8 +599,8 @@ folders are pruned automatically.
 
 ## 10. Security and privacy
 
-- The API key lives in the Steam client's localStorage and is only sent to
-  `api.steampowered.com` through the plugin's own backend.
+- The API key lives unencrypted in the Steam client's localStorage and is only
+  sent to `api.steampowered.com` through the plugin's own backend.
 - The whitelist refuses every other host before a request is made; binary
   downloads never go through `http.get` (Millennium transports the body as JSON).
 - No secret is logged: `key`, `access_token` and `token` are redacted from
@@ -550,9 +608,13 @@ folders are pruned automatically.
   fingerprint of the key.
 - The plugin never writes into Steam's database and never ships or replaces
   `steam_api64.dll` or an emulator's DLLs. The only files it may create are
-  `steam_settings\achievements.json`, files under `steam_settings\load_dlls`,
+  `steam_settings\achievements.json` (and, only while creating it, a missing
+  `steam_settings\steam_appid.txt`), files under `steam_settings\load_dlls`,
   one `dxgi.dll` next to a game exe (only when the emulator has no `load_dlls`)
   and its own `%APPDATA%\shcut-news\` — each after an explicit confirmation.
+  For GSE it also edits an existing `steam_settings\configs.overlay.ini` to set
+  `enable_experimental_overlay=0`; a failed edit fails the install with
+  `write-failed`.
 - The custom sound is validated before it is stored: `RIFF`/`WAVE` header, at
   most 2 MB, and the original name is sanitised. It is copied byte for byte,
   never through the UTF-8 text helpers.

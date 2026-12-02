@@ -11,8 +11,9 @@
 //!
 //! `DllMain` runs while the process is still initializing (the proxy is a
 //! dependency of `d3d11.dll`), so it only records the module handle. Loading the
-//! real DLL, resolving the exports and loading the overlay all happen lazily on
-//! the first forwarded call, which is always outside the loader lock.
+//! real DLL, resolving the exports, loading the overlay and starting it all
+//! happen lazily on the first forwarded call, which is always outside the loader
+//! lock; the overlay's own `DllMain` can only spawn a gated fallback thread.
 //!
 //! Everything here is deliberately dependency-free: `kernel32` is declared by
 //! hand so the proxy has no import table of its own beyond the system DLLs.
@@ -42,6 +43,14 @@ type Handle = *mut c_void;
 
 /// The four-slot forwarder every export funnels through.
 type ForwardFn = unsafe extern "system" fn(usize, usize, usize, usize) -> usize;
+
+/// The wide forwarder for the two `DXGID3D10*` exports. Their real arity is
+/// undocumented (Wine implements `DXGID3D10CreateDevice` with seven arguments,
+/// OptiScaler calls `DXGID3D10CreateLayeredDevice` with five), and on x64 the
+/// callee simply ignores extra positional slots, so seven are forwarded: a
+/// too-narrow stub would hand the callee a garbage out-pointer.
+type Forward7Fn =
+    unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize;
 
 // Hand-written declarations: this crate must not depend on the `windows` crate.
 #[link(name = "kernel32")]
@@ -112,9 +121,31 @@ fn init() {
     }
 
     match load_real(&overlay_path(&load_dir, &game_dir)) {
-        Ok(_) => write_log(log, "overlay loaded"),
+        Ok(overlay) => {
+            write_log(log, "overlay loaded");
+            start_overlay(log, overlay);
+        }
         Err(code) => write_log(log, &format!("overlay error={code}")),
     }
+}
+
+/// Call the overlay's start export, which is its only way in from outside
+/// `DllMain`.
+///
+/// The overlay's `DllMain` cannot do COM or D3D work: it runs with the loader
+/// lock held. Its `overlay_start` export runs the same start-up on this thread,
+/// inside the game's first forwarded dxgi call, where the loader lock is free.
+/// The call is non-blocking on the overlay side, so it cannot deadlock against
+/// this thread's own `Once` if the overlay's gated fallback thread won the race.
+fn start_overlay(log: Option<&Path>, overlay: Handle) {
+    let start = unsafe { GetProcAddress(overlay, b"overlay_start\0".as_ptr()) };
+    if start.is_null() {
+        write_log(log, "overlay has no overlay_start export");
+        return;
+    }
+    let start: unsafe extern "system" fn() = unsafe { std::mem::transmute(start) };
+    unsafe { start() };
+    write_log(log, "overlay start requested");
 }
 
 /// Where the overlay DLL may live. The normal case is the proxy's own folder.
@@ -284,12 +315,9 @@ fn resolve(real: Handle) -> usize {
 }
 
 /// x64 Windows passes the first four integer/pointer arguments in RCX/RDX/R8/R9
-/// whatever the callee's declared arity is, so one four-slot forwarder stands in
-/// for the whole table: every export a modern renderer touches takes at most
-/// four arguments, and `usize` is register width so no argument is truncated.
-/// The legacy `DXGID3D10*` helpers take more, but they are D3D10 interop shims
-/// that no D3D11/D3D12 game calls; forwarding their first four arguments keeps
-/// the export present and inert instead of dropping it from the table.
+/// whatever the callee's declared arity is, so one four-slot forwarder covers
+/// every export that takes up to four arguments, and `usize` is register width
+/// so no argument is truncated.
 #[inline]
 unsafe fn call(slot: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) -> usize {
     ensure_init();
@@ -299,6 +327,34 @@ unsafe fn call(slot: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) -> us
     }
     let forward: ForwardFn = std::mem::transmute(target);
     forward(a, b, c, d)
+}
+
+/// The wide forwarder for the `DXGID3D10*` exports.
+///
+/// The target arity is undocumented: Wine implements `DXGID3D10CreateDevice`
+/// as `(module, factory, adapter, flags, feature_levels, level_count, device)`
+/// (seven) while OptiScaler calls `DXGID3D10CreateLayeredDevice` with five.
+/// On x64 every argument is positional, so forwarding seven slots is safe for
+/// any callee taking at most seven and extra slots are ignored; a four-slot
+/// stub, by contrast, hands the callee a garbage out-device pointer.
+#[inline]
+unsafe fn call7(
+    slot: &AtomicUsize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+    g: usize,
+) -> usize {
+    ensure_init();
+    let target = slot.load(Ordering::SeqCst);
+    if target == 0 {
+        return E_FAIL;
+    }
+    let forward: Forward7Fn = std::mem::transmute(target);
+    forward(a, b, c, d, e, f, g)
 }
 
 #[no_mangle]
@@ -367,8 +423,16 @@ pub unsafe extern "system" fn ApplyCompatResolutionQuirking(
 }
 
 #[no_mangle]
-pub unsafe extern "system" fn DXGID3D10CreateDevice(a: usize, b: usize, c: usize, d: usize) -> usize {
-    call(&DXGI_D3D10_CREATE_DEVICE, a, b, c, d)
+pub unsafe extern "system" fn DXGID3D10CreateDevice(
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+    g: usize,
+) -> usize {
+    call7(&DXGI_D3D10_CREATE_DEVICE, a, b, c, d, e, f, g)
 }
 
 #[no_mangle]
@@ -377,8 +441,11 @@ pub unsafe extern "system" fn DXGID3D10CreateLayeredDevice(
     b: usize,
     c: usize,
     d: usize,
+    e: usize,
+    f: usize,
+    g: usize,
 ) -> usize {
-    call(&DXGI_D3D10_CREATE_LAYERED_DEVICE, a, b, c, d)
+    call7(&DXGI_D3D10_CREATE_LAYERED_DEVICE, a, b, c, d, e, f, g)
 }
 
 #[no_mangle]
@@ -462,6 +529,17 @@ mod tests {
             dir,
             Path::new(r"D:\Games\TestGame\steam_settings\load_dlls")
         );
+    }
+
+    #[test]
+    fn the_d3d10_shims_forward_seven_arguments() {
+        // Compile-time arity pin: the target arity is undocumented, so the
+        // stubs forward seven slots and never fewer than the widest documented
+        // caller. This test stops compiling if either stub narrows again.
+        let _: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize =
+            super::DXGID3D10CreateDevice;
+        let _: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize =
+            super::DXGID3D10CreateLayeredDevice;
     }
 
     #[test]

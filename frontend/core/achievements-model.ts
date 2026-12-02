@@ -91,7 +91,8 @@ function emulatorProgress(
  * Merge schema, Steam player progress, worldwide rarity and (optionally) local
  * emulator progress. The progress matrix from docs/CONTRACTS-0.2.0.md is implemented here:
  * Steam wins whenever it succeeded, the emulator only covers real local data,
- * and neither source ever invents a "0 of N" bar.
+ * and neither source ever invents a "0 of N" bar. When neither source proved
+ * progress, progressSource is null and every achievement's unlocked is null.
  */
 export function buildAchievements(
     schema: SchemaPayload | null,
@@ -128,7 +129,8 @@ export function buildAchievements(
 
     const achievements = definitions.map((definition) => {
         const row = progress?.get(definition.name);
-        const unlocked = row?.unlocked === true;
+        // Tri-state (#56): without a proven source, "not earned" and "locked" differ.
+        const unlocked: boolean | null = progress ? row?.unlocked === true : null;
 
         const achievement: Achievement = {
             apiname: definition.name,
@@ -140,7 +142,7 @@ export function buildAchievements(
             unlocked,
         };
 
-        if (unlocked && row?.unlockTime) {
+        if (unlocked === true && row?.unlockTime) {
             achievement.unlockTime = row.unlockTime;
         }
 

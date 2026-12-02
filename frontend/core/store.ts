@@ -1,3 +1,4 @@
+import { warn } from "./debug";
 import type { Mapping, MappingSource } from "./steam";
 
 export const CONFIG_KEY = "steam-shortcut-news.config";
@@ -250,11 +251,14 @@ function readRaw(key: string): unknown {
     }
 }
 
-function writeRaw(key: string, value: unknown): void {
+function writeRaw(key: string, value: unknown, label: string): boolean {
     try {
         localStorage.setItem(key, JSON.stringify(value));
+        return true;
     } catch {
-        // storage may be unavailable, the plugin keeps working with in-memory state
+        // Never log the value: the config holds the API key.
+        warn("localStorage refused the " + label + " write");
+        return false;
     }
 }
 
@@ -262,18 +266,27 @@ export function loadConfig(): Config {
     return sanitizeConfig(readRaw(CONFIG_KEY));
 }
 
-export function saveConfig(config: Config): void {
-    writeRaw(CONFIG_KEY, sanitizeConfig(config));
+/**
+ * Persist the config. False when storage refused the write, so the caller can
+ * tell the player instead of leaving a control that will not survive a reload.
+ * Subscribers are notified either way: they re-read storage, so the UI falls
+ * back to the values that were actually saved.
+ */
+export function saveConfig(config: Config): boolean {
+    const saved = writeRaw(CONFIG_KEY, sanitizeConfig(config), "config");
     emitConfig();
+    return saved;
 }
 
 export function loadMapping(): Record<string, Mapping> {
     return sanitizeMapping(readRaw(MAPPING_KEY));
 }
 
-export function saveMapping(mapping: Record<string, Mapping>): void {
-    writeRaw(MAPPING_KEY, sanitizeMapping(mapping));
+/** Persist the mapping table. False when storage refused the write. */
+export function saveMapping(mapping: Record<string, Mapping>): boolean {
+    const saved = writeRaw(MAPPING_KEY, sanitizeMapping(mapping), "mapping");
     emitMapping();
+    return saved;
 }
 
 type Listener = () => void;
