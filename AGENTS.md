@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.17 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.18 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -101,9 +101,12 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 
 ## 3. The callable surface
 
-`backend/main.lua` returns one table. A function that is defined but missing
-from that table is unreachable from the frontend — this bug shipped once
-(migration callables in 0.7.3). The table currently exports:
+`backend/main.lua` returns one table. Millennium registers the backend's
+**global** functions as callables, so a function must be a global **and** be
+listed in the returned table. A table-only entry is unreachable
+(`function not found: cache_clear`, 0.9.17) and a global missing from the table
+is unreachable on older builds — both bugs shipped. The table currently
+exports:
 
 ```text
 log_frontend  api_get  cache_clear  get_context

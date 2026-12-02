@@ -3079,9 +3079,9 @@ local function test_callable_contract(report)
         local called, answer = pcall(main[name], nil)
         if name == "cache_clear" then
             report(
-                "cache_clear answers its documented number",
-                called and type(answer) == "number",
-                called and type(answer) or tostring(answer)
+                "cache_clear answers its documented count as text",
+                called and type(answer) == "string" and tonumber(answer) ~= nil,
+                called and tostring(answer) or tostring(answer)
             )
         else
             local decoded = called and type(answer) == "string" and json_decode(answer) or nil
@@ -3288,8 +3288,8 @@ local function test_callable_contract(report)
         local called, answer = pcall(hostile_main[name], payloads[name])
         if name == "cache_clear" then
             report(
-                name .. " answers a number when its dependencies raise",
-                called and type(answer) == "number",
+                name .. " answers 0 as text when its dependencies raise",
+                called and type(answer) == "string" and tonumber(answer) == 0,
                 called and tostring(answer) or tostring(answer)
             )
         else

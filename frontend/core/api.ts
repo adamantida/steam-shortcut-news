@@ -10,6 +10,7 @@ import {
     type ApiFailure,
     type ApiResult,
 } from "./errors";
+import { warn } from "./debug";
 import { PATCH_NOTE_LIMIT, parsePatchNotes, type PatchNote } from "./rss";
 import {
     mergeStoreResults,
@@ -301,8 +302,9 @@ export async function clearApiCaches(): Promise<boolean> {
         try {
             await cache_clear();
             return true;
-        } catch {
+        } catch (error) {
             // the cache callable is optional on older builds
+            warn("cache clear failed:", error instanceof Error ? error.message : String(error));
         }
     }
     return false;

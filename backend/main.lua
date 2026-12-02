@@ -465,9 +465,11 @@ local function safe_count(name, body)
     local called, result = pcall(body)
     if not called then
         logger:error("[shortcut-news] " .. name .. " failed: " .. redact(result))
-        return 0
+        return "0"
     end
-    return tonumber(result) or 0
+    -- Millennium's bridge carries strings; a numeric answer was not registered
+    -- as a callable ("function not found: cache_clear"), so answer text.
+    return tostring(tonumber(result) or 0)
 end
 
 ---Read one value from an INI text without external parsers.
@@ -2465,6 +2467,13 @@ local function cache_clear_body()
     return tonumber(cleared) or 0
 end
 
+---Clear the HTTP and emulator caches. A global function on purpose: Millennium
+---registers the backend's globals as callables; an entry that only lives in the
+---returned table is not reachable ("function not found: cache_clear").
+function cache_clear()
+    return safe_count("cache_clear", cache_clear_body)
+end
+
 ---VDF tokens: quoted strings, `{` and `}`. A UTF-8 BOM and `//` comment lines
 ---are skipped so a stray brace inside a comment cannot bend the block tree.
 ---@param contents string
@@ -2648,9 +2657,7 @@ end
 return {
     log_frontend = wrap_callable("log_frontend", log_frontend),
     api_get = wrap_callable("api_get", api_get),
-    cache_clear = function()
-        return safe_count("cache_clear", cache_clear_body)
-    end,
+    cache_clear = cache_clear,
     read_emulator_achievements = wrap_callable("read_emulator_achievements", read_emulator_achievements),
     emulator_stamp = wrap_callable("emulator_stamp", emulator_stamp),
     emulator_probe = wrap_callable("emulator_probe", emulator_probe),
