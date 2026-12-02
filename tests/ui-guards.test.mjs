@@ -11,6 +11,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { achievementsLoadKey, shouldReloadNews, stillOn } from "../frontend/core/ui-guards.ts";
+import { LAYER } from "../frontend/core/theme.ts";
+
+test("the toast paints above the floating card", () => {
+    // #61: the card host is appended after the toast host, so only a strictly
+    // higher toast layer keeps the toast visible over the card.
+    assert.ok(LAYER.floatingCard < LAYER.toast, "the toast layer must be above the card");
+});
 
 test("clicking another shortcut reloads the news", () => {
     assert.equal(shouldReloadNews(11, 22), true);

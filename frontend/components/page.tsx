@@ -656,7 +656,12 @@ export function ShortcutNewsPage(): JSX.Element {
             source: "manual",
             confirmed: true,
         };
-        saveMapping(next);
+        if (!saveMapping(next)) {
+            if (stillOn(runAppid, selectedRef.current)) {
+                setActionNotice(ui.configSaveFailed);
+            }
+            return;
+        }
         if (!stillOn(runAppid, selectedRef.current)) {
             return;
         }
@@ -671,7 +676,10 @@ export function ShortcutNewsPage(): JSX.Element {
         }
         const next: Record<string, Mapping> = { ...mappingTable };
         delete next[String(selectedShortcut.appid)];
-        saveMapping(next);
+        if (!saveMapping(next)) {
+            setActionNotice(ui.configSaveFailed);
+            return;
+        }
         setEditorOpen(false);
         setActionNotice(ui.matchClearedNotice);
     }, [selectedShortcut, mappingTable, ui]);

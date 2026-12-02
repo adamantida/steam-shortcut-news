@@ -337,10 +337,10 @@ export function SettingsContent(): JSX.Element {
     };
 
     const resetMatches = (): void => {
-        saveMapping({});
+        const failed = !saveMapping({});
         setConfirm(null);
-        setStatus(ui.matchesReset);
-        setStatusError(false);
+        setStatus(failed ? ui.configSaveFailed : ui.matchesReset);
+        setStatusError(failed);
     };
 
     const resetSettings = (): void => {
