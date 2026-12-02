@@ -5,7 +5,15 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.14
+## Current: 0.9.15
+
+0.9.15 brings the plugin page's tabs and store media into the block that sits on
+the game page itself (#99): the card now has News/Updates tabs (SteamDB patch
+notes with the Steam-news fallback), shows the store's screenshots and trailer
+tiles under the news, and its "Open page" link follows the active tab. No
+backend callable, overlay or stored schema changed.
+
+## Previous: 0.9.14
 
 0.9.14 is the feature release for the plugin page. The News tab shows the
 store's screenshots and trailer tiles under the list (#93), marks posts that

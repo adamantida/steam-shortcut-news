@@ -33,7 +33,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 |---|---|
 | `index.tsx` | Entry point: route, panel, window hooks, placement timer, error boundary |
 | `components/page.tsx` | Full page: shortcut list, selection, News / Updates / Achievements tabs |
-| `components/app-card.tsx` | Block inside the game page; owns the fetch cycle and empty/loading/error states |
+| `components/app-card.tsx` | Block inside the game page: News/Updates tabs, store media and the same fetch cycle and empty/loading/error states as the page |
 | `components/achievements-side-panel.tsx` | Right-column panel: summary, progress, featured unlock, icon rows, overlay and migration actions |
 | `components/achievements-strip.tsx` | Compact achievements strip used inside the news block |
 | `components/achievements-view.tsx` | Full achievements tab |
@@ -51,6 +51,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/sound.ts` | Sound library: list, select, base64 fetch for the client toast |
 | `core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
 | `core/news-seen.ts` | The unread marker: newest post seen per shortcut, prefix/date comparison, bounded storage |
+| `core/card-updates.ts` | The card's Updates source: SteamDB notes first, filtered Steam news as the fallback |
 | `core/manual-match.ts` | The pure decision behind the manual AppID confirmation: confirm, not-game, gated, failed |
 | `core/home.ts` | Home shelf selection and the geometry-based scrolling-column anchor |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
@@ -80,7 +81,9 @@ rebuilt**: it gets a `data-shortcut-news-host` attribute and one shared
 `<style>` element clears its border and padding and hides its children. Nothing
 is written inline on Steam's nodes and nothing is removed, so removing the
 attribute gives the box back exactly as it was. The plugin's own mount point
-carries `data-shortcut-news-card`.
+carries `data-shortcut-news-card`; it fills the borrowed box, resets the
+placeholder's centered text, and keeps a wide row (the store-media strip) as its
+own scroll container instead of widening the page.
 
 One timer for the whole client re-checks every two seconds, follows a replaced
 library document and re-inserts the block after Steam re-renders. After three
