@@ -77,7 +77,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `overlay/src/icons.rs` | `icons.json` manifest, WinINet download, icon cache |
 | `overlay/src/log.rs` | `crate::log::write` — the only logging path from the DLL |
 | `overlay/src/bin/dx12_demo.rs`, `overlay_demo.rs` | Standalone renderers used to verify the D3D12/D3D11 path without a game |
-| `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards (including the six-argument `DXGID3D10*` shims), overlay load and the `overlay_start` call |
+| `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards (the two `DXGID3D10*` shims forward seven slots because their real arity is undocumented), overlay load and the `overlay_start` call |
 | `tests/core.test.mjs` | Frontend core behaviour (Node test runner) |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
@@ -301,9 +301,10 @@ When reviewing (yours or a subagent's) diff:
   right after loading; both paths meet in `start_once`, where a non-blocking
   claim decides the winner and the loser returns. The log line says
   `init: via loader export` or `init: via DllMain thread`.
-- The two six-argument `DXGID3D10CreateDevice`/`DXGID3D10CreateLayeredDevice`
-  shims forward all six parameters; a four-slot stub would hand the caller a
-  garbage out-device pointer.
+- The two `DXGID3D10CreateDevice`/`DXGID3D10CreateLayeredDevice` shims forward
+  seven slots because the target arity is undocumented (Wine uses seven for
+  `CreateDevice`, OptiScaler five for `CreateLayeredDevice`); on x64 extra slots
+  are ignored, while a four-slot stub hands the caller a garbage out-pointer.
 
 **Emulator stores**
 

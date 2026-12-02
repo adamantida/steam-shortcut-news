@@ -445,7 +445,7 @@ in-process renderer. It is installed per game from the achievements panel.
   the overlay reads it from the plugin data folder (see below), so one choice
   applies to every game.
 - The loader is used for RUNE, CODEX and the regular Goldberg build. It forwards
-  all 20 system `dxgi.dll` exports — including the six-argument
+  all 20 system `dxgi.dll` exports — including the wide
   `DXGID3D10CreateDevice`/`DXGID3D10CreateLayeredDevice` shims — loads the
   overlay from `load_dlls` (falling back to the exe folder, because RE Engine
   copies `dxgi.dll` into `_storage_`), calls the overlay's `overlay_start`

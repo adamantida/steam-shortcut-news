@@ -161,7 +161,7 @@ bound and dedupe, the D3D12 bitmap format, the vtable slots the hook expects,
 the publish-before-enable order (and the cleared slot after a failed enable),
 the ThreadFreeze walk (one advance per thread, caller and other processes
 skipped), the D2D device-loss decision, the two flip backends (and that only
-D3D12 detours the queue), the `start_once` claim and the six-argument
+D3D12 detours the queue), the `start_once` claim and the seven-slot
 `DXGID3D10*` shims.
 
 ```bash
@@ -250,7 +250,7 @@ from its own `steam_settings\load_dlls`, falling back to the exe folder's copy
 returns. Both paths meet in `start_once`, where a non-blocking claim decides the
 winner and the loser returns; `overlay.log` says `init: via loader export` or
 `init: via DllMain thread`. The two `DXGID3D10*` exports are forwarded with all
-six parameters. Before touching D3D the overlay checks the host exe name from
+seven slots (the target arity is undocumented). Before touching D3D the overlay checks the host exe name from
 `overlay.json`.
 
 `Present` is detoured as a function (`retour`), not by rewriting a vtable, for
