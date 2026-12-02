@@ -689,15 +689,23 @@ export default definePlugin(() => {
     // #29: one check now and every 30 minutes; the toast host picks the events up.
     startVersionWatch();
 
-    try {
-        routerHook.addRoute(ROUTE, ShortcutNewsPage);
-        debugLog("route registered", ROUTE);
-    } catch (error) {
-        reportError("could not register the route", error);
+    if (!routerHook) {
+        // strict mode: the client types the hook as optional; without it the
+        // page cannot be reached, so say so instead of throwing inside the try.
+        void log("route registration skipped: routerHook is unavailable");
+    } else {
+        try {
+            routerHook.addRoute(ROUTE, ShortcutNewsPage);
+            debugLog("route registered", ROUTE);
+        } catch (error) {
+            reportError("could not register the route", error);
+        }
     }
 
     try {
-        Millennium.AddWindowCreateHook((info: WindowInfo) => {
+        // The client types this as optional; without it the page still works,
+        // it just never mounts inside the game page.
+        Millennium?.AddWindowCreateHook?.((info: WindowInfo) => {
             if (disposed) {
                 return;
             }
@@ -732,7 +740,7 @@ export default definePlugin(() => {
             stopVersionWatch();
             removeReloadGuard();
             try {
-                routerHook.removeRoute(ROUTE);
+                routerHook?.removeRoute(ROUTE);
             } catch {
                 // route was never registered
             }
