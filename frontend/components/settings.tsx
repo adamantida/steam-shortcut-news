@@ -3,8 +3,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { clearApiCaches } from "../core/api";
 import { clearContextCache, getContext } from "../core/context";
 import { clearEmulatorFixes } from "../core/emulator-schema";
+import { getShortcutExe, getShortcuts, type ShortcutInfo } from "../core/library";
 import { openNewsPage } from "../core/navigation";
-import { overlayRefresh } from "../core/overlay";
+import { installOverlayEverywhere, overlayRefresh, removeOverlayEverywhere, type OverlayBulkGame } from "../core/overlay";
 import { clearPluginData, pluginDataStatus, type PluginDataStatus } from "../core/plugin-data";
 import { getOwnedGames, invalidateOwnedGames } from "../core/resolve";
 import {
@@ -14,8 +15,8 @@ import {
     soundList,
     type SoundListResult,
 } from "../core/sound";
-import { defaultConfig, saveConfig, saveMapping } from "../core/store";
-import type { UiStrings } from "../core/strings";
+import { defaultConfig, loadMapping, saveConfig, saveMapping } from "../core/store";
+import type { BulkOverlayAction, UiStrings } from "../core/strings";
 import {
     ACCENT,
     BORDER_SOFT,
@@ -79,6 +80,10 @@ const belowStackStyle: React.CSSProperties = {
     width: "100%",
     minWidth: 0,
 };
+
+/** The shortcut collection may still be filling when the panel mounts; retry like the page does. */
+const LIBRARY_RETRY_INTERVAL_MS = 1000;
+const LIBRARY_RETRY_ATTEMPTS = 15;
 
 type KeyTest = { kind: "idle" | "testing" | "ok" | "error"; message: string };
 
@@ -161,7 +166,7 @@ export function SettingsContent(): JSX.Element {
     const [status, setStatus] = useState<string | null>(null);
     // A failed save tints the same line red instead of claiming the setting applied.
     const [statusError, setStatusError] = useState(false);
-    const [confirm, setConfirm] = useState<"mapping" | "settings" | "data" | null>(null);
+    const [confirm, setConfirm] = useState<"mapping" | "settings" | "data" | "bulkRemove" | null>(null);
     const [toastPreview, setToastPreview] = useState<UnlockEvent | null>(null);
     const [soundLibrary, setSoundLibrary] = useState<SoundListResult | null>(null);
     const [soundBusy, setSoundBusy] = useState(false);
@@ -169,6 +174,10 @@ export function SettingsContent(): JSX.Element {
     const [pluginData, setPluginData] = useState<PluginDataStatus | null>(null);
     const [dataBusy, setDataBusy] = useState(false);
     const [dataMessage, setDataMessage] = useState<Notice | null>(null);
+    const [shortcuts, setShortcuts] = useState<ShortcutInfo[] | null>(() => getShortcuts());
+    const [bulkBusy, setBulkBusy] = useState<BulkOverlayAction | null>(null);
+    const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+    const [bulkMessage, setBulkMessage] = useState<Notice | null>(null);
 
     useEffect(() => {
         setKeyDraft(config.apiKey);
@@ -201,6 +210,32 @@ export function SettingsContent(): JSX.Element {
         return (): void => {
             alive = false;
         };
+    }, []);
+
+    // The library may still be filling when the settings panel mounts. Keep reading
+    // it until a non-empty answer proves it, so the bulk buttons are not dead on a
+    // client that just started.
+    useEffect(() => {
+        let attempts = 0;
+        let timer: ReturnType<typeof setInterval> | null = null;
+        const stop = (): void => {
+            if (timer !== null) {
+                clearInterval(timer);
+                timer = null;
+            }
+        };
+        const poll = (): void => {
+            attempts += 1;
+            const list = getShortcuts();
+            if (list !== null) {
+                setShortcuts(list);
+            }
+            if ((list !== null && list.length > 0) || attempts >= LIBRARY_RETRY_ATTEMPTS) {
+                stop();
+            }
+        };
+        timer = setInterval(poll, LIBRARY_RETRY_INTERVAL_MS);
+        return stop;
     }, []);
 
     // A2-2: saveConfig answers false when the client refused the write, so a
@@ -354,6 +389,52 @@ export function SettingsContent(): JSX.Element {
         setConfirm(null);
         setStatus(failed ? ui.configSaveFailed : ui.settingsReset);
         setStatusError(failed);
+    };
+
+    /**
+     * Every shortcut the bulk overlay actions can reach, with the Steam AppID the
+     * mapping resolved. null means the library could not be read at all.
+     */
+    const bulkGames = (): OverlayBulkGame[] | null => {
+        const list = getShortcuts();
+        if (list === null) {
+            return null;
+        }
+        const mapping = loadMapping();
+        return list.map((shortcut) => ({
+            appid: shortcut.appid,
+            name: shortcut.name,
+            exePath: getShortcutExe(shortcut.appid) ?? "",
+            steamAppId: mapping[String(shortcut.appid)]?.steamAppId ?? null,
+        }));
+    };
+
+    // The bulk helpers never throw: a game the backend refuses is counted as
+    // failed and named in the result, so a run always ends with a summary.
+    const runBulk = async (action: BulkOverlayAction): Promise<void> => {
+        const games = bulkGames();
+        if (games === null) {
+            setBulkMessage({ error: true, text: ui.bulkOverlayNoLibrary });
+            return;
+        }
+        setConfirm(null);
+        setBulkMessage(null);
+        setBulkBusy(action);
+        setBulkProgress({ done: 0, total: games.length });
+        const onProgress = (done: number, total: number): void => setBulkProgress({ done, total });
+        const result = action === "install"
+            ? await installOverlayEverywhere(
+                  games,
+                  { language: clientLanguage, sound: config.toastSound },
+                  onProgress,
+              )
+            : await removeOverlayEverywhere(games, onProgress);
+        setBulkBusy(null);
+        setBulkProgress(null);
+        setBulkMessage({
+            error: result.failed > 0,
+            text: ui.bulkOverlaySummary(action, result.done, result.skipped, result.failed, result.reasons),
+        });
     };
 
     const testStyle: React.CSSProperties = {
@@ -736,6 +817,70 @@ export function SettingsContent(): JSX.Element {
                                 }}
                             >
                                 {dataMessage.text}
+                            </div>
+                        ) : null}
+                    </div>
+                </SettingRow>
+            </SettingsGroup>
+
+            <SettingsGroup>
+                <SettingRow label={ui.bulkOverlayLabel} description={ui.bulkOverlayDescription} layout="below">
+                    <div style={belowStackStyle}>
+                        <div style={actionsStyle}>
+                            <DialogButton
+                                className="scn-button"
+                                onClick={() => void runBulk("install")}
+                                disabled={bulkBusy !== null || shortcuts === null || shortcuts.length === 0}
+                            >
+                                {ui.bulkOverlayInstall}
+                            </DialogButton>
+                            {confirm === "bulkRemove" ? (
+                                <>
+                                    <DialogButton
+                                        className="scn-button"
+                                        onClick={() => void runBulk("remove")}
+                                        disabled={bulkBusy !== null || shortcuts === null || shortcuts.length === 0}
+                                    >
+                                        {ui.bulkOverlayConfirmRemove}
+                                    </DialogButton>
+                                    <DialogButton className="scn-button" onClick={() => setConfirm(null)}>
+                                        {ui.cancel}
+                                    </DialogButton>
+                                </>
+                            ) : (
+                                <DialogButton
+                                    className="scn-button"
+                                    onClick={() => setConfirm("bulkRemove")}
+                                    disabled={bulkBusy !== null || shortcuts === null || shortcuts.length === 0}
+                                >
+                                    {ui.bulkOverlayRemove}
+                                </DialogButton>
+                            )}
+                        </div>
+                        {bulkBusy !== null && bulkProgress !== null ? (
+                            <div style={{ color: MUTED, fontSize: TYPE.body, lineHeight: 1.45 }}>
+                                {ui.bulkOverlayProgress(bulkBusy, bulkProgress.done, bulkProgress.total)}
+                            </div>
+                        ) : null}
+                        {shortcuts === null ? (
+                            <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
+                                {ui.bulkOverlayNoLibrary}
+                            </div>
+                        ) : null}
+                        {shortcuts !== null && shortcuts.length === 0 ? (
+                            <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
+                                {ui.noShortcutsTitle}
+                            </div>
+                        ) : null}
+                        {bulkMessage ? (
+                            <div
+                                style={{
+                                    color: bulkMessage.error ? DANGER : SUCCESS,
+                                    fontSize: TYPE.body,
+                                    lineHeight: 1.45,
+                                }}
+                            >
+                                {bulkMessage.text}
                             </div>
                         ) : null}
                     </div>

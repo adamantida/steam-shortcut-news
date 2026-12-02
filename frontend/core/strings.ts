@@ -23,6 +23,9 @@ export type FailureLike = {
     message?: string;
 };
 
+/** The two bulk overlay actions the settings panel can run over every shortcut. */
+export type BulkOverlayAction = "install" | "remove";
+
 /** Every label and every language-bound formatter the plugin renders. */
 export type UiStrings = {
     // Product chrome
@@ -241,6 +244,14 @@ export type UiStrings = {
     readonly dataRestoreHint: string;
     readonly pluginCopyBadge: string;
 
+    // Bulk overlay install/remove across every shortcut (0.9.10)
+    readonly bulkOverlayLabel: string;
+    readonly bulkOverlayDescription: string;
+    readonly bulkOverlayInstall: string;
+    readonly bulkOverlayRemove: string;
+    readonly bulkOverlayConfirmRemove: string;
+    readonly bulkOverlayNoLibrary: string;
+
     // Updates tab: SteamDB patch notes and the manual version record (0.9.1)
     readonly updatesSourceSteamDb: string;
     readonly updatesSourceSteam: string;
@@ -278,6 +289,14 @@ export type UiStrings = {
     readonly versionUpdateBanner: (buildId: string) => string;
     readonly updateToastTitle: (gameName: string) => string;
     readonly updateToastBuild: (buildId: string) => string;
+    readonly bulkOverlayProgress: (action: BulkOverlayAction, done: number, total: number) => string;
+    readonly bulkOverlaySummary: (
+        action: BulkOverlayAction,
+        done: number,
+        skipped: number,
+        failed: number,
+        names: string[],
+    ) => string;
 };
 
 // ---------------------------------------------------------------------------
@@ -490,6 +509,55 @@ function restoreFailureText(reason: string, language: string | null | undefined)
         return ru ? "Не удалось записать файл достижений Goldberg." : "The Goldberg achievement file could not be written.";
     }
     return ru ? "Не удалось восстановить прогресс." : "The progress could not be restored.";
+}
+
+/**
+ * The bulk run's live line. A run that has not counted anything yet has no
+ * useful "0 of 0", so the verb alone is shown instead.
+ */
+export function bulkOverlayProgressText(
+    action: BulkOverlayAction,
+    done: number,
+    total: number,
+    language: string | null | undefined,
+): string {
+    const ru = isRussianLanguage(language);
+    const verb = ru ? (action === "remove" ? "Удаление" : "Установка") : (action === "remove" ? "Removing" : "Installing");
+    const count = Number.isFinite(total) && total > 0 ? Math.trunc(total) : 0;
+    if (count === 0) {
+        return verb + "…";
+    }
+    const at = Number.isFinite(done) ? Math.max(0, Math.min(Math.trunc(done), count)) : 0;
+    return ru
+        ? verb + ": " + String(at) + " из " + String(count) + "…"
+        : verb + " " + String(at) + " of " + String(count) + "…";
+}
+
+/**
+ * The bulk run's closing line: how many games were reached, skipped and refused,
+ * plus the first refused names so the player knows where to look.
+ */
+export function bulkOverlaySummaryText(
+    action: BulkOverlayAction,
+    done: number,
+    skipped: number,
+    failed: number,
+    names: string[],
+    language: string | null | undefined,
+): string {
+    const ru = isRussianLanguage(language);
+    const count = (value: number): number => (Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0);
+    const ok = count(done);
+    const skip = count(skipped);
+    const bad = count(failed);
+    const first = (Array.isArray(names) ? names : []).filter((name) => typeof name === "string" && name.length > 0);
+    const suffix = bad > 0 && first.length > 0 ? " (" + first.join(", ") + ")" : "";
+    if (ru) {
+        return (action === "remove" ? "Удалено: " : "Установлено: ") + String(ok)
+            + ", пропущено: " + String(skip) + ", не удалось: " + String(bad) + suffix + ".";
+    }
+    return String(ok) + (action === "remove" ? " removed, " : " installed, ")
+        + String(skip) + " skipped, " + String(bad) + " failed" + suffix + ".";
 }
 
 const FAILURE_EN: Record<string, string> = {
@@ -765,6 +833,13 @@ const EN: UiStrings = {
     dataRestoreHint: "This progress is the plugin's own copy. Restoring writes it back to the Goldberg achievement store; the old file is backed up first.",
     pluginCopyBadge: "plugin copy",
 
+    bulkOverlayLabel: "Overlay in every game",
+    bulkOverlayDescription: "Install or remove the in-game overlay for every shortcut at once. Removing keeps the downloaded achievement icons, so a reinstall does not download them again.",
+    bulkOverlayInstall: "Install in every game",
+    bulkOverlayRemove: "Remove from every game",
+    bulkOverlayConfirmRemove: "Confirm removal",
+    bulkOverlayNoLibrary: "The shortcut library is not ready yet, so the bulk actions are disabled.",
+
     updatesSourceSteamDb: "Source: SteamDB",
     updatesSourceSteam: "Source: Steam news",
     updatesBadge: "new build",
@@ -803,6 +878,9 @@ const EN: UiStrings = {
     versionUpdateBanner: (buildId) => "Update available: build " + buildId,
     updateToastTitle: (gameName) => gameName + ": an update is available",
     updateToastBuild: (buildId) => "New build " + buildId,
+    bulkOverlayProgress: (action, done, total) => bulkOverlayProgressText(action, done, total, "english"),
+    bulkOverlaySummary: (action, done, skipped, failed, names) =>
+        bulkOverlaySummaryText(action, done, skipped, failed, names, "english"),
 };
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1109,13 @@ const RU: UiStrings = {
     dataRestoreHint: "Это копия плагина. Восстановление запишет прогресс обратно в хранилище достижений Goldberg; старый файл сначала сохраняется в резервную копию.",
     pluginCopyBadge: "копия плагина",
 
+    bulkOverlayLabel: "Оверлей во всех играх",
+    bulkOverlayDescription: "Установить или удалить оверлей в игре сразу для всех ярлыков. При удалении скачанные значки достижений сохраняются, поэтому при повторной установке они не скачиваются заново.",
+    bulkOverlayInstall: "Установить во все игры",
+    bulkOverlayRemove: "Удалить из всех игр",
+    bulkOverlayConfirmRemove: "Подтвердить удаление",
+    bulkOverlayNoLibrary: "Библиотека ярлыков ещё не готова, поэтому массовые действия недоступны.",
+
     updatesSourceSteamDb: "Источник: SteamDB",
     updatesSourceSteam: "Источник: новости Steam",
     updatesBadge: "новый билд",
@@ -1067,6 +1152,9 @@ const RU: UiStrings = {
     versionUpdateBanner: (buildId) => "Вышло обновление: build " + buildId,
     updateToastTitle: (gameName) => gameName + ": доступно обновление",
     updateToastBuild: (buildId) => "Новая сборка " + buildId,
+    bulkOverlayProgress: (action, done, total) => bulkOverlayProgressText(action, done, total, "russian"),
+    bulkOverlaySummary: (action, done, skipped, failed, names) =>
+        bulkOverlaySummaryText(action, done, skipped, failed, names, "russian"),
 };
 
 // ---------------------------------------------------------------------------

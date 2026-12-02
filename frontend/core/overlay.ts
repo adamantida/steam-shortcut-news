@@ -396,13 +396,109 @@ export async function syncOverlayIcons(
     }
 }
 
-export async function removeOverlay(exePath: string): Promise<boolean> {
+export async function removeOverlay(exePath: string, options?: { keepIcons?: boolean }): Promise<boolean> {
     try {
-        const answer = parseObject(await Promise.resolve(overlay_remove({ payload: JSON.stringify({ exePath }) })));
+        const payload: Record<string, unknown> = { exePath };
+        if (options?.keepIcons) {
+            payload.keepIcons = true;
+        }
+        const answer = parseObject(await Promise.resolve(overlay_remove({ payload: JSON.stringify(payload) })));
         return answer?.ok === true;
     } catch {
         return false;
     }
+}
+
+/** One shortcut the bulk actions can reach. */
+export type OverlayBulkGame = {
+    appid: number;
+    name: string;
+    /** The shortcut's exe path; an empty string means the shortcut has none. */
+    exePath: string;
+    /** The matched Steam AppID, or null when the shortcut is not matched. */
+    steamAppId: number | null;
+};
+
+export type OverlayBulkResult = {
+    /** Games the action reached. */
+    done: number;
+    /** Games skipped because they have no exe or no Steam match. */
+    skipped: number;
+    /** Games the backend refused; the first few names are in `reasons`. */
+    failed: number;
+    reasons: string[];
+};
+
+function bulkResult(): OverlayBulkResult {
+    return { done: 0, skipped: 0, failed: 0, reasons: [] };
+}
+
+function noteFailure(result: OverlayBulkResult, name: string): void {
+    result.failed += 1;
+    if (result.reasons.length < 3) {
+        result.reasons.push(name);
+    }
+}
+
+/**
+ * Remove the in-game overlay from every game in `games`. The icons are kept by
+ * default: they are per achievement and re-downloading them is the expensive
+ * part of a reinstall.
+ */
+export async function removeOverlayEverywhere(
+    games: OverlayBulkGame[],
+    onProgress?: (done: number, total: number) => void,
+): Promise<OverlayBulkResult> {
+    const result = bulkResult();
+    let index = 0;
+    for (const game of games) {
+        index += 1;
+        if (!game.exePath) {
+            result.skipped += 1;
+        } else if (await removeOverlay(game.exePath, { keepIcons: true })) {
+            result.done += 1;
+        } else {
+            noteFailure(result, game.name);
+        }
+        onProgress?.(index, games.length);
+    }
+    return result;
+}
+
+/**
+ * Install the in-game overlay into every game in `games`. A shortcut without a
+ * matched Steam AppID is skipped: the overlay needs the real AppID for the
+ * store, the icons and the achievement schema.
+ */
+export async function installOverlayEverywhere(
+    games: OverlayBulkGame[],
+    options: { language: string; sound: boolean },
+    onProgress?: (done: number, total: number) => void,
+): Promise<OverlayBulkResult> {
+    const result = bulkResult();
+    let index = 0;
+    for (const game of games) {
+        index += 1;
+        if (!game.exePath || game.steamAppId === null) {
+            result.skipped += 1;
+        } else {
+            const installed = await installOverlay({
+                exePath: game.exePath,
+                appid: game.appid,
+                steamAppId: game.steamAppId,
+                gameName: game.name,
+                language: options.language,
+                sound: options.sound,
+            });
+            if (installed.ok) {
+                result.done += 1;
+            } else {
+                noteFailure(result, game.name);
+            }
+        }
+        onProgress?.(index, games.length);
+    }
+    return result;
 }
 
 export async function testOverlay(exePath: string): Promise<boolean> {

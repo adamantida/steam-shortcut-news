@@ -4490,6 +4490,46 @@ local function test_plugin_data(report, support)
         )
         report("overlay_remove deletes the stale WAV", files[join(game_b_load, "notification.wav")] == nil)
 
+        -- A bulk refresh removes the overlay but keeps the downloaded icons:
+        -- they are per achievement and re-downloading them is the expensive part.
+        main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        }))
+        files[join(game_b_load, "icons.json")] = "{\"icons\":{}}"
+        files[join(game_b_load, "icons", "class_0.png")] = "png"
+        mark_dir(join(game_b_load, "icons"))
+        local bulk_removed = answer(main.overlay_remove(encoded({ exePath = game_b_exe, keepIcons = true })))
+        report(
+            "overlay_remove keeps the icons when asked",
+            bulk_removed.ok == true and bulk_removed.iconsKept == true
+                and files[join(game_b_load, "icons.json")] ~= nil
+                and files[join(game_b_load, "icons", "class_0.png")] ~= nil
+                and files[join(game_b_load, "shortcut_news_overlay.dll")] == nil
+                and files[join(game_b_load, "overlay.json")] == nil,
+            encoded(bulk_removed)
+        )
+
+        -- The per-game remove keeps deleting them.
+        main.overlay_install(encoded({
+            exePath = game_b_exe,
+            appid = b_appid,
+            steamAppId = b_steam_appid,
+            gameName = "Install Game",
+            sound = true,
+        }))
+        local icons_removed = answer(main.overlay_remove(encoded({ exePath = game_b_exe })))
+        report(
+            "overlay_remove deletes the icons by default",
+            icons_removed.ok == true and icons_removed.iconsKept == false
+                and files[join(game_b_load, "icons.json")] == nil
+                and files[join(game_b_load, "icons", "class_0.png")] == nil,
+            encoded(icons_removed)
+        )
+
         -- overlay_status adopts an existing install into the registry.
         files[join(game_b_load, "shortcut_news_overlay.dll")] = "MZ overlay dll"
         local status = answer(main.overlay_status(encoded({ exePath = game_b_exe, appid = b_appid })))
