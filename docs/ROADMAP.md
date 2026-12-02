@@ -5,7 +5,16 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.10
+## Current: 0.9.11
+
+0.9.11 is a patch: the background update check now stops at its deadline
+instead of starting one more SteamDB request with the last sliver of budget,
+and the record it was for stays first in the rotation. CI is back on the
+known-good action pins after the 2026-12-02 Dependabot group moved
+`pnpm/action-setup` to a major that hung the Windows job; Dependabot now only
+proposes patch/minor updates.
+
+## Previous: 0.9.10
 
 0.9.10 adds bulk overlay actions to the settings panel: **Install in every
 game** and **Remove from every game** walk the shortcut list, show progress and
