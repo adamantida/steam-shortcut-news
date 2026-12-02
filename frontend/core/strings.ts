@@ -297,6 +297,23 @@ export type UiStrings = {
         failed: number,
         names: string[],
     ) => string;
+
+    // 0.9.14: store media, unread news, manual match, home shelf
+    readonly mediaTitle: string;
+    readonly mediaOpenStore: string;
+    readonly mediaEmpty: string;
+    readonly mediaFailed: string;
+    readonly mediaScreenshot: string;
+    readonly mediaTrailer: (name: string) => string;
+    readonly newsUnread: string;
+    readonly newsUnreadBadge: string;
+    readonly manualConfirmTitle: string;
+    readonly manualConfirmBody: (name: string, steamAppId: number) => string;
+    readonly manualConfirmHint: string;
+    readonly manualConfirmYes: string;
+    readonly manualConfirmNo: string;
+    readonly shelfTitle: string;
+    readonly shelfOpenPage: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -900,6 +917,22 @@ const EN: UiStrings = {
     bulkOverlayProgress: (action, done, total) => bulkOverlayProgressText(action, done, total, "english"),
     bulkOverlaySummary: (action, done, skipped, failed, names) =>
         bulkOverlaySummaryText(action, done, skipped, failed, names, "english"),
+
+    mediaTitle: "From the store",
+    mediaOpenStore: "Open store page",
+    mediaEmpty: "The store has no screenshots or trailers for this game.",
+    mediaFailed: "The store media did not load.",
+    mediaScreenshot: "Screenshot",
+    mediaTrailer: (name) => (name ? "Trailer: " + name : "Trailer"),
+    newsUnread: "New",
+    newsUnreadBadge: "There is unread news",
+    manualConfirmTitle: "Is this your game?",
+    manualConfirmBody: (name, steamAppId) => (name ? "Matched: " + name : "AppID " + String(steamAppId)) + " · AppID " + String(steamAppId),
+    manualConfirmHint: "Check the name and the header image before saving.",
+    manualConfirmYes: "That is my game",
+    manualConfirmNo: "That is not my game",
+    shelfTitle: "Latest news",
+    shelfOpenPage: "Open the plugin page",
 };
 
 // ---------------------------------------------------------------------------
@@ -1177,6 +1210,22 @@ const RU: UiStrings = {
     bulkOverlayProgress: (action, done, total) => bulkOverlayProgressText(action, done, total, "russian"),
     bulkOverlaySummary: (action, done, skipped, failed, names) =>
         bulkOverlaySummaryText(action, done, skipped, failed, names, "russian"),
+
+    mediaTitle: "Из магазина",
+    mediaOpenStore: "Открыть страницу магазина",
+    mediaEmpty: "В магазине нет скриншотов и трейлеров для этой игры.",
+    mediaFailed: "Медиа магазина не загрузилось.",
+    mediaScreenshot: "Скриншот",
+    mediaTrailer: (name) => (name ? "Трейлер: " + name : "Трейлер"),
+    newsUnread: "Новое",
+    newsUnreadBadge: "Есть непрочитанные новости",
+    manualConfirmTitle: "Это ваша игра?",
+    manualConfirmBody: (name, steamAppId) => (name ? "Найдено: " + name : "AppID " + String(steamAppId)) + " · AppID " + String(steamAppId),
+    manualConfirmHint: "Проверьте название и обложку перед сохранением.",
+    manualConfirmYes: "Это моя игра",
+    manualConfirmNo: "Это не моя игра",
+    shelfTitle: "Последние новости",
+    shelfOpenPage: "Открыть страницу плагина",
 };
 
 // ---------------------------------------------------------------------------

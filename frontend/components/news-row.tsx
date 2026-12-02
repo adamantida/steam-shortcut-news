@@ -3,7 +3,7 @@ import type { CSSProperties } from "react";
 import { useRef } from "react";
 import { openExternal } from "../core/navigation";
 import { firstImage, stripHtml, type NewsItem } from "../core/steam";
-import { BORDER_SOFT, HEADING, MUTED, RADIUS_ICON, SPACE, SURFACE_DEEP, TEXT, TYPE } from "../core/theme";
+import { ACCENT, BORDER_SOFT, HEADING, MUTED, RADIUS_ICON, SPACE, SURFACE_DEEP, TEXT, TYPE } from "../core/theme";
 import { useUiStrings } from "../core/use-language";
 
 /** Two lines of preview text, cut with the standard -webkit-box clamp. */
@@ -18,8 +18,14 @@ const bodyStyle: CSSProperties = {
 };
 
 /** One news entry. Focusable so a controller can open it, guarded against double activation. */
-export function NewsRow(props: { item: NewsItem; big?: boolean; fallbackImage?: string }): JSX.Element {
-    const { item, big = false, fallbackImage = "" } = props;
+export function NewsRow(props: {
+    item: NewsItem;
+    big?: boolean;
+    fallbackImage?: string;
+    /** This row arrived after the last visit to the News tab (#94). */
+    unread?: boolean;
+}): JSX.Element {
+    const { item, big = false, fallbackImage = "", unread = false } = props;
     const ui = useUiStrings();
     const lastOpen = useRef(0);
 
@@ -73,8 +79,25 @@ export function NewsRow(props: { item: NewsItem; big?: boolean; fallbackImage?: 
                 />
             ) : null}
             <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: SPACE.xs }}>
-                <div style={{ color: HEADING, fontSize: TYPE.title, fontWeight: 600, lineHeight: 1.3 }}>
-                    {item.title}
+                <div
+                    style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: SPACE.xs,
+                        color: HEADING,
+                        fontSize: TYPE.title,
+                        fontWeight: 600,
+                        lineHeight: 1.3,
+                    }}
+                >
+                    {unread ? (
+                        <span
+                            title={ui.newsUnread}
+                            aria-label={ui.newsUnread}
+                            style={{ width: 6, height: 6, borderRadius: "50%", background: ACCENT, flexShrink: 0 }}
+                        />
+                    ) : null}
+                    <span style={{ minWidth: 0 }}>{item.title}</span>
                 </div>
                 <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.35 }}>
                     {item.feedlabel}

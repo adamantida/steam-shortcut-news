@@ -30,9 +30,15 @@ export function browserManager(): BrowserManager | undefined {
     return (window as unknown as { MainWindowBrowserManager?: BrowserManager }).MainWindowBrowserManager;
 }
 
+/** Pathname of the open route, or "" when the client does not expose one. */
+export function currentPathname(): string {
+    const pathname = browserManager()?.m_lastLocation?.pathname;
+    return typeof pathname === "string" ? pathname : "";
+}
+
 /** AppID of the game page that is open, or null when the user is somewhere else. */
 export function currentAppId(): number | null {
-    const match = (browserManager()?.m_lastLocation?.pathname ?? "").match(APP_ROUTE);
+    const match = currentPathname().match(APP_ROUTE);
     return match ? Number(match[1]) : null;
 }
 

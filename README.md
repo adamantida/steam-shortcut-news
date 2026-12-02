@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.13-e4a74a?style=flat-square" alt="Release 0.9.13"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.14-e4a74a?style=flat-square" alt="Release 0.9.14"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -16,11 +16,13 @@ A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where 
 ## What you get
 
 - **A game page that feels native.** News with dates, feed labels and thumbnails inside Steam's dashed placeholder, plus an **Updates** tab that keeps only patch notes, hotfixes and changelogs.
+- **Store media and unread news.** Screenshots and trailer tiles from the store page sit under the news list; a post that appeared since your last visit carries a dot on the News tab and on its row, and opening the tab clears it.
+- **A shelf on the home page.** The library home page gets one row with the newest post of each matched shortcut. It hides itself when nothing has news.
 - **Achievements, honestly.** A right-column panel shaped like Steam's own — summary, progress, featured unlock, icon rows — and the full list on the plugin page. A missing key, a private profile or a game that is not owned is shown as what it is; the plugin never invents a progress bar.
 - **Local emulator progress.** When the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It only uses a store that actually has entries for this game.
 - **Toasts that follow you into the game.** The bundled Rust overlay hooks `Present` in D3D11 and D3D12 games and draws a Steam-style popup with real achievement art from the Steam CDN. Vulkan games keep the client toast until the 0.10.0 layer.
 - **Repair and migration, with consent.** If the emulator has saves but no achievement list, the panel offers to create `steam_settings\achievements.json`. Moving from RUNE, CODEX or GSE to Goldberg offers to copy saves and merge unlocks. Every write is explained first; migrations back up every overwritten file. `steam_api64.dll` and saves are never touched. A sibling folder must prove it owns the emulator DLL (`steam_emu.ini` or `steam_settings`); a bare `steam_api64.dll` in another library folder is reported as no emulator instead of being repaired.
-- **Verified matching.** Manual AppID first, then an exact match among owned games, then a store search that is checked against the store's own app details before it is trusted.
+- **Verified matching.** Manual AppID first, then an exact match among owned games, then a store search that is checked against the store's own app details before it is trusted. A manual AppID shows the matched name, header art and AppID before saving, with a one-click "that is not my game" that keeps the editor open.
 
 ## See it in Steam
 
@@ -131,7 +133,8 @@ The sound library is a plain folder: `%APPDATA%\shcut-news\sounds`. The plugin s
 - The per-game files in `%APPDATA%\shcut-news` are a backup and a display source, never the file the emulator reads. If the game folder is deleted, the copy survives; if the emulator store is deleted, the panel shows the copy until you restore it. Icons and `overlay.json` are deliberately **not** mirrored — they live only in the game folder and the panel re-syncs the art from Steam.
 - A D3D12 title is hooked through the same `Present` detour: the overlay learns the game's own direct command queue and submits one small command list before the flip. It never creates a second render device and never blocks the present thread.
 - HDR and 10-bit swap chains are drawn in the game's format, but the toast bitmap is plain BGRA, so on such a chain the card may look slightly different from the D3D11 path.
-- Store screenshots and trailers are not shown yet. If Steam changes the app-page layout, the block falls back to a floating card in the corner.
+- Store trailer tiles open the store page: Steam's `appdetails` answer no longer carries a direct video file (only DASH/HLS manifests), so the plugin does not embed a player. If Steam changes the app-page layout, the news block falls back to a floating card in the corner.
+- The home-page shelf and the unread marker are client-local: the shelf needs Steam's home layout to expose a scrolling column and hides instead of guessing when that changes, and the marker is not synced between machines.
 - Live unlock toasts need the shortcut page to be open and the local emulator file to change. Steam progress is never polled in real time.
 </details>
 

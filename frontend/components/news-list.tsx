@@ -7,6 +7,8 @@ export function NewsList(props: {
     emptyText: string;
     big?: boolean;
     fallbackImage?: string;
+    /** Rows that appeared since the last visit, keyed by gid or url (#94). */
+    unreadGids?: Set<string>;
 }): JSX.Element {
     if (props.items.length === 0) {
         return (
@@ -27,7 +29,13 @@ export function NewsList(props: {
     return (
         <div style={{ display: "flex", flexDirection: "column", paddingBottom: SPACE.sm }}>
             {props.items.map((item) => (
-                <NewsRow key={item.gid || item.url} item={item} big={props.big} fallbackImage={props.fallbackImage} />
+                <NewsRow
+                    key={item.gid || item.url}
+                    item={item}
+                    big={props.big}
+                    fallbackImage={props.fallbackImage}
+                    unread={props.unreadGids?.has(item.gid || item.url) === true}
+                />
             ))}
         </div>
     );

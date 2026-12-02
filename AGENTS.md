@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.13 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.14 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -79,13 +79,18 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `overlay/src/bin/dx12_demo.rs`, `overlay_demo.rs` | Standalone renderers used to verify the D3D12/D3D11 path without a game |
 | `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards (the two `DXGID3D10*` shims forward seven slots because their real arity is undocumented), overlay load and the `overlay_start` call |
 | `tests/core.test.mjs` | Frontend core behaviour (Node test runner) |
+| `tests/dom.test.mjs` | Fake-document tests for the placement helpers: placeholder finding/marking/restore and the right-column anchor |
+| `tests/seen-news.test.mjs` | The unread marker: stored entries, prefix/date comparison, marking and storage refusal |
+| `tests/manual-match.test.mjs` | The manual AppID decision: confirm / not-game / gated / failed |
+| `tests/store-media.test.mjs` | Store media fetching: screenshots, trailers, empty and English-fallback answers, no API key |
+| `tests/home-shelf.test.mjs` | Home shelf helpers: route gate, per-shortcut selection and the scrolling-column anchor |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
 | `tests/sound.test.mjs` | WAV validation and the sound callable answers |
 | `tests/rss.test.mjs` | The SteamDB feed parser: entities, RFC-822 dates, `build#<id>`, broken/empty XML, limit |
 | `tests/loader.test.mjs` | Proves the TS test loader resolves every module with runtime imports |
 | `tests/docs.test.mjs` | Doc guards: callable surface, `frontend/core` map, test-suite map, README release badge, installer toolchain, shipped sound presets |
-| `tests/helpers/` | `register.mjs`, `ts-resolver.mjs`, `setup.mjs`, `steambrew-stub.mjs`, `react-stub.mjs` |
+| `tests/helpers/` | `register.mjs`, `ts-resolver.mjs`, `setup.mjs`, `steambrew-stub.mjs`, `react-stub.mjs`, `fake-dom.mjs` (a dependency-free fake document for the DOM suites) |
 | `tests/lua/run.lua` | Byte-compiles every backend module, whitelist checks, wires the two Lua suites |
 | `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules (cache, eviction, probe, context, io fallback, callable guards, atomic store write, GSE ini edit) |
 | `tests/lua/emulator_formats_test.lua` | GSE/Goldberg JSON and INI parser tests + fixtures |

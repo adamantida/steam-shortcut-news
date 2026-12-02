@@ -5,7 +5,18 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.13
+## Current: 0.9.14
+
+0.9.14 is the feature release for the plugin page. The News tab shows the
+store's screenshots and trailer tiles under the list (#93), marks posts that
+appeared since the last visit (#94), and a manual AppID shows the matched name,
+header art and AppID before it is saved (#96). The library home page gets a
+shelf with the newest post of each matched shortcut (#95). The DOM placement
+helpers finally have fake-document tests (#97). No backend callable, overlay or
+stored schema changed; the only new storage key is
+`steam-shortcut-news.seen-news`.
+
+## Previous: 0.9.13
 
 0.9.13 fixes the "plugin copy" block on GSE games. Some GSE builds have no
 `load_dlls` marker, so the plugin reported the game as Goldberg: the restore
@@ -522,15 +533,3 @@ panel set up. It negotiates through `vkNegotiateLoaderLayerInterfaceVersion`
 (v2) and draws the same toast bitmap `toast_image.rs` already produces. The
 loader skips implicit layers for elevated processes, which has to be documented.
 
-### Store media
-
-Screenshots and trailers from the store page, shown under the news block.
-Deferred; news thumbnails cover the visual part for now.
-
-### Smaller items
-
-- An unread marker for news that appeared since the last visit.
-- A Home-page shelf with the latest news across every shortcut.
-- A nicer confirmation when the store search picks the wrong game.
-- Fake-document tests for the DOM placement helpers (finding, marking,
-  restoring the placeholder).

@@ -43,6 +43,10 @@ const REASON_WORD = /^(?:forbidden|not_found|bad_request|unauthorized|invalid_ur
 
 function cleanBody(body: string): string {
     const text = redactSecrets((body || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+    // A bare JSON placeholder (an invalid AppID answers "{}") is not a message.
+    if (!text || text === "{}" || text === "[]" || text === "null") {
+        return "";
+    }
     return REASON_WORD.test(text) ? "" : text.slice(0, MAX_MESSAGE);
 }
 
