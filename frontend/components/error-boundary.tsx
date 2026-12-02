@@ -1,6 +1,7 @@
 import React from "react";
 import { reportError } from "../core/debug";
 import { DANGER, RADIUS_CARD, SPACE, TEXT, TYPE } from "../core/theme";
+import { StatusGlyph } from "./status-glyph";
 
 type ErrorBoundaryProps = {
     children?: React.ReactNode;
@@ -15,25 +16,6 @@ type ErrorBoundaryProps = {
 type ErrorBoundaryState = {
     error: Error | null;
 };
-
-/** A warning glyph drawn inline: the fallback must render even when a Steam module failed. */
-function WarningGlyph(): JSX.Element {
-    return (
-        <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            aria-hidden="true"
-            focusable="false"
-            style={{ flexShrink: 0 }}
-        >
-            <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
-            <path d="M12 7.4v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            <circle cx="12" cy="16.6" r="1.1" fill="currentColor" />
-        </svg>
-    );
-}
 
 const fallbackStyle: React.CSSProperties = {
     display: "flex",
@@ -71,8 +53,8 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             }
             return (
                 <div className="scn-card" style={fallbackStyle}>
-                    <span style={{ color: DANGER, display: "inline-flex", marginTop: 1 }}>
-                        <WarningGlyph />
+                    <span style={{ display: "inline-flex", marginTop: 1 }}>
+                        <StatusGlyph color={DANGER} />
                     </span>
                     <div style={{ minWidth: 0 }}>{this.props.fallbackText}</div>
                 </div>

@@ -11,12 +11,41 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { achievementsLoadKey, shouldReloadNews, stillOn } from "../frontend/core/ui-guards.ts";
-import { LAYER } from "../frontend/core/theme.ts";
+import { LAYER, createActivationGuard, isActivationKey } from "../frontend/core/theme.ts";
 
 test("the toast paints above the floating card", () => {
     // #61: the card host is appended after the toast host, so only a strictly
     // higher toast layer keeps the toast visible over the card.
     assert.ok(LAYER.floatingCard < LAYER.toast, "the toast layer must be above the card");
+});
+
+test("Enter and Space activate a Focusable, nothing else does", () => {
+    // A3-7: one shared helper instead of three copies; "Spacebar" is the legacy key name.
+    for (const key of ["Enter", " ", "Spacebar"]) {
+        assert.equal(isActivationKey({ key }), true, key + " must activate");
+    }
+    for (const key of ["a", "Escape", "", "Tab", "ArrowDown"]) {
+        assert.equal(isActivationKey({ key }), false, key + " must not activate");
+    }
+});
+
+test("one gesture activates a control once", () => {
+    // A3-6: a click can arrive as onClick and as onActivate; the second path is dropped.
+    const guard = createActivationGuard();
+    assert.equal(guard(1000), true);
+    assert.equal(guard(1100), false, "the duplicate handler inside the same gesture is dropped");
+    assert.equal(guard(1300), false, "still inside the window");
+    assert.equal(guard(1400), true, "a later gesture passes again");
+});
+
+test("the activation guard is per control instance", () => {
+    // A3-6: two different rows clicked quickly must both apply.
+    const first = createActivationGuard();
+    const second = createActivationGuard();
+    assert.equal(first(1000), true);
+    assert.equal(second(1000), true, "another control keeps its own window");
+    assert.equal(first(1100), false);
+    assert.equal(second(1100), false);
 });
 
 test("clicking another shortcut reloads the news", () => {

@@ -60,6 +60,7 @@ import {
     TEXT,
     TRACK_BACKGROUND,
     TYPE,
+    createActivationGuard,
 } from "../core/theme";
 
 /** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
@@ -89,14 +90,22 @@ function PanelAction(props: {
     tone?: "accent" | "muted";
 }): JSX.Element {
     const { label, onActivate, role = "button", tone = "accent" } = props;
+    // A3-6: a click can arrive as onActivate and as onClick; run the action once
+    // per gesture. The guard is per button, so two different actions are free.
+    const guard = useRef(createActivationGuard());
+    const activate = (): void => {
+        if (guard.current()) {
+            onActivate();
+        }
+    };
     // .scn-row supplies the shared hover fill and focus ring; .scn-button the motion.
     return (
         <Focusable
             role={role}
             aria-label={label}
             className="scn-button scn-row"
-            onActivate={onActivate}
-            onClick={onActivate}
+            onActivate={activate}
+            onClick={activate}
             style={{
                 display: "inline-flex",
                 alignItems: "center",

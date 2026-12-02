@@ -23,11 +23,14 @@ import {
     SPACE,
     TEXT,
     TYPE,
+    createActivationGuard,
+    isActivationKey,
 } from "../core/theme";
 import { useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
 import { AchievementsStrip } from "./achievements-strip";
 import { NewsRow } from "./news-row";
+import { StatusGlyph } from "./status-glyph";
 
 type CardStatus = "idle" | "resolving" | "loading" | "ready" | "no-news" | "no-match" | "error";
 
@@ -51,25 +54,6 @@ const insetRowStyle: CSSProperties = {
     padding: SPACE.md,
     borderRadius: RADIUS_ICON,
 };
-
-/** A small warning glyph drawn inline so no Steam icon lookup can fail at runtime. */
-function StatusGlyph(props: { color: string }): JSX.Element {
-    return (
-        <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
-            aria-hidden="true"
-            focusable="false"
-            style={{ flexShrink: 0, color: props.color }}
-        >
-            <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
-            <path d="M12 7.4v6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            <circle cx="12" cy="16.6" r="1.1" fill="currentColor" />
-        </svg>
-    );
-}
 
 /** Three shimmer rows while the first news request is in flight. */
 function NewsSkeleton(): JSX.Element {
@@ -102,10 +86,6 @@ function readCollapsed(): boolean {
 
 function statusLine(color: string): { color: string; fontSize: number; lineHeight: number } {
     return { color, fontSize: TYPE.body, lineHeight: 1.45 };
-}
-
-function isActivationKey(event: KeyboardEvent): boolean {
-    return event.key === "Enter" || event.key === " " || event.key === "Spacebar";
 }
 
 /**
@@ -280,6 +260,21 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         }
     };
 
+    // A3-6: one gesture can arrive as onActivate, onClick and onKeyDown; each
+    // control keeps its own guard so the two stay independent.
+    const openPageGuard = useRef(createActivationGuard());
+    const collapseGuard = useRef(createActivationGuard());
+    const openPageOnce = (): void => {
+        if (openPageGuard.current()) {
+            openNewsPage(appid);
+        }
+    };
+    const toggleCollapsedOnce = (): void => {
+        if (collapseGuard.current()) {
+            toggleCollapsed();
+        }
+    };
+
     let body: JSX.Element;
     if (currentStatus === "resolving") {
         body = (
@@ -382,12 +377,12 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                 {canOpenPage ? (
                     <Focusable
                         role="link"
-                        onActivate={() => openNewsPage(appid)}
-                        onClick={() => openNewsPage(appid)}
+                        onActivate={openPageOnce}
+                        onClick={openPageOnce}
                         onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
                             if (isActivationKey(event)) {
                                 event.preventDefault();
-                                openNewsPage(appid);
+                                openPageOnce();
                             }
                         }}
                         style={{ color: ACCENT, fontSize: TYPE.body, cursor: "pointer", whiteSpace: "nowrap" }}
@@ -400,12 +395,12 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                         role="button"
                         aria-expanded={!collapsed}
                         aria-label={collapsed ? ui.expandCard : ui.collapseCard}
-                        onActivate={toggleCollapsed}
-                        onClick={toggleCollapsed}
+                        onActivate={toggleCollapsedOnce}
+                        onClick={toggleCollapsedOnce}
                         onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
                             if (isActivationKey(event)) {
                                 event.preventDefault();
-                                toggleCollapsed();
+                                toggleCollapsedOnce();
                             }
                         }}
                         style={{ cursor: "pointer", color: MUTED, padding: "0 4px", fontSize: TYPE.bodyLarge }}

@@ -271,3 +271,36 @@ export function progressPercent(unlocked: number, total: number): number {
     }
     return Math.max(0, Math.min(100, (unlocked / total) * 100));
 }
+
+/* ------------------------------------------------------------------ */
+/* Shared control input (A3-6, A3-7).                                 */
+/* Every interactive Focusable uses these two helpers instead of its   */
+/* own copy.                                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Enter or Space activates a focused Steam `Focusable`. "Spacebar" is the
+ * legacy key name some client builds still report.
+ */
+export function isActivationKey(event: { key: string }): boolean {
+    return event.key === "Enter" || event.key === " " || event.key === "Spacebar";
+}
+
+/**
+ * One activation per window. A `Focusable` can answer one gesture through
+ * onActivate, onClick and onKeyDown, so an action with a side effect (a
+ * callable, a route push, a toggle) must not run twice. Create one guard per
+ * control instance: two different rows stay independent.
+ *
+ * `now` exists so a test can drive the clock.
+ */
+export function createActivationGuard(windowMs = 350): (now?: number) => boolean {
+    let last = Number.NEGATIVE_INFINITY;
+    return (now: number = Date.now()): boolean => {
+        if (now - last < windowMs) {
+            return false;
+        }
+        last = now;
+        return true;
+    };
+}

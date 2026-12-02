@@ -1,5 +1,5 @@
 import { DialogButton, Dropdown, Field, Focusable, TextField, Toggle } from "@steambrew/client";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { clearApiCaches } from "../core/api";
 import { clearContextCache, getContext } from "../core/context";
 import { clearEmulatorFixes } from "../core/emulator-schema";
@@ -29,9 +29,10 @@ import {
     SUCCESS,
     TEXT,
     TYPE,
+    createActivationGuard,
 } from "../core/theme";
 import type { UnlockEvent } from "../core/unlocks";
-import { useClientLanguage, useUiStrings } from "../core/use-language";
+import { resetClientLanguage, useClientLanguage, useUiStrings } from "../core/use-language";
 import { useConfig } from "../core/use-store";
 import { AchievementToastCard } from "./unlock-toast";
 
@@ -82,6 +83,11 @@ const belowStackStyle: React.CSSProperties = {
 type KeyTest = { kind: "idle" | "testing" | "ok" | "error"; message: string };
 
 type Notice = { error: boolean; text: string };
+
+/** A3-8: the id of one WAV row, so the arrow keys can move the focus with the selection. */
+function soundOptionId(index: number): string {
+    return "scn-sound-option-" + index;
+}
 
 /** Every reason the sound callables can answer with, in plain words. */
 function soundFailureText(ui: UiStrings, reason: string): string {
@@ -368,6 +374,55 @@ export function SettingsContent(): JSX.Element {
     const soundEntries = soundLibrary !== null && soundLibrary.ok ? soundLibrary.sounds : [];
     const soundSelected = soundLibrary !== null && soundLibrary.ok ? soundLibrary.selected : "";
 
+    // A3-6: a click can arrive as onClick and as onActivate; one guard per WAV
+    // row, so choosing two different sounds quickly still applies both.
+    const soundGuards = useRef(new Map<string, () => boolean>());
+    // A3-8: the row the keyboard cursor sits on, so repeated arrow presses keep
+    // moving while the selection answer is still in flight.
+    const soundCursor = useRef(-1);
+
+    const chooseSoundOnce = (name: string): void => {
+        let guard = soundGuards.current.get(name);
+        if (!guard) {
+            guard = createActivationGuard();
+            soundGuards.current.set(name, guard);
+        }
+        if (!guard()) {
+            return;
+        }
+        soundCursor.current = soundEntries.findIndex((entry) => entry.name === name);
+        chooseSound(name);
+    };
+
+    // A3-8: the standard radio-group keyboard contract — the arrows move the
+    // selection and the focus, Home/End jump to the first and last entry.
+    const handleSoundKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+        if (soundEntries.length === 0) {
+            return;
+        }
+        const selectedIndex = soundEntries.findIndex((entry) => entry.name === soundSelected);
+        const from = soundCursor.current >= 0 ? soundCursor.current : selectedIndex;
+        let next = -1;
+        if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+            next = from < 0 ? 0 : (from + 1) % soundEntries.length;
+        } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+            next = from < 0 ? soundEntries.length - 1 : (from - 1 + soundEntries.length) % soundEntries.length;
+        } else if (event.key === "Home") {
+            next = 0;
+        } else if (event.key === "End") {
+            next = soundEntries.length - 1;
+        }
+        if (next < 0 || next === from) {
+            return;
+        }
+        event.preventDefault();
+        soundCursor.current = next;
+        chooseSoundOnce(soundEntries[next].name);
+        // The rows live in the client's library document, not in the plugin's own one.
+        const node = event.currentTarget.ownerDocument.getElementById(soundOptionId(next));
+        node?.focus();
+    };
+
     return (
         <div style={stackStyle}>
             <SettingsGroup>
@@ -402,7 +457,12 @@ export function SettingsContent(): JSX.Element {
                                     rgOptions={LANGUAGE_OPTIONS}
                                     selectedOption={config.language}
                                     focusable
-                                    onChange={(option) => update({ language: String(option.data) })}
+                                    onChange={(option) => {
+                                        update({ language: String(option.data) });
+                                        // A2-24: the client-language probe is cached for the
+                                        // session; drop it so the next read reflects the choice.
+                                        resetClientLanguage();
+                                    }}
                                 />
                             </div>
                             <DialogButton className="scn-button" onClick={() => update({ language: clientLanguage })}>
@@ -481,6 +541,9 @@ export function SettingsContent(): JSX.Element {
                         </div>
                         {soundEntries.length > 0 ? (
                             <div
+                                role="radiogroup"
+                                aria-label={ui.soundLibrary}
+                                onKeyDown={handleSoundKeyDown}
                                 style={{
                                     display: "flex",
                                     flexDirection: "column",
@@ -492,17 +555,20 @@ export function SettingsContent(): JSX.Element {
                                     padding: SPACE.xs + "px " + SPACE.sm + "px",
                                 }}
                             >
-                                {soundEntries.map((entry) => {
+                                {soundEntries.map((entry, index) => {
                                     const active = entry.name === soundSelected;
                                     return (
                                         <Focusable
                                             key={entry.name}
+                                            id={soundOptionId(index)}
                                             role="radio"
                                             aria-checked={active}
                                             aria-label={entry.name}
+                                            // A3-8: one tab stop for the group; the arrows move inside it.
+                                            tabIndex={active || (index === 0 && !soundSelected) ? 0 : -1}
                                             className="scn-row"
-                                            onActivate={() => chooseSound(entry.name)}
-                                            onClick={() => chooseSound(entry.name)}
+                                            onActivate={() => chooseSoundOnce(entry.name)}
+                                            onClick={() => chooseSoundOnce(entry.name)}
                                             style={{
                                                 display: "flex",
                                                 alignItems: "center",

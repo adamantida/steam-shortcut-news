@@ -39,7 +39,6 @@ export type UiStrings = {
     readonly retry: string;
     readonly more: string;
     readonly less: string;
-    readonly allNews: string;
     readonly openPage: string;
     readonly openKeyPage: string;
     readonly setAppId: string;
@@ -66,7 +65,6 @@ export type UiStrings = {
     readonly noKeyLong: string;
     readonly noKeyTitle: string;
     readonly hiddenAchievement: string;
-    readonly unknownGame: string;
     readonly achievementsUnavailable: string;
     readonly achievementsUnavailableForShortcut: string;
     readonly achievementsListFailed: string;
@@ -114,6 +112,8 @@ export type UiStrings = {
     // Achievement panel, list rows and toast
     readonly title: string;
     readonly toastUnlocked: string;
+    /** How many notifications wait behind the one on screen (screen-reader text). */
+    readonly toastQueued: (count: number) => string;
     readonly unlocked: (unlocked: number, total: number, percent: number) => string;
     readonly allUnlocked: (total: number) => string;
     readonly rare: (count: number) => string;
@@ -142,7 +142,6 @@ export type UiStrings = {
     readonly fixRuneManaged: (emulator: string) => string;
     readonly fixNoEmulator: string;
     readonly fixStoreEmpty: string;
-    readonly fixNoExe: string;
     readonly overlayTitle: string;
     readonly overlayBody: string;
     readonly overlayInstalled: string;
@@ -367,7 +366,13 @@ export function formatBytes(size: number, language: string | null | undefined): 
         value /= 1024;
         unit += 1;
     }
-    const rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+    let rounded = unit === 0 ? Math.round(value) : Math.round(value * 10) / 10;
+    // A3-14: the unit is chosen before the rounding, so a value just below the
+    // next unit used to print "1024 KB". Promote once more if it rounded up.
+    if (unit < units.length - 1 && rounded >= 1024) {
+        unit += 1;
+        rounded = Math.round((rounded / 1024) * 10) / 10;
+    }
     const text = String(rounded).replace(".", ru ? "," : ".");
     return text + " " + units[unit];
 }
@@ -548,7 +553,6 @@ const EN: UiStrings = {
     retry: "Retry",
     more: "More",
     less: "Less",
-    allNews: "All news and achievements",
     openPage: "Open page",
     openKeyPage: "Get a key",
     setAppId: "Set AppID",
@@ -574,7 +578,6 @@ const EN: UiStrings = {
     noKeyLong: "News works without a key. Create a free key at steamcommunity.com/dev/apikey and paste it into Shortcut News settings.",
     noKeyTitle: "Achievements need a Steam Web API key",
     hiddenAchievement: "Hidden achievement",
-    unknownGame: "This game is not linked to a Steam page yet.",
     achievementsUnavailable: "Achievements could not be loaded.",
     achievementsUnavailableForShortcut: "Achievements could not be loaded for this shortcut.",
     achievementsListFailed: "The achievement list could not be loaded.",
@@ -624,6 +627,8 @@ const EN: UiStrings = {
 
     title: "ACHIEVEMENTS",
     toastUnlocked: "ACHIEVEMENT UNLOCKED",
+    toastQueued: (count) =>
+        String(count) + (count === 1 ? " more notification waiting" : " more notifications waiting"),
     unlocked: (unlockedCount, total, percent) =>
         "You have " + String(unlockedCount) + " of " + String(total) + " (" + String(percent) + "%)",
     allUnlocked: (total) => "All " + String(total) + " achievements unlocked",
@@ -659,7 +664,6 @@ const EN: UiStrings = {
     fixRuneManaged: (emulator) => emulator + " records achievements itself — the panel reads them once the game unlocks one.",
     fixNoEmulator: "This copy has no Steam emulator, so achievements cannot be recorded.",
     fixStoreEmpty: "The emulator is set up, but its store is still empty — start the game and unlock something.",
-    fixNoExe: "Could not find the game folder for this shortcut.",
     overlayTitle: "In-game notifications",
     overlayBody: "In-game achievement notifications are off. Enable the built-in overlay to see unlocks over the game.",
     overlayInstalled: "In-game achievement notifications are on.",
@@ -818,7 +822,6 @@ const RU: UiStrings = {
     retry: "Повторить",
     more: "Ещё",
     less: "Свернуть",
-    allNews: "Все новости и достижения",
     openPage: "Открыть страницу",
     openKeyPage: "Получить ключ",
     setAppId: "Указать AppID",
@@ -844,7 +847,6 @@ const RU: UiStrings = {
     noKeyLong: "Новости работают без ключа. Бесплатный ключ можно создать на steamcommunity.com/dev/apikey и вставить в настройках Shortcut News.",
     noKeyTitle: "Для достижений нужен ключ Steam Web API",
     hiddenAchievement: "Скрытое достижение",
-    unknownGame: "Эта игра ещё не связана со страницей Steam.",
     achievementsUnavailable: "Не удалось загрузить достижения.",
     achievementsUnavailableForShortcut: "Не удалось загрузить достижения для этого ярлыка.",
     achievementsListFailed: "Не удалось загрузить список достижений.",
@@ -893,6 +895,7 @@ const RU: UiStrings = {
 
     title: "ДОСТИЖЕНИЯ",
     toastUnlocked: "ДОСТИЖЕНИЕ ПОЛУЧЕНО",
+    toastQueued: (count) => "Ещё в очереди: " + String(count),
     unlocked: (unlockedCount, total, percent) =>
         "Вы получили " + String(unlockedCount) + " из " + String(total) + " (" + String(percent) + "%)",
     allUnlocked: (total) => "Все достижения получены (" + String(total) + ")",
@@ -927,7 +930,6 @@ const RU: UiStrings = {
     fixRuneManaged: (emulator) => emulator + " записывает достижения сам — панель прочитает их, когда игра выдаст первое.",
     fixNoEmulator: "В этой сборке нет Steam-эмулятора, поэтому достижения не записываются.",
     fixStoreEmpty: "Эмулятор настроен, но его хранилище пока пустое — запустите игру и получите достижение.",
-    fixNoExe: "Не удалось определить папку игры для этого ярлыка.",
     overlayTitle: "Уведомления в игре",
     overlayBody: "Уведомления о достижениях в игре выключены. Включите встроенный оверлей, чтобы видеть анлоки поверх игры.",
     overlayInstalled: "Уведомления о достижениях в игре включены.",
@@ -1116,8 +1118,6 @@ export type AchievementPanelStrings = {
     fixRuneManaged: (emulator: string) => string;
     fixNoEmulator: string;
     fixStoreEmpty: string;
-    fixNoExe: string;
-
 };
 
 function panelStrings(table: UiStrings): AchievementPanelStrings {
@@ -1152,7 +1152,6 @@ function panelStrings(table: UiStrings): AchievementPanelStrings {
         fixRuneManaged: table.fixRuneManaged,
         fixNoEmulator: table.fixNoEmulator,
         fixStoreEmpty: table.fixStoreEmpty,
-        fixNoExe: table.fixNoExe,
     };
 }
 
