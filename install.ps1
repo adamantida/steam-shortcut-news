@@ -527,7 +527,11 @@ if ($steamRunning) {
         exit 1
     } else {
         Write-Host ''
-        Write-Host 'WARNING: Steam is running. Installing because -Force was passed.' -ForegroundColor Yellow
+        if ($Uninstall) {
+            Write-Host 'WARNING: Steam is running. Removing the plugin because -Force was passed.' -ForegroundColor Yellow
+        } else {
+            Write-Host 'WARNING: Steam is running. Installing because -Force was passed.' -ForegroundColor Yellow
+        }
     }
 }
 
@@ -548,6 +552,10 @@ if (-not [string]::IsNullOrEmpty($appDataRoot)) {
     $backupRoot = Join-Path $millenniumDir '.scn-backup'
 }
 
+# The duplicate check must run for the uninstall path too: removing the
+# canonical folder while a leftover copy stays behind is the 0.7.3 hazard.
+Assert-SinglePluginFolder -PluginsPath $pluginsDir -PluginFolder $pluginDir -BackupPath $backupRoot
+
 if ($Uninstall) {
     Remove-InstalledPlugin -PluginPath $pluginDir -DataRoot $dataRoot
     Write-Host ''
@@ -556,7 +564,7 @@ if ($Uninstall) {
         Write-Host 'Run install.cmd -Uninstall without -DryRun, with Steam closed, to remove the plugin.'
     } else {
         Write-Host 'Shortcut News was removed.' -ForegroundColor Green
-        if ((-not $PurgeData) -and $dataRoot) {
+        if ((-not $PurgeData) -and $dataRoot -and (Test-Path -LiteralPath $dataRoot -PathType Container)) {
             Write-Host "  Your saved data is still in '$dataRoot'."
         }
         Write-Host ''
@@ -575,8 +583,6 @@ Assert-OutsidePlugins -Path $stageDir -What 'The staging folder' -PluginsPath $p
 Assert-OutsidePlugins -Path $swapDir -What 'The swap folder' -PluginsPath $pluginsDir
 Assert-OutsidePlugins -Path $oldDir -What 'The rollback folder' -PluginsPath $pluginsDir
 Assert-OutsidePlugins -Path $backupRoot -What 'The backup folder' -PluginsPath $pluginsDir
-
-Assert-SinglePluginFolder -PluginsPath $pluginsDir -PluginFolder $pluginDir -BackupPath $backupRoot
 
 $pluginFolderExists = Restore-InterruptedRun -PluginFolder $pluginDir -RollbackFolder $oldDir -SwapFolder $swapDir
 
