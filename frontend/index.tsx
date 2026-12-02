@@ -136,6 +136,12 @@ function createMountHost(doc: Document, id: string): HTMLElement {
     const host = doc.createElement("div");
     host.id = id;
     host.setAttribute(CARD_ATTRIBUTE, "");
+    // Steam's placeholder can be a flex item; without this a wide child (the
+    // store-media row) makes the borrowed box wider than the page and clipped,
+    // and a short tab makes the card shrink.
+    host.style.minWidth = "0";
+    host.style.width = "100%";
+    host.style.boxSizing = "border-box";
     return host;
 }
 

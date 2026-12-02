@@ -32,6 +32,7 @@ const unlocks = await load("../frontend/core/unlocks.ts");
 const emulatorSchema = await load("../frontend/core/emulator-schema.ts");
 const overlay = await load("../frontend/core/overlay.ts");
 const layout = await load("../frontend/core/steam-layout.ts");
+const cardUpdatesModule = await load("../frontend/core/card-updates.ts");
 
 // Runtime modules: the loader maps their extensionless imports and the Steam aliases.
 const api = await load("../frontend/core/api.ts");
@@ -3080,3 +3081,42 @@ test("json helpers normalise bridge answers without throwing (#A2-20)", () => {
     assert.equal(jsonHelpers.asBool(true), true);
     assert.equal(jsonHelpers.asBool(1), false);
 });
+
+
+/* ------------------------------------------------------------------ */
+/* card updates (#99)                                                 */
+/* ------------------------------------------------------------------ */
+
+test("cardUpdates prefers SteamDB notes and maps them to news rows", () => {
+    const cardUpdates = exported(cardUpdatesModule, "cardUpdates");
+    const notes = [
+        { buildId: "27045800", title: "Patch 1.2", url: "https://steamdb.info/patchnotes/27045800/", date: 1700000000, image: "", summary: "Fixes" },
+    ];
+    const news = [
+        { gid: "1", title: "Update 1.1", url: "u1", contents: "", date: 3, feedname: "steam", feedlabel: "Community" },
+    ];
+    const result = cardUpdates(notes, news);
+    assert.equal(result.source, "steamdb");
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].gid, "build#27045800");
+    assert.equal(result.items[0].url, "https://steamdb.info/patchnotes/27045800/");
+});
+
+test("cardUpdates falls back to the news feed filtered to patch notes", () => {
+    const cardUpdates = exported(cardUpdatesModule, "cardUpdates");
+    const news = [
+        { gid: "1", title: "Update 1.1", url: "u1", contents: "", date: 3, feedname: "steam", feedlabel: "Community" },
+        { gid: "2", title: "Giveaway", url: "u2", contents: "", date: 2, feedname: "steam", feedlabel: "Community" },
+    ];
+    const result = cardUpdates([], news);
+    assert.equal(result.source, "news");
+    assert.deepEqual(result.items.map((item) => item.title), ["Update 1.1"]);
+});
+
+test("cardUpdates answers an empty news list when nothing is available", () => {
+    const cardUpdates = exported(cardUpdatesModule, "cardUpdates");
+    const result = cardUpdates([], []);
+    assert.equal(result.source, "news");
+    assert.deepEqual(result.items, []);
+});
+

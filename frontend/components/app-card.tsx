@@ -1,17 +1,20 @@
 import { DialogButton, Focusable, Spinner } from "@steambrew/client";
 import type { CSSProperties, KeyboardEvent } from "react";
 import { useEffect, useRef, useState } from "react";
-import { clearApiCaches, fetchNews } from "../core/api";
+import { clearApiCaches, fetchNews, fetchPatchNotes } from "../core/api";
 import type { ApiFailure } from "../core/errors";
 import { debugLog, warn } from "../core/debug";
+import { cardUpdates } from "../core/card-updates";
 import { getAppName, isShortcut } from "../core/library";
-import { openNewsPage } from "../core/navigation";
+import { openNewsPage, openUpdatesPage } from "../core/navigation";
+import type { PatchNote } from "../core/rss";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
 import { steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
 import { stillOn } from "../core/ui-guards";
 import {
     ACCENT,
+    BORDER,
     DANGER,
     FONT_FAMILY,
     HEADING,
@@ -29,10 +32,13 @@ import {
 import { useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
 import { AchievementsStrip } from "./achievements-strip";
+import { NewsList } from "./news-list";
 import { NewsRow } from "./news-row";
 import { StatusGlyph } from "./status-glyph";
+import { StoreMedia } from "./store-media";
 
 type CardStatus = "idle" | "resolving" | "loading" | "ready" | "no-news" | "no-match" | "error";
+type CardTab = "news" | "updates";
 
 const FLOATING_COLLAPSED_KEY = "steam-shortcut-news.card-collapsed";
 const NEWS_COUNT = 8;
@@ -88,6 +94,17 @@ function statusLine(color: string): { color: string; fontSize: number; lineHeigh
     return { color, fontSize: TYPE.body, lineHeight: 1.45 };
 }
 
+/** Compact tab label for the card; the page uses the same .scn-tab classes. */
+function cardTabStyle(active: boolean): CSSProperties {
+    return {
+        padding: "4px 10px",
+        color: active ? HEADING : MUTED,
+        fontSize: TYPE.body,
+        fontWeight: active ? 600 : 400,
+        cursor: "pointer",
+    };
+}
+
 /**
  * News and achievements of the game that is open. Every state renders something:
  * loading, no Steam match, failed news, no news, ready. Achievements load in parallel
@@ -117,6 +134,13 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
     const [refreshToken, setRefreshToken] = useState(0);
     const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+    // #99: the card mirrors the page's News/Updates tabs.
+    const [tab, setTab] = useState<CardTab>("news");
+    const [patchNotes, setPatchNotes] = useState<PatchNote[]>([]);
+    const [patchNotesLoading, setPatchNotesLoading] = useState(false);
+    const [patchNotesError, setPatchNotesError] = useState<ApiFailure | null>(null);
+    const [patchNotesOwner, setPatchNotesOwner] = useState<number | null>(null);
+    const patchNotesToken = useRef(0);
 
     useEffect(() => subscribeToRoute(setAppid), []);
 
@@ -150,6 +174,11 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         setMapping(null);
         setAchievementsLoading(false);
         setOwner(appid);
+        setTab("news");
+        setPatchNotes([]);
+        setPatchNotesError(null);
+        setPatchNotesLoading(false);
+        patchNotesToken.current += 1;
 
         if (!stored) {
             setStatus("resolving");
@@ -222,6 +251,36 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         };
     }, [appid, storedSteamAppId, refreshToken, config.autoResolve, config.language, config.apiKey, config.readEmulatorStores]);
 
+    // #99: SteamDB patch notes load lazily on the first Updates visit and on Refresh.
+    // The page loads them eagerly for its tab badge; the card has no badge to keep.
+    const patchTarget = owner === appid && mapping ? mapping.steamAppId : null;
+    useEffect(() => {
+        if (tab !== "updates" || patchTarget === null) {
+            return;
+        }
+        patchNotesToken.current += 1;
+        const token = patchNotesToken.current;
+        setPatchNotes([]);
+        setPatchNotesError(null);
+        setPatchNotesLoading(true);
+        setPatchNotesOwner(patchTarget);
+        void (async () => {
+            const result = await fetchPatchNotes(patchTarget);
+            if (token !== patchNotesToken.current) {
+                return;
+            }
+            setPatchNotesLoading(false);
+            if (result.error) {
+                setPatchNotesError(result.error);
+                return;
+            }
+            setPatchNotes(result.data);
+        })();
+        return (): void => {
+            patchNotesToken.current += 1;
+        };
+    }, [tab, patchTarget, refreshToken]);
+
     if (appid === null || !isShortcut(appid)) {
         return null;
     }
@@ -234,6 +293,9 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     const currentNewsError = fresh ? newsError : null;
     const currentView = fresh ? view : null;
     const achievementsBusy = !fresh || achievementsLoading;
+    // #99: tabs only exist once the game is matched; a new game starts on News.
+    const showTabs = currentMapping !== null && currentStatus !== "resolving" && currentStatus !== "no-match";
+    const activeTab: CardTab = showTabs ? tab : "news";
     const displayName = (currentMapping ?? storedMapping)?.name ?? getAppName(appid);
     // Text-only news posts still get a thumbnail: the game's own header art.
     const newsFallbackImage = steamHeaderImage((currentMapping ?? storedMapping)?.steamAppId ?? null);
@@ -266,7 +328,11 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     const collapseGuard = useRef(createActivationGuard());
     const openPageOnce = (): void => {
         if (openPageGuard.current()) {
-            openNewsPage(appid);
+            if (activeTab === "updates") {
+                openUpdatesPage(appid);
+            } else {
+                openNewsPage(appid);
+            }
         }
     };
     const toggleCollapsedOnce = (): void => {
@@ -355,6 +421,33 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         body = <NewsSkeleton />;
     }
 
+    let updatesBody: JSX.Element;
+    if (currentMapping === null) {
+        updatesBody = <div style={statusLine(MUTED)}>{ui.versionManualNote}</div>;
+    } else if (patchNotesLoading || patchNotesOwner !== currentMapping.steamAppId) {
+        updatesBody = (
+            <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm }}>
+                <Spinner style={{ width: 16, height: 16 }} />
+                <span style={statusLine(MUTED)}>{ui.loadingUpdates}</span>
+            </div>
+        );
+    } else {
+        const updates = cardUpdates(patchNotes, currentItems);
+        updatesBody = (
+            <>
+                {patchNotesError ? (
+                    <div style={{ ...statusLine(MUTED), marginBottom: SPACE.xs }}>{ui.versionNoData}</div>
+                ) : null}
+                <NewsList
+                    items={updates.items}
+                    big={inline}
+                    emptyText={updates.source === "steamdb" ? ui.patchNotesEmpty : ui.noUpdates}
+                    fallbackImage={newsFallbackImage}
+                />
+            </>
+        );
+    }
+
     const showContent = inline || !collapsed;
     const showAchievements = currentMapping !== null && currentStatus !== "resolving" && currentStatus !== "no-match";
     const feedSource = currentStatus === "ready" && currentItems.length > 0 ? currentItems[0].feedlabel : "";
@@ -367,11 +460,16 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                 <div style={{ flex: 1, minWidth: 120, color: HEADING, fontSize: TYPE.section, fontWeight: 600, lineHeight: 1.25 }}>
                     {title}
                 </div>
-                {feedSource ? (
+                {activeTab === "news" && feedSource ? (
                     <span className="scn-chip scn-chip--accent" style={{ maxWidth: 180 }}>
                         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {feedSource}
                         </span>
+                    </span>
+                ) : null}
+                {activeTab === "updates" && showTabs ? (
+                    <span className="scn-chip scn-chip--accent">
+                        {patchNotes.length > 0 ? ui.updatesSourceSteamDb : ui.updatesSourceSteam}
                     </span>
                 ) : null}
                 {canOpenPage ? (
@@ -418,7 +516,48 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                         <div style={{ ...statusLine(MUTED), marginBottom: SPACE.xs }}>{refreshNotice}</div>
                     ) : null}
 
-                    {body}
+                    {showTabs ? (
+                        <div
+                            role="tablist"
+                            style={{
+                                display: "flex",
+                                gap: SPACE.xs,
+                                borderBottom: BORDER,
+                                marginBottom: SPACE.sm,
+                            }}
+                        >
+                            {(["news", "updates"] as CardTab[]).map((value) => (
+                                <Focusable
+                                    key={value}
+                                    role="tab"
+                                    aria-selected={activeTab === value}
+                                    tabIndex={activeTab === value ? 0 : -1}
+                                    onActivate={() => setTab(value)}
+                                    onClick={() => setTab(value)}
+                                    onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+                                        if (isActivationKey(event)) {
+                                            event.preventDefault();
+                                            setTab(value);
+                                        }
+                                    }}
+                                    className={"scn-tab" + (activeTab === value ? " scn-tab--active" : "")}
+                                    style={cardTabStyle(activeTab === value)}
+                                >
+                                    {value === "news" ? ui.news : ui.updates}
+                                </Focusable>
+                            ))}
+                        </div>
+                    ) : null}
+
+                    {activeTab === "news" ? body : updatesBody}
+
+                    {activeTab === "news" && currentMapping ? (
+                        <StoreMedia
+                            steamAppId={currentMapping.steamAppId}
+                            language={config.language}
+                            refreshToken={refreshToken}
+                        />
+                    ) : null}
 
                     {showAchievements && (!inline || !hideAchievements) ? (
                         <AchievementsStrip
@@ -439,6 +578,8 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                 className="scn-card scn-card--glass"
                 style={{
                     padding: SPACE.lg,
+                    // Steam's placeholder centers its text; the card is its own layout.
+                    textAlign: "left",
                     borderRadius: RADIUS_CARD,
                     boxShadow: SHADOW_SOFT,
                     color: TEXT,

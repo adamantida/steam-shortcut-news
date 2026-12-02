@@ -56,6 +56,8 @@ export function NewsRow(props: {
                 padding: "10px 10px",
                 borderBottom: BORDER_SOFT,
                 cursor: "pointer",
+                // Steam's placeholder centers text; a row is its own layout.
+                textAlign: "left",
             }}
         >
             {image ? (

@@ -47,6 +47,11 @@ export const UI_CSS = `
     transition: background-color 160ms cubic-bezier(0.2, 0.7, 0.3, 1),
         transform 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
+.scn-row,
+.scn-row * {
+    /* The library document centers the borrowed placeholder's text. */
+    text-align: left !important;
+}
 .scn-row:hover { background: rgba(255, 255, 255, 0.04); }
 .scn-row:focus-visible { outline: 2px solid ${ACCENT}; outline-offset: 2px; }
 
@@ -166,6 +171,9 @@ export const UI_CSS = `
 .scn-shelf {
     display: flex;
     gap: 12px;
+    min-width: 0;
+    /* The row must not contribute its tile width to the card's intrinsic size. */
+    contain: inline-size;
     overflow-x: auto;
     padding-bottom: 4px;
     scrollbar-width: none;
@@ -175,6 +183,8 @@ export const UI_CSS = `
 .scn-media-row {
     display: flex;
     gap: 8px;
+    min-width: 0;
+    contain: inline-size;
     overflow-x: auto;
     padding-bottom: 4px;
     scrollbar-width: none;

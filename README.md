@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.14-e4a74a?style=flat-square" alt="Release 0.9.14"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.15-e4a74a?style=flat-square" alt="Release 0.9.15"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -15,8 +15,8 @@ A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where 
 
 ## What you get
 
-- **A game page that feels native.** News with dates, feed labels and thumbnails inside Steam's dashed placeholder, plus an **Updates** tab that keeps only patch notes, hotfixes and changelogs.
-- **Store media and unread news.** Screenshots and trailer tiles from the store page sit under the news list; a post that appeared since your last visit carries a dot on the News tab and on its row, and opening the tab clears it.
+- **A game page that feels native.** News with dates, feed labels and thumbnails inside Steam's dashed placeholder, with **News** and **Updates** tabs (SteamDB build notes, or Steam's own news filtered to patch notes) and the store's screenshots under the list. The small card on the game page has the same tabs and media, so a changelog is one click away without opening the plugin page.
+- **Store media and unread news.** Screenshots and trailer tiles from the store page sit under the news list, on the plugin page and in the game-page card; a post that appeared since your last visit carries a dot on the News tab and on its row, and opening the tab clears it.
 - **A shelf on the home page.** The library home page gets one row with the newest post of each matched shortcut. It hides itself when nothing has news.
 - **Achievements, honestly.** A right-column panel shaped like Steam's own — summary, progress, featured unlock, icon rows — and the full list on the plugin page. A missing key, a private profile or a game that is not owned is shown as what it is; the plugin never invents a progress bar.
 - **Local emulator progress.** When the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It only uses a store that actually has entries for this game.
