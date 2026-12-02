@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.8
+## Current: 0.9.9
+
+0.9.9 is a patch after the audit: the loader no longer creates a
+`steam_settings\load_dlls` tree beside the game folder when the overlay is
+missing (only a `_storage_` proxy still looks next to the real game folder), and
+Dependabot keeps the SHA-pinned actions current with a weekly grouped update.
+The 0.9.7/0.9.8 overlay was verified in both test beds: DD2 logs
+`dx12: backend ready` with one backend per launch, and County logs the
+`init: via loader export` path, both hook sets and a real unlock event.
+
+## Previous: 0.9.8
 
 0.9.8 closes the last five audit batches: the low-severity findings across the
 backend, the frontend core and UI, the overlay and the build/docs. Dead exports
