@@ -9,7 +9,7 @@ local MAX_ENTRIES = 256
 local MAX_FAILURE_BODY = 2048
 ---Seconds http.get may spend on one request.
 local HTTP_TIMEOUT = 15
-local USER_AGENT = "SteamShortcutNews/0.9.11 (+https://github.com/adamantida/steam-shortcut-news)"
+local USER_AGENT = "SteamShortcutNews/0.9.12 (+https://github.com/adamantida/steam-shortcut-news)"
 
 ---Only these endpoints may be reached through the backend.
 local ALLOWED = {

@@ -5,7 +5,14 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.11
+## Current: 0.9.12
+
+0.9.12 fixes the label on the "plugin copy" block: it always said "Restore to
+Goldberg" even when the game runs GSE. The button and the hint now name the
+running emulator (GSE, Goldberg, or GSE/Goldberg when unknown); the write target
+and the backup behaviour are unchanged.
+
+## Previous: 0.9.11
 
 0.9.11 is a patch: the background update check now stops at its deadline
 instead of starting one more SteamDB request with the last sliver of budget,

@@ -17,7 +17,7 @@ import { currentAppId, subscribeToRoute } from "../core/router";
 import { getSteamAchievementStyles } from "../core/steam-layout";
 import type { Achievement, Mapping } from "../core/steam";
 import { useUnlockWatcher } from "../core/unlock-watch";
-import type { AchievementPanelStrings, UiStrings } from "../core/strings";
+import { emulatorLabel, type AchievementPanelStrings, type UiStrings } from "../core/strings";
 import { achievementsLoadKey, stillOn } from "../core/ui-guards";
 import { useAchievementPanelStrings, useClientLanguage, useUiStrings } from "../core/use-language";
 import {
@@ -924,6 +924,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const listOnly = source === null;
     // #27: progress read from the plugin's own copy instead of the emulator file.
     const pluginCopy = source === "plugin" ? view.localStore : null;
+    // The restore writes into the running emulator's store, so the label names
+    // that emulator: the overlay status knows it, the copy's source is the
+    // fallback when the status has not answered yet.
+    const restoreEmulator = emulatorLabel(overlayState?.emulator || localSource || "");
     const percent = Math.max(0, Math.min(100, Math.round((unlocked.length / total) * 100)));
     const rare = unlocked.filter(
         (achievement) => achievement.globalPercent !== undefined && achievement.globalPercent <= RARE_PERCENT,
@@ -1102,7 +1106,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             marginBottom: SPACE.sm,
                         }}
                     >
-                        <div style={{ color: GOLD, fontSize: TYPE.meta, lineHeight: "15px" }}>{ui.dataRestoreHint}</div>
+                        <div style={{ color: GOLD, fontSize: TYPE.meta, lineHeight: "15px" }}>
+                            {ui.dataRestoreHint(restoreEmulator)}
+                        </div>
                         <div
                             style={{
                                 display: "flex",
@@ -1115,7 +1121,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             {restoreBusy ? (
                                 <Spinner style={{ width: 14, height: 14 }} />
                             ) : (
-                                <PanelAction label={ui.dataRestore} onActivate={() => void restoreProgress()} />
+                                <PanelAction
+                                    label={ui.dataRestore(restoreEmulator)}
+                                    onActivate={() => void restoreProgress()}
+                                />
                             )}
                         </div>
                         {restoreMessage ? (
