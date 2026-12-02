@@ -55,6 +55,11 @@ imported too. Current files:
 | File | Covers |
 |---|---|
 | `tests/core.test.mjs` | Pure helpers, matching, achievements merge, placement predicate, storage (`saveConfig` refusal), `requestRaw`, context backoff, ownership visibility, in-flight achievement dedupe, callable timeouts, version-pass bounds, tri-state `unlocked` |
+| `tests/dom.test.mjs` | The placement helpers on a fake document: dashed-box detection, largest-box choice, marking/restore, the shared style element, cached scans and the right-column anchor (class and text fallback) |
+| `tests/seen-news.test.mjs` | The unread marker: sanitising, prefix vs date comparison, marking, the 500-entry cap and a refusing storage |
+| `tests/manual-match.test.mjs` | The manual AppID decision: confirm, not-game, gated, failed and the empty-name fallback |
+| `tests/store-media.test.mjs` | Store media: screenshot/trailer normalisation, dropped rows, `success:false`, the English fallback and the keyless URL |
+| `tests/home-shelf.test.mjs` | The home shelf: route gate, one entry per shortcut, newest-first order and the geometry-based column anchor |
 | `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation, and `achievementsLoadKey` ignores display-only settings while every field the load reads changes it |
 | `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text, the key-storage notice and the refused-save notice |
 | `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |

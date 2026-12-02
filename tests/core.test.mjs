@@ -317,6 +317,10 @@ test("classifyFailure maps auth, privacy, rate, server and network", () => {
     assert.equal(errors.classifyFailure(500, "").kind, "server");
     assert.equal(errors.classifyFailure(503, "").kind, "server");
     assert.equal(errors.classifyFailure(404, "").kind, "http");
+    // A bare JSON placeholder (an invalid AppID answers "{}") is not user text.
+    assert.equal(errors.classifyFailure(400, "{}").message, "Steam request failed");
+    assert.equal(errors.classifyFailure(400, "[]").message, "Steam request failed");
+    assert.equal(errors.classifyFailure(400, "null").message, "Steam request failed");
     const network = errors.classifyFailure(0, "");
     assert.equal(network.kind, "network");
     assert.equal(network.status, 0);

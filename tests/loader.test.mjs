@@ -45,6 +45,7 @@ test("api.ts loads through the resolver", () => {
         "fetchPlayerStats",
         "fetchGlobalPercentages",
         "fetchAppDetails",
+        "fetchStoreMedia",
         "fetchEmulatorProgress",
     ]);
 });
@@ -91,7 +92,7 @@ test("overlay.ts loads through the resolver", () => {
 });
 
 test("router.ts loads through the resolver", () => {
-    assertFunctions(router, "router", ["browserManager", "currentAppId", "subscribeToRoute"]);
+    assertFunctions(router, "router", ["browserManager", "currentAppId", "currentPathname", "subscribeToRoute"]);
 });
 
 test("the @steambrew/client alias resolves to the stub", () => {

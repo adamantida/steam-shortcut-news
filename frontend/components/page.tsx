@@ -4,6 +4,8 @@ import { clearApiCaches, fetchAppDetails, fetchNews, fetchPatchNotes } from "../
 import { debugLog, warn } from "../core/debug";
 import type { ApiFailure } from "../core/errors";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
+import { describeManualCheck, type ManualCheck } from "../core/manual-match";
+import { loadSeen, markSeen, newestEntry, unreadGids, type SeenEntry } from "../core/news-seen";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { patchNoteToNewsItem, type PatchNote } from "../core/rss";
 import { takeSelection, takeTab } from "../core/selection";
@@ -38,6 +40,7 @@ import { useConfig, useMapping } from "../core/use-store";
 import { AchievementsView } from "./achievements-view";
 import { NewsList, UpdatesList } from "./news-list";
 import { StatusGlyph } from "./status-glyph";
+import { StoreMedia } from "./store-media";
 
 type Tab = "news" | "updates" | "achievements";
 
@@ -48,6 +51,9 @@ const TAB_IDS: Record<Tab, string> = {
     achievements: "scn-tab-achievements",
 };
 const TAB_ORDER: Tab[] = ["news", "updates", "achievements"];
+
+/** One shared empty answer: an unloaded or unowned feed has nothing unread. */
+const NO_UNREAD: Set<string> = new Set();
 
 function tabPanelId(tab: Tab): string {
     return "scn-tabpanel-" + tab;
@@ -315,6 +321,8 @@ export function ShortcutNewsPage(): JSX.Element {
     const [newsLoading, setNewsLoading] = useState(false);
     const [newsError, setNewsError] = useState<ApiFailure | null>(null);
     const [newsRefresh, setNewsRefresh] = useState(0);
+    // #94: the newest post seen per shortcut; stored in localStorage.
+    const [seen, setSeen] = useState<Record<string, SeenEntry>>(() => loadSeen());
 
     // #29: SteamDB patch notes and the saved version record for the selection.
     const [patchNotes, setPatchNotes] = useState<PatchNote[]>([]);
@@ -337,6 +345,8 @@ export function ShortcutNewsPage(): JSX.Element {
     const [editorOpen, setEditorOpen] = useState(false);
     const [manualValue, setManualValue] = useState("");
     const [manualBusy, setManualBusy] = useState(false);
+    // #96: the matched game waits here until the player confirms or rejects it.
+    const [manualCheck, setManualCheck] = useState<ManualCheck | null>(null);
 
     const newsToken = useRef(0);
     const patchNotesToken = useRef(0);
@@ -350,6 +360,14 @@ export function ShortcutNewsPage(): JSX.Element {
     const currentMapping = selected !== null ? mappingTable[String(selected)] ?? null : null;
     // #26: the news load depends on this AppID, not on the identity of the whole mapping table.
     const selectedSteamAppId = selectedShortcut ? mappingTable[String(selectedShortcut.appid)]?.steamAppId ?? null : null;
+    // #94: no stored marker means nothing is new — a fresh install never invents a badge.
+    const seenEntry = selected !== null ? seen[String(selected)] ?? null : null;
+    const unread = useMemo(() => {
+        if (!currentMapping || newsOwner === null || newsOwner !== currentMapping.steamAppId) {
+            return NO_UNREAD;
+        }
+        return unreadGids(news, seenEntry);
+    }, [currentMapping, newsOwner, news, seenEntry]);
     // A3-2: the achievements load depends on these primitives too, because the store
     // rebuilds every mapping object on any write, including one for another game.
     const currentMappingAppid = currentMapping ? currentMapping.appid : null;
@@ -500,6 +518,28 @@ export function ShortcutNewsPage(): JSX.Element {
         };
     }, [selectedShortcut, selectedSteamAppId, config.autoResolve, config.language, newsRefresh]);
 
+    // #94: the News tab being open with a loaded feed marks it seen. A refused
+    // storage write leaves the badge in place instead of pretending it cleared.
+    useEffect(() => {
+        if (tab !== "news" || !selectedShortcut || newsLoading || newsError) {
+            return;
+        }
+        if (newsOwner === null || newsOwner !== selectedSteamAppId || news.length === 0) {
+            return;
+        }
+        const newest = newestEntry(news);
+        if (!newest) {
+            return;
+        }
+        const stored = seen[String(selectedShortcut.appid)] ?? null;
+        if (stored && stored.gid === newest.gid && stored.date === newest.date) {
+            return;
+        }
+        if (markSeen(selectedShortcut.appid, news)) {
+            setSeen(loadSeen());
+        }
+    }, [tab, selectedShortcut, newsLoading, newsError, newsOwner, selectedSteamAppId, news, seen]);
+
     // #29: SteamDB patch notes load as soon as a shortcut is selected, so the
     // Updates tab badge is right before the tab is even opened.
     useEffect(() => {
@@ -546,6 +586,7 @@ export function ShortcutNewsPage(): JSX.Element {
         // guard.
         setVersionBusy(false);
         setManualBusy(false);
+        setManualCheck(null);
         if (!selectedShortcut) {
             return;
         }
@@ -644,6 +685,7 @@ export function ShortcutNewsPage(): JSX.Element {
         // Chrome resets apply even to the row that is already selected: a click
         // on the open row closes its AppID editor.
         setEditorOpen(false);
+        setManualCheck(null);
         setActionNotice(null);
         if (!shouldReloadNews(selectedRef.current, appid)) {
             // #34: clicking the selected row used to clear the news owner
@@ -655,6 +697,20 @@ export function ShortcutNewsPage(): JSX.Element {
         selectedRef.current = appid;
         setSelected(appid);
         setMatchNotice(null);
+    }, []);
+
+    // #96: the mapping write is keyed by the shortcut, so it stays valid even when
+    // the player has already opened another game; only the UI answers move.
+    const commitManual = useCallback((runAppid: number, steamAppId: number, name: string): boolean => {
+        const next: Record<string, Mapping> = { ...loadMapping() };
+        next[String(runAppid)] = {
+            appid: runAppid,
+            steamAppId,
+            name,
+            source: "manual",
+            confirmed: true,
+        };
+        return saveMapping(next);
     }, []);
 
     const applyManual = useCallback(async () => {
@@ -671,39 +727,33 @@ export function ShortcutNewsPage(): JSX.Element {
             return;
         }
 
+        setManualCheck(null);
         setManualBusy(true);
         const details = await fetchAppDetails(steamAppId, config.language);
         setManualBusy(false);
 
-        let name = selectedShortcut.name;
-        let notice: string;
-        if (details.error) {
-            notice = ui.manualVerifyFailed(steamAppId, ui.failureText(details.error));
-        } else if (!details.data) {
-            // Age gates and region locks make appdetails answer success:false for
-            // a perfectly valid AppID. The user typed it on purpose: keep it.
-            notice = ui.manualGated(steamAppId);
-        } else if (details.data.type !== "game") {
+        const check = describeManualCheck(steamAppId, details);
+        if (check.kind === "failed") {
+            setActionNotice(ui.manualVerifyFailed(steamAppId, ui.failureText(check.error)));
+            return;
+        }
+        if (check.kind === "not-game") {
             if (stillOn(runAppid, selectedRef.current)) {
-                setActionNotice(ui.manualNotGame(steamAppId, details.data.type));
+                setActionNotice(ui.manualNotGame(steamAppId, check.type));
             }
             return;
-        } else {
-            name = details.data.name || name;
-            notice = ui.manualMatched(name);
+        }
+        if (check.kind === "confirm") {
+            if (stillOn(runAppid, selectedRef.current)) {
+                setActionNotice(null);
+                setManualCheck(check);
+            }
+            return;
         }
 
-        // The mapping write is keyed by the shortcut, so it stays valid even when
-        // the player has already opened another game; only the UI answers move.
-        const next: Record<string, Mapping> = { ...loadMapping() };
-        next[String(runAppid)] = {
-            appid: runAppid,
-            steamAppId,
-            name,
-            source: "manual",
-            confirmed: true,
-        };
-        if (!saveMapping(next)) {
+        // Age gates and region locks make appdetails answer success:false for a
+        // perfectly valid AppID. The user typed it on purpose: keep it.
+        if (!commitManual(runAppid, steamAppId, selectedShortcut.name)) {
             if (stillOn(runAppid, selectedRef.current)) {
                 setActionNotice(ui.configSaveFailed);
             }
@@ -712,10 +762,35 @@ export function ShortcutNewsPage(): JSX.Element {
         if (!stillOn(runAppid, selectedRef.current)) {
             return;
         }
-        setActionNotice(notice);
+        setActionNotice(ui.manualGated(steamAppId));
         setEditorOpen(false);
         setManualValue(String(steamAppId));
-    }, [selectedShortcut, manualValue, config.language, ui]);
+    }, [selectedShortcut, manualValue, config.language, ui, commitManual]);
+
+    const confirmManual = useCallback(() => {
+        if (!selectedShortcut || !manualCheck || manualCheck.kind !== "confirm") {
+            return;
+        }
+        const runAppid = selectedShortcut.appid;
+        const name = manualCheck.name || selectedShortcut.name;
+        if (!commitManual(runAppid, manualCheck.steamAppId, name)) {
+            setActionNotice(ui.configSaveFailed);
+            return;
+        }
+        if (!stillOn(runAppid, selectedRef.current)) {
+            return;
+        }
+        setManualCheck(null);
+        setActionNotice(ui.manualMatched(name));
+        setEditorOpen(false);
+        setManualValue(String(manualCheck.steamAppId));
+    }, [selectedShortcut, manualCheck, commitManual, ui]);
+
+    // "That is not my game" keeps the editor and the typed value so the player
+    // can correct the AppID without starting over.
+    const rejectManual = useCallback(() => {
+        setManualCheck(null);
+    }, []);
 
     const clearMapping = useCallback(() => {
         if (!selectedShortcut) {
@@ -728,18 +803,18 @@ export function ShortcutNewsPage(): JSX.Element {
             return;
         }
         setEditorOpen(false);
+        setManualCheck(null);
         setActionNotice(ui.matchClearedNotice);
     }, [selectedShortcut, mappingTable, ui]);
 
     const toggleEditor = useCallback(() => {
-        setEditorOpen((value) => {
-            const next = !value;
-            if (next) {
-                setManualValue(currentMapping ? String(currentMapping.steamAppId) : "");
-            }
-            return next;
-        });
-    }, [currentMapping]);
+        const next = !editorOpen;
+        setManualCheck(null);
+        if (next) {
+            setManualValue(currentMapping ? String(currentMapping.steamAppId) : "");
+        }
+        setEditorOpen(next);
+    }, [currentMapping, editorOpen]);
 
     // #29: the newest SteamDB build and the saved record decide the badge and banner.
     // "unknown" stays distinct from "current": no data never means "up to date".
@@ -950,21 +1025,78 @@ export function ShortcutNewsPage(): JSX.Element {
                 </div>
 
                 {editorOpen ? (
-                    <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
-                        <div style={{ width: 260 }}>
-                            <TextField
-                                value={manualValue}
-                                onChange={(event: React.ChangeEvent<HTMLInputElement>) => setManualValue(event.currentTarget.value)}
-                            />
+                    <>
+                        <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
+                            <div style={{ width: 260 }}>
+                                <TextField
+                                    value={manualValue}
+                                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => setManualValue(event.currentTarget.value)}
+                                />
+                            </div>
+                            <DialogButton className="scn-button" onClick={() => void applyManual()} disabled={manualBusy}>
+                                {manualBusy ? ui.checking : ui.apply}
+                            </DialogButton>
+                            <DialogButton className="scn-button" onClick={clearMapping} disabled={!currentMapping}>
+                                {ui.clearMatch}
+                            </DialogButton>
+                            <span style={{ fontSize: TYPE.meta, color: MUTED }}>{ui.setAppIdHint}</span>
                         </div>
-                        <DialogButton className="scn-button" onClick={() => void applyManual()} disabled={manualBusy}>
-                            {manualBusy ? ui.checking : ui.apply}
-                        </DialogButton>
-                        <DialogButton className="scn-button" onClick={clearMapping} disabled={!currentMapping}>
-                            {ui.clearMatch}
-                        </DialogButton>
-                        <span style={{ fontSize: TYPE.meta, color: MUTED }}>{ui.setAppIdHint}</span>
-                    </div>
+                        {manualCheck && manualCheck.kind === "confirm" ? (
+                            <div
+                                className="scn-card"
+                                style={{
+                                    display: "flex",
+                                    gap: SPACE.md,
+                                    alignItems: "center",
+                                    flexWrap: "wrap",
+                                    padding: SPACE.md,
+                                    maxWidth: 640,
+                                }}
+                            >
+                                {manualCheck.headerImage ? (
+                                    <img
+                                        src={manualCheck.headerImage}
+                                        alt=""
+                                        style={{
+                                            width: 200,
+                                            height: 94,
+                                            objectFit: "cover",
+                                            borderRadius: RADIUS_ICON,
+                                            border: BORDER_SOFT,
+                                            flexShrink: 0,
+                                        }}
+                                    />
+                                ) : null}
+                                <div
+                                    style={{
+                                        minWidth: 0,
+                                        flex: "1 1 220px",
+                                        display: "flex",
+                                        flexDirection: "column",
+                                        gap: 2,
+                                    }}
+                                >
+                                    <div style={{ color: HEADING, fontSize: TYPE.title, fontWeight: 600 }}>
+                                        {ui.manualConfirmTitle}
+                                    </div>
+                                    <div style={{ color: TEXT, fontSize: TYPE.body }}>
+                                        {ui.manualConfirmBody(manualCheck.name, manualCheck.steamAppId)}
+                                    </div>
+                                    <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
+                                        {ui.manualConfirmHint}
+                                    </div>
+                                </div>
+                                <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                    <DialogButton className="scn-button" onClick={confirmManual}>
+                                        {ui.manualConfirmYes}
+                                    </DialogButton>
+                                    <DialogButton className="scn-button" onClick={rejectManual}>
+                                        {ui.manualConfirmNo}
+                                    </DialogButton>
+                                </div>
+                            </div>
+                        ) : null}
+                    </>
                 ) : null}
 
                 <div
@@ -977,6 +1109,8 @@ export function ShortcutNewsPage(): JSX.Element {
                         id={TAB_IDS.news}
                         controls={tabPanelId("news")}
                         active={tab === "news"}
+                        badge={unread.size > 0}
+                        badgeLabel={ui.newsUnreadBadge}
                         onClick={() => setTab("news")}
                     >
                         {ui.news}
@@ -1028,8 +1162,14 @@ export function ShortcutNewsPage(): JSX.Element {
                                         big
                                         emptyText={ui.noNews}
                                         fallbackImage={steamHeaderImage(currentMapping.steamAppId)}
+                                        unreadGids={unread}
                                     />
                                 ) : null}
+                                <StoreMedia
+                                    steamAppId={currentMapping.steamAppId}
+                                    language={config.language}
+                                    refreshToken={newsRefresh}
+                                />
                             </>
                         )}
                     </TabPanel>

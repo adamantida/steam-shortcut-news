@@ -37,17 +37,22 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `components/achievements-side-panel.tsx` | Right-column panel: summary, progress, featured unlock, icon rows, overlay and migration actions |
 | `components/achievements-strip.tsx` | Compact achievements strip used inside the news block |
 | `components/achievements-view.tsx` | Full achievements tab |
-| `components/news-list.tsx`, `news-row.tsx` | News list, updates filter, one entry with date, feed and thumbnail |
+| `components/news-list.tsx`, `news-row.tsx` | News list, updates filter, one entry with date, feed and thumbnail; the unread dot |
+| `components/store-media.tsx` | Store screenshots and trailer tiles under the news list, lazy images, honest empty/error lines |
+| `components/home-shelf.tsx` | Library home shelf: the newest post of every mapped shortcut, hidden when nothing has news |
 | `components/unlock-toast.tsx` | Client toast: card, queue, slide-in host, settings preview |
 | `components/settings.tsx` | Settings panel; states where the API key is stored and reports a refused save |
 | `components/error-boundary.tsx` | Keeps a render error from taking down the Steam page |
-| `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads |
+| `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads, fetches store media |
 | `core/errors.ts` | `ApiFailure` kinds and redacted messages shared by api, resolve and the UI |
 | `core/json.ts` | Neutral accessors for bridge answers: `parseObject`, `asText`, `asNumber`, `asBool` |
 | `core/backend.ts` | `callable(...)` bindings for the Lua methods; every call is bounded (15 s default, 25 s for `api_get`/`emulator_stamp`/`read_emulator_achievements`, 60 s for writes, trailing per-call override) |
 | `core/plugin-data.ts` | Typed bindings for `data_status`/`data_clear`/`data_restore` |
 | `core/sound.ts` | Sound library: list, select, base64 fetch for the client toast |
 | `core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
+| `core/news-seen.ts` | The unread marker: newest post seen per shortcut, prefix/date comparison, bounded storage |
+| `core/manual-match.ts` | The pure decision behind the manual AppID confirmation: confirm, not-game, gated, failed |
+| `core/home.ts` | Home shelf selection and the geometry-based scrolling-column anchor |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
 | `core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
 | `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, `achievementsLoadKey` |
@@ -55,7 +60,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `core/dom.ts` | Placeholder detection, marking and restore |
 | `core/steam-layout.ts` | Hashed Steam CSS-module lookup and right-column anchor |
-| `core/steam.ts` | Name normalisation, noise words, scoring, text cleanup, first image, AppID parsing |
+| `core/steam.ts` | Name normalisation, noise words, scoring, text cleanup, first image, AppID parsing, store media types and the store page URL |
 | `core/store.ts`, `use-store.ts` | localStorage config and mappings, sanitising, React bindings; `saveConfig`/`saveMapping` answer `false` when storage refuses |
 | `core/context.ts`, `library.ts`, `router.ts` | SteamID/context, shortcuts, current AppID |
 | `core/strings.ts` | EN + RU tables and formatters |
@@ -92,6 +97,28 @@ before the first section, and reuses `AppDetailsSection`, `SectionHeader` and th
 achievement classes for native spacing and typography. When the module or the
 column is missing the panel is not mounted and the compact strip inside the news
 block remains as a fallback.
+
+### Store media
+
+The News tab also shows the store's screenshots and trailer tiles (#93). They
+come from the same `appdetails` endpoint with `filters=screenshots,movies`, so
+no API key is needed; the backend caches the answer for 24 hours. Thumbnails are
+lazy (`loading="lazy"`), a screenshot opens its full-size image, and a trailer
+opens the store page — Steam's current answer carries only a thumbnail and
+DASH/HLS manifests, not a direct video file. An empty store answer is a muted
+line, not a broken grid; a failed one says so and reloads with the page's
+Refresh.
+
+### Home shelf
+
+The library home page gets one shelf (#95) with the newest post of every mapped
+shortcut. The host is inserted as the first child of the page's own scrolling
+column, found by geometry (`findHomeContent`): a `div` that spans at least 55 %
+of the window width, starts near the left edge, is at most one viewport tall and
+actually overflows. No column, no shelf — the plugin never guesses a place to
+put it; the route must be `/` or `/library/home`. News requests are capped at six
+shortcuts and one post each, and the shelf renders nothing when no shortcut has
+news, so the home page is never given an empty box.
 
 ### Visual layer
 
@@ -546,6 +573,7 @@ steam-easygrid mounts its buttons.
 | `steam-shortcut-news.card-collapsed` | Floating card state |
 | `steam-shortcut-news.debug` | `1` turns on debug logging |
 | `steam-shortcut-news.emulator-fixes` | Per-shortcut schema decision: `done` or `declined` |
+| `steam-shortcut-news.seen-news` | Newest news post seen per shortcut AppID (#94); the News tab badge clears when the tab is open |
 
 Both stores are sanitised on read: unknown fields are dropped, wrong types fall
 back to defaults, and mapping entries without a usable AppID are discarded. Old

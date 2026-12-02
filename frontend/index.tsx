@@ -3,6 +3,7 @@ import { useEffect, type ReactNode } from "react";
 import { AchievementsSidePanel } from "./components/achievements-side-panel";
 import { AppPageNewsCard } from "./components/app-card";
 import { ErrorBoundary } from "./components/error-boundary";
+import { HomeShelf } from "./components/home-shelf";
 import { ShortcutNewsPage } from "./components/page";
 import { SettingsContent } from "./components/settings";
 import { UnlockToastHost } from "./components/unlock-toast";
@@ -15,8 +16,9 @@ import {
     restorePlaceholders,
     unmarkPlaceholder,
 } from "./core/dom";
+import { describeHomeLayout, findHomeContent, isHomeRoute } from "./core/home";
 import { isShortcut } from "./core/library";
-import { currentAppId } from "./core/router";
+import { currentAppId, currentPathname } from "./core/router";
 import {
     describeRightColumnLayout,
     describeSteamStyles,
@@ -46,7 +48,10 @@ const LIBRARY_FALLBACK_DELAY_MS = 5000;
 const INLINE_HOST_ID = "shortcut-news-inline";
 const FLOATING_HOST_ID = "shortcut-news-floating";
 const SIDE_HOST_ID = "shortcut-news-side";
+const SHELF_HOST_ID = "shortcut-news-shelf";
 const TOAST_HOST_ID = "shortcut-news-toast";
+/** The home page renders a few ticks after the route change; warn only once it really failed. */
+const SHELF_MISSES_BEFORE_WARN = 10;
 
 type ReactRoot = { render: (element: JSX.Element) => void; unmount?: () => void };
 type ReactDomLike = {
@@ -72,6 +77,13 @@ let floatingRoot: ReactRoot | null = null;
 
 let sideHost: HTMLElement | null = null;
 let sideRoot: ReactRoot | null = null;
+
+let shelfHost: HTMLElement | null = null;
+let shelfRoot: ReactRoot | null = null;
+let shelfMisses = 0;
+let shelfWarned = false;
+/** One placement log line per route, so a missing shelf can be diagnosed. */
+let lastLoggedPath: string | null = null;
 
 let toastHost: HTMLElement | null = null;
 let toastRoot: ReactRoot | null = null;
@@ -206,6 +218,27 @@ function unmountSidePanel(): void {
     } catch {
         // the inline card may already be gone
     }
+}
+
+function unmountHomeShelf(): void {
+    if (shelfRoot) {
+        try {
+            shelfRoot.unmount?.();
+        } catch {
+            // ignore
+        }
+        shelfRoot = null;
+    }
+    if (shelfHost) {
+        try {
+            shelfHost.remove();
+        } catch {
+            // already detached
+        }
+        shelfHost = null;
+    }
+    shelfMisses = 0;
+    shelfWarned = false;
 }
 
 function unmountToastHost(): void {
@@ -478,6 +511,67 @@ function mountFloating(doc: Document): void {
     debugLog("floating card mounted");
 }
 
+/** Mount the home-page shelf above Steam's own shelves; never rebuild Steam's markup. */
+function mountHomeShelf(doc: Document): void {
+    if (disposed) {
+        return;
+    }
+    if (shelfHost && shelfHost.isConnected && shelfHost.ownerDocument === doc) {
+        return;
+    }
+    if (shelfHost || shelfRoot) {
+        unmountHomeShelf();
+    }
+
+    const anchor = findHomeContent(doc);
+    if (!anchor) {
+        shelfMisses += 1;
+        if (!shelfWarned && shelfMisses >= SHELF_MISSES_BEFORE_WARN) {
+            shelfWarned = true;
+            warn("home shelf: no scrollable home column found after", shelfMisses, "tries", describeHomeLayout(doc));
+        }
+        return;
+    }
+    shelfMisses = 0;
+
+    const host = createMountHost(doc, SHELF_HOST_ID);
+    try {
+        // First child of the home column: above "recently played", below Steam's chrome.
+        anchor.insertBefore(host, anchor.firstElementChild);
+    } catch (error) {
+        reportError("could not append the home shelf", error);
+        return;
+    }
+
+    const root = createRoot(host);
+    if (!root) {
+        host.remove();
+        reportMissingReactDom();
+        return;
+    }
+
+    try {
+        root.render(
+            <LocalizedBoundary label="home shelf">
+                <HomeShelf />
+            </LocalizedBoundary>,
+        );
+    } catch (error) {
+        reportError("could not render the home shelf", error);
+        try {
+            root.unmount?.();
+        } catch {
+            // ignore
+        }
+        host.remove();
+        return;
+    }
+
+    shelfHost = host;
+    shelfRoot = root;
+    debugLog("home shelf mounted");
+}
+
 /** Places the news where a real game shows it, or falls back to the floating card. */
 function updatePlacement(): void {
     if (disposed) {
@@ -496,6 +590,9 @@ function updatePlacement(): void {
     // Steam can replace the right column without moving our route; recover the host.
     if (sideHost && !sideHost.isConnected) {
         unmountSidePanel();
+    }
+    if (shelfHost && !shelfHost.isConnected) {
+        unmountHomeShelf();
     }
 
     if (inlineHost && inlineHost.isConnected && placementMadeFor === appid) {
@@ -519,9 +616,20 @@ function updatePlacement(): void {
         placeholderMisses = 0;
         unmountFloating();
         unmountSidePanel();
+        const path = currentPathname();
+        if (appid === null && path !== lastLoggedPath) {
+            lastLoggedPath = path;
+            info("placement: no game page, route", path || "(empty)");
+        }
+        if (appid === null && isHomeRoute(path)) {
+            mountHomeShelf(doc);
+        } else {
+            unmountHomeShelf();
+        }
         return;
     }
 
+    unmountHomeShelf();
     mountSidePanel(doc);
 
     const container = findPlaceholder(doc);
@@ -578,6 +686,7 @@ function switchLibraryDocument(doc: Document): void {
         unmountInline();
         unmountFloating();
         unmountSidePanel();
+        unmountHomeShelf();
         restorePlaceholders(previous);
         removeUiStyles(previous);
         libraryDocument = doc;
@@ -660,6 +769,7 @@ function teardown(): void {
     unmountInline();
     unmountFloating();
     unmountSidePanel();
+    unmountHomeShelf();
     unmountToastHost();
     removeUiStyles(libraryDocument ?? document);
     restorePlaceholders(libraryDocument ?? document);
