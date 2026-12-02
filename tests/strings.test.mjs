@@ -65,6 +65,8 @@ const SAMPLES = {
     dataRoot: ["C:/Users/x/AppData/Roaming/shcut-news"],
     dataTotal: ["1.5 MB", 3],
     dataCleared: [2, "1.5 MB"],
+    dataRestore: ["GSE"],
+    dataRestoreHint: ["Goldberg"],
     dataRestored: [7],
     dataRestoreFailed: ["no-copy"],
     pluginCopyUpdated: ["2024-01-02"],
@@ -364,6 +366,17 @@ test("byte sizes follow the language", () => {
     assert.equal(EN.bytes(Number.NaN), "0 B", "an unusable size is not invented");
     assert.equal(strings.formatBytes(1536, "russian"), RU.bytes(1536));
     assert.equal(strings.formatBytes(1536, "english"), EN.bytes(1536));
+});
+
+test("the restore label names the running emulator", () => {
+    assert.equal(strings.emulatorLabel("gse"), "GSE");
+    assert.equal(strings.emulatorLabel("GOLDBERG"), "Goldberg");
+    assert.equal(strings.emulatorLabel("rune"), "GSE/Goldberg");
+    assert.equal(strings.emulatorLabel(""), "GSE/Goldberg");
+    assert.match(EN.dataRestore("GSE"), /GSE/);
+    assert.match(RU.dataRestore("Goldberg"), /Goldberg/);
+    assert.match(EN.dataRestoreHint("GSE"), /GSE/);
+    assert.match(RU.dataRestoreHint("Goldberg"), /Goldberg/);
 });
 
 test("restore failures are explained, never echoed as backend codes", () => {

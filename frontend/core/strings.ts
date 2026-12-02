@@ -240,8 +240,8 @@ export type UiStrings = {
     readonly dataClear: string;
     readonly dataConfirmClear: string;
     readonly dataClearFailed: string;
-    readonly dataRestore: string;
-    readonly dataRestoreHint: string;
+    readonly dataRestore: (emulator: string) => string;
+    readonly dataRestoreHint: (emulator: string) => string;
     readonly pluginCopyBadge: string;
 
     // Bulk overlay install/remove across every shortcut (0.9.10)
@@ -307,6 +307,22 @@ export type UiStrings = {
 export function isRussianLanguage(language: string | null | undefined): boolean {
     const value = typeof language === "string" ? language.trim().toLowerCase() : "";
     return value === "russian" || value === "ru" || value.startsWith("ru-") || value.startsWith("ru_");
+}
+
+/**
+ * The emulator name shown to the player for a store kind. The restore button
+ * writes into the running emulator's store, so the label must name it instead
+ * of always saying "Goldberg".
+ */
+export function emulatorLabel(kind: string | null | undefined): string {
+    const value = typeof kind === "string" ? kind.trim().toLowerCase() : "";
+    if (value === "gse") {
+        return "GSE";
+    }
+    if (value === "goldberg") {
+        return "Goldberg";
+    }
+    return "GSE/Goldberg";
 }
 
 /** ru-RU for Russian, en-US for everything else. */
@@ -829,8 +845,11 @@ const EN: UiStrings = {
     dataClear: "Clear copies",
     dataConfirmClear: "Confirm clearing",
     dataClearFailed: "The copies could not be cleared.",
-    dataRestore: "Restore to Goldberg",
-    dataRestoreHint: "This progress is the plugin's own copy. Restoring writes it back to the Goldberg achievement store; the old file is backed up first.",
+    dataRestore: (emulator) => "Restore to " + emulator,
+    dataRestoreHint: (emulator) =>
+        "This progress is the plugin's own copy. Restoring writes it back to the " +
+        emulator +
+        " achievement store; the old file is backed up first.",
     pluginCopyBadge: "plugin copy",
 
     bulkOverlayLabel: "Overlay in every game",
@@ -1105,8 +1124,11 @@ const RU: UiStrings = {
     dataClear: "Очистить копии",
     dataConfirmClear: "Подтвердить очистку",
     dataClearFailed: "Не удалось очистить копии.",
-    dataRestore: "Восстановить в Goldberg",
-    dataRestoreHint: "Это копия плагина. Восстановление запишет прогресс обратно в хранилище достижений Goldberg; старый файл сначала сохраняется в резервную копию.",
+    dataRestore: (emulator) => "Восстановить в " + emulator,
+    dataRestoreHint: (emulator) =>
+        "Это копия плагина. Восстановление запишет прогресс обратно в хранилище достижений " +
+        emulator +
+        "; старый файл сначала сохраняется в резервную копию.",
     pluginCopyBadge: "копия плагина",
 
     bulkOverlayLabel: "Оверлей во всех играх",
