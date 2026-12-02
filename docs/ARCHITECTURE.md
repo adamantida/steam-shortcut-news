@@ -445,6 +445,12 @@ in-process renderer. It is installed per game from the achievements panel.
   `dxgi.dll` next to the game exe. The notification sound is **not** copied:
   the overlay reads it from the plugin data folder (see below), so one choice
   applies to every game.
+- The settings panel can do both actions for every shortcut at once
+  (`installOverlayEverywhere`/`removeOverlayEverywhere` in `core/overlay.ts`).
+  The bulk remove sends `keepIcons: true`, so `overlay_remove` deletes the
+  overlay DLL, `overlay.json` and a `dxgi.dll` the plugin placed but leaves
+  `icons\` and `icons.json` for the next install. The per-game remove in the
+  panel keeps its old behaviour and deletes the icons.
 - The loader is used for RUNE, CODEX and the regular Goldberg build. It forwards
   all 20 system `dxgi.dll` exports — including the wide
   `DXGID3D10CreateDevice`/`DXGID3D10CreateLayeredDevice` shims — loads the
