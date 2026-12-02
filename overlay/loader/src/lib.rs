@@ -172,10 +172,21 @@ fn overlay_path(load_dir: &Path, game_dir: &Path) -> PathBuf {
     if primary.is_file() {
         return primary;
     }
-    match game_dir.parent() {
-        Some(parent) => parent.join("steam_settings").join("load_dlls").join(OVERLAY_DLL),
-        None => primary,
+    // Only a proxy loaded from `_storage_` keeps the overlay next to the real
+    // game folder. Any other layout must not invent a `steam_settings\load_dlls`
+    // tree beside the game folder when the overlay is simply missing: the
+    // exe-side path is where the loader log belongs then.
+    let is_storage = game_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.eq_ignore_ascii_case("_storage_"))
+        .unwrap_or(false);
+    if is_storage {
+        if let Some(parent) = game_dir.parent() {
+            return parent.join("steam_settings").join("load_dlls").join(OVERLAY_DLL);
+        }
     }
+    primary
 }
 
 /// `<game>\steam_settings\load_dlls`, where the emulator keeps the overlay.
@@ -578,6 +589,17 @@ mod tests {
             super::DXGID3D10CreateDevice;
         let _: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize =
             super::DXGID3D10CreateLayeredDevice;
+    }
+
+    #[test]
+    fn a_missing_overlay_keeps_the_exe_side_log_folder() {
+        let game_dir = Path::new(r"D:\Games\TestGame");
+        let load_dir = load_dir_for(game_dir);
+        assert_eq!(
+            overlay_path(&load_dir, game_dir),
+            Path::new(r"D:\Games\TestGame\steam_settings\load_dlls\shortcut_news_overlay.dll"),
+            "a missing overlay must not create a tree beside the game folder"
+        );
     }
 
     #[test]
