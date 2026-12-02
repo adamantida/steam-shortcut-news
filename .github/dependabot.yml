@@ -1,6 +1,12 @@
 # Keep the SHA-pinned GitHub Actions current without letting a moved tag in.
 # A group keeps the weekly noise to one PR; Dependabot rewrites the pin and the
 # trailing version comment together.
+#
+# Major bumps are ignored on purpose: the 2026-12-02 group moved
+# pnpm/action-setup from v4 to v6 and its self-installer hung the Windows job,
+# and checkout/artifacts/softprops moved several majors at once with no way to
+# test the tag-only release job before a release. Review a major by hand,
+# change it in one commit, and let CI prove it.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
@@ -15,3 +21,7 @@ updates:
       actions:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"

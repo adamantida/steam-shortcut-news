@@ -202,11 +202,13 @@ export async function checkForUpdates(limits: VersionPassLimits = {}): Promise<U
             result = await fetchWithinPass(steamAppId, deadlineMs - (Date.now() - started));
             feeds.set(steamAppId, result);
         }
-        checked.add(record.appid);
-
         if (!result) {
-            continue;
+            // The pass ran out of time inside this fetch (or had no budget
+            // left): stop here instead of starting the next record with a
+            // sliver of time, and leave this one for the next pass.
+            break;
         }
+        checked.add(record.appid);
         if (result.error) {
             debugLog("version check: SteamDB failed", steamAppId);
             continue;
