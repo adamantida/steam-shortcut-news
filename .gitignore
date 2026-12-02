@@ -7,6 +7,11 @@ node_modules/
 .dsh/
 .dsh-super-code/
 build/
+
+# Local maintainer tooling: not shipped and not committed. The one exception is
+# the settings opener, which CI parses with the installer.
+scripts/*
+!scripts/open-plugin-settings.ps1
 *.zip
 
 # Local test notes kept by the maintainer (absolute game paths; never commit)

@@ -427,13 +427,13 @@ start `overlay_demo.exe build/demo` (D3D11) or `dx12_demo.exe build/demo`
 (D3D12), and capture a burst around the test toast (12 s / 8 s after start, then
 every 6 s).
 
-The capture helpers below are local-only: they live in the gitignored `build/`
-on the maintainer's machine and are not committed, so a clone cannot run them.
-The screenshots they produce are review material, not tests.
+The capture helpers below are local-only: they live in the gitignored
+`scripts/` on the maintainer's machine and are not committed, so a clone cannot
+run them. The screenshots they produce are review material, not tests.
 
 ```powershell
-build/capture-burst.ps1 -Title "Shortcut News overlay demo" -OutDir build/frames -Count 30 -IntervalMs 50 -DelayMs 500
-build/contact-sheet.ps1 -InDir build/frames -Out build/sheet.png -Columns 5 -Scale 4
+scripts/capture-burst.ps1 -Title "Shortcut News overlay demo" -OutDir build/frames -Count 30 -IntervalMs 50 -DelayMs 500
+scripts/contact-sheet.ps1 -InDir build/frames -Out build/sheet.png -Columns 5 -Scale 4
 ```
 
 Both renderers share `draw_toasts`, so the D3D11 and D3D12 frames must match.
@@ -603,9 +603,9 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
    both use the same `draw_toasts()`. Compare the card with
    `assets/readme/in-game-toast.jpg`; the shadow must be soft, not a hard
    plate, and must not touch the screen edge.
-5. Steam captures (the same local-only helpers in `build/`, not committed):
-   `build/capture-window.ps1 -Title "Steam" -Out <file>` plus
-   `build/ui-click.ps1 -X <x> -Y <y>` to move around the client.
+5. Steam captures (the same local-only helpers in `scripts/`, not committed):
+   `scripts/capture-window.ps1 -Title "Steam" -Out <file>` plus
+   `scripts/ui-click.ps1 -X <x> -Y <y>` to move around the client.
 
 ## CI
 
