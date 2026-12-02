@@ -1,0 +1,17 @@
+# Keep the SHA-pinned GitHub Actions current without letting a moved tag in.
+# A group keeps the weekly noise to one PR; Dependabot rewrites the pin and the
+# trailing version comment together.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns:
+          - "*"
