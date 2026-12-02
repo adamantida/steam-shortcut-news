@@ -3209,6 +3209,15 @@ test("buildIdForLabel treats a numeric label as the build and a version as the l
     assert.equal(buildIdForLabel("", "", "11111111"), "11111111");
 });
 
+test("versionState reads a numeric label as the build the player runs", () => {
+    const versionState = exported(versionModule, "versionState");
+    const oldRecord = { appid: 1, label: "22885603", buildId: "26790492", checkedAt: 0, notifiedBuild: "" };
+    assert.equal(versionState(oldRecord, "26790492"), "update");
+    assert.equal(versionState({ ...oldRecord, label: "26790492" }, "26790492"), "current");
+    assert.equal(versionState({ ...oldRecord, label: "1.5.26" }, "26790492"), "current");
+});
+
+
 test("clearApiCaches retries once when the bridge rejects the first call", async () => {
     resetCallables();
     let calls = 0;

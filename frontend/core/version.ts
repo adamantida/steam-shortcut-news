@@ -80,7 +80,10 @@ export function versionState(
         return "unknown";
     }
     const latest = normalizeBuildId(latestBuildId);
-    const current = normalizeBuildId(record.buildId);
+    // A numeric label is the build the player typed, even on a record saved
+    // before 0.9.17 stored it as the latest build.
+    const fromLabel = /^\d{5,}$/.test((record.label || "").trim()) ? normalizeBuildId(record.label) : "";
+    const current = fromLabel || normalizeBuildId(record.buildId);
     if (!latest) {
         // SteamDB said nothing: the saved record is all we have, so it is "manual",
         // never a made-up "current".

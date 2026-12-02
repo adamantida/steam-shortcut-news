@@ -67,7 +67,7 @@ function bounded<Params extends unknown[], Result>(
 
 export const log_frontend = bounded("log_frontend", callable<[{ msg: string }], string>("log_frontend"));
 export const api_get = bounded("api_get", callable<[{ url: string }], string>("api_get"), CALL_NETWORK_TIMEOUT_MS);
-export const cache_clear = bounded("cache_clear", callable<[], number>("cache_clear"));
+export const cache_clear = bounded("cache_clear", callable<[], string>("cache_clear"));
 export const get_context = bounded("get_context", callable<[], string>("get_context"));
 export const read_emulator_achievements = bounded(
     "read_emulator_achievements",

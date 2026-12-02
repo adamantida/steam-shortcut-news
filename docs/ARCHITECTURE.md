@@ -179,6 +179,11 @@ toast layer too.
 
 ### Callables
 
+Millennium registers the backend's **global** functions as callables; the
+returned table must list the same names (the docs test compares it). A function
+that is only a table entry is not reachable from the frontend: 0.9.17's
+`cache_clear` was exactly that and answered `function not found`.
+
 `backend/main.lua` returns one table; a function missing from it is unreachable
 from the frontend. It exports twenty-five frontend callables plus three
 Millennium lifecycle hooks:

@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.17
+## Current: 0.9.18
+
+0.9.18 fixes the two bugs 0.9.17 did not actually fix. The version state now
+reads a numeric "your version" label as the build the player runs even on a
+record saved before 0.9.17, so 22885603 against 26790492 shows the update banner
+without re-saving. Refresh works: `cache_clear` was a table-only entry, and
+Millennium registers the backend's **global** functions as callables, so the
+frontend answered "function not found: cache_clear"; it is a global function now
+and the button reports "cache cleared, data is being fetched again".
+
+## Previous: 0.9.17
 
 0.9.17 moves the news list onto the store's own partner-events feed (#103), so
 every post finally has its own picture, update posts carry the publisher's
