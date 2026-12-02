@@ -121,6 +121,11 @@ Update rows use the store's other design: a wrench instead of a picture, the
 a two-line summary. The page's Updates tab, its filtered-news fallback and the
 card's Updates tab all render through the same row.
 
+The card also reads the shortcut's saved version record and the newest SteamDB
+build, so its Updates tab gets the same "update available" dot and gold banner
+as the page (#107). Patch notes load eagerly for that dot, exactly like the
+page's tab badge.
+
 ### Home shelf
 
 The library home page gets one shelf (#95) with the newest post of every mapped

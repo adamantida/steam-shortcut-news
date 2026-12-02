@@ -12,6 +12,8 @@ import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../c
 import { currentAppId, subscribeToRoute } from "../core/router";
 import type { Mapping, NewsItem } from "../core/steam";
 import { stillOn } from "../core/ui-guards";
+import { latestBuildOf, versionState, type VersionRecord } from "../core/version";
+import { readVersion } from "../core/version-watch";
 import {
     ACCENT,
     BORDER,
@@ -139,6 +141,10 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     const [patchNotesError, setPatchNotesError] = useState<ApiFailure | null>(null);
     const [patchNotesOwner, setPatchNotesOwner] = useState<number | null>(null);
     const patchNotesToken = useRef(0);
+    // The saved "your version" record for this shortcut; the card shows the
+    // same update banner and tab dot as the plugin page (#107).
+    const [versionRecord, setVersionRecord] = useState<VersionRecord | null>(null);
+    const [versionOwner, setVersionOwner] = useState<number | null>(null);
 
     useEffect(() => subscribeToRoute(setAppid), []);
 
@@ -252,8 +258,10 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     // #99: SteamDB patch notes load lazily on the first Updates visit and on Refresh.
     // The page loads them eagerly for its tab badge; the card has no badge to keep.
     const patchTarget = owner === appid && mapping ? mapping.steamAppId : null;
+    // Loaded eagerly, not on the first Updates visit: the tab dot must be right
+    // before the tab is opened, exactly like the page's badge.
     useEffect(() => {
-        if (tab !== "updates" || patchTarget === null) {
+        if (patchTarget === null) {
             return;
         }
         patchNotesToken.current += 1;
@@ -277,7 +285,34 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         return (): void => {
             patchNotesToken.current += 1;
         };
-    }, [tab, patchTarget, refreshToken]);
+    }, [patchTarget, refreshToken]);
+
+    useEffect(() => {
+        if (appid === null || !isShortcut(appid)) {
+            setVersionRecord(null);
+            setVersionOwner(null);
+            return (): void => undefined;
+        }
+        let cancelled = false;
+        void readVersion(appid)
+            .then((record) => {
+                if (cancelled) {
+                    return;
+                }
+                setVersionRecord(record);
+                setVersionOwner(appid);
+            })
+            .catch(() => {
+                if (cancelled) {
+                    return;
+                }
+                setVersionRecord(null);
+                setVersionOwner(appid);
+            });
+        return (): void => {
+            cancelled = true;
+        };
+    }, [appid, refreshToken]);
 
     // A3-6: one gesture can arrive as onActivate, onClick and onKeyDown; each
     // control keeps its own guard so the two stay independent. Hooks must stay
@@ -301,6 +336,13 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     const showTabs = currentMapping !== null && currentStatus !== "resolving" && currentStatus !== "no-match";
     const activeTab: CardTab = showTabs ? tab : "news";
     const displayName = (currentMapping ?? storedMapping)?.name ?? getAppName(appid);
+    // Same decision as the page: a saved version older than the newest SteamDB
+    // build means an update is available.
+    const latestBuild = currentMapping && patchNotesOwner === currentMapping.steamAppId
+        ? latestBuildOf(patchNotes)
+        : null;
+    const savedVersion = versionOwner === appid ? versionRecord : null;
+    const hasUpdate = latestBuild !== null && versionState(savedVersion, latestBuild.buildId) === "update";
 
     const refresh = async (): Promise<void> => {
         // #11: an explicit retry must bypass the positive and negative caches.
@@ -427,6 +469,14 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                 {patchNotesError ? (
                     <div style={{ ...statusLine(MUTED), marginBottom: SPACE.xs }}>{ui.versionNoData}</div>
                 ) : null}
+                {hasUpdate && latestBuild ? (
+                    <div
+                        className="scn-chip scn-chip--gold"
+                        style={{ alignSelf: "flex-start", marginBottom: SPACE.xs }}
+                    >
+                        {ui.versionUpdateBanner(latestBuild.buildId)}
+                    </div>
+                ) : null}
                 <NewsList
                     items={updates.items}
                     big={inline}
@@ -532,7 +582,22 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                                     className={"scn-tab" + (activeTab === value ? " scn-tab--active" : "")}
                                     style={cardTabStyle(activeTab === value)}
                                 >
-                                    {value === "news" ? ui.news : ui.updates}
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                                        {value === "news" ? ui.news : ui.updates}
+                                        {value === "updates" && hasUpdate ? (
+                                            <span
+                                                title={ui.updatesBadge}
+                                                aria-label={ui.updatesBadge}
+                                                style={{
+                                                    width: 6,
+                                                    height: 6,
+                                                    borderRadius: "50%",
+                                                    background: ACCENT,
+                                                    display: "inline-block",
+                                                }}
+                                            />
+                                        ) : null}
+                                    </span>
                                 </Focusable>
                             ))}
                         </div>
