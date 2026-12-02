@@ -100,10 +100,14 @@ fn init() {
         return;
     };
     let load_dir = load_dir_for(&game_dir);
+    let overlay = overlay_path(&load_dir, &game_dir);
 
+    // The log belongs next to the overlay that was actually chosen: a proxy
+    // loaded from `_storage_` must not create a second `steam_settings` tree
+    // there just to hold its log, and users look where the overlay lives.
     // A log that cannot be created is never a reason to break a game: skip
     // every write silently when the folder is unavailable.
-    let log = open_log(&load_dir);
+    let log = open_log(&log_dir_for(&overlay, &load_dir));
     let log = log.as_deref();
 
     let system_path = system_dir().map(|dir| dir.join("dxgi.dll"));
@@ -113,14 +117,25 @@ fn init() {
     // this very module and we would forward to ourselves.
     match system_path.as_deref().map(load_real) {
         Some(Ok(real)) => {
-            let resolved = resolve(real);
-            write_log(log, &format!("resolved={resolved}/{TOTAL_EXPORTS}"));
+            let (resolved, missing) = resolve(real);
+            if missing.is_empty() {
+                write_log(log, &format!("resolved={resolved}/{}", EXPORTS.len()));
+            } else {
+                write_log(
+                    log,
+                    &format!(
+                        "resolved={resolved}/{} missing={}",
+                        EXPORTS.len(),
+                        missing.join(",")
+                    ),
+                );
+            }
         }
         Some(Err(code)) => write_log(log, &format!("real error={code}")),
         None => write_log(log, "real error=no-system-directory"),
     }
 
-    match load_real(&overlay_path(&load_dir, &game_dir)) {
+    match load_real(&overlay) {
         Ok(overlay) => {
             write_log(log, "overlay loaded");
             start_overlay(log, overlay);
@@ -166,6 +181,16 @@ fn overlay_path(load_dir: &Path, game_dir: &Path) -> PathBuf {
 /// `<game>\steam_settings\load_dlls`, where the emulator keeps the overlay.
 fn load_dir_for(game_dir: &Path) -> PathBuf {
     game_dir.join("steam_settings").join("load_dlls")
+}
+
+/// The folder the loader log belongs in: next to the overlay DLL that was
+/// actually chosen. A proxy loaded from `_storage_` would otherwise create a
+/// second `steam_settings\load_dlls` tree there just to hold the log.
+fn log_dir_for(overlay: &Path, fallback: &Path) -> PathBuf {
+    overlay
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| fallback.to_path_buf())
 }
 
 /// The directory of this module, which is the game directory for a proxy DLL.
@@ -298,20 +323,33 @@ const EXPORTS: [(&[u8], &AtomicUsize); 18] = [
     (b"UpdateHMDEmulationStatus\0", &UPDATE_HMD_EMULATION_STATUS),
 ];
 
-/// 18 functions + `CompatString`/`CompatValue` = the same 20 names the system
-/// dxgi.dll publishes.
-const TOTAL_EXPORTS: usize = EXPORTS.len() + 2;
-
-fn resolve(real: Handle) -> usize {
-    let mut resolved = 0usize;
-    for (name, slot) in EXPORTS {
+/// Resolve every forwarded name and report the real count plus the names the
+/// system DLL did not export. The two data exports below are our own stubs, so
+/// they are not part of this count.
+fn resolve(real: Handle) -> (usize, Vec<&'static str>) {
+    let mut found = [false; EXPORTS.len()];
+    let mut missing = Vec::new();
+    for (index, (name, slot)) in EXPORTS.into_iter().enumerate() {
         let address = unsafe { GetProcAddress(real, name.as_ptr()) } as usize;
         slot.store(address, Ordering::SeqCst);
-        if address != 0 {
-            resolved += 1;
+        found[index] = address != 0;
+        if address == 0 {
+            missing.push(export_name(name));
         }
     }
-    resolved + 2
+    (count_found(&found), missing)
+}
+
+/// The printable name of one `EXPORTS` entry (the table stores C strings).
+fn export_name(name: &'static [u8]) -> &'static str {
+    let name = name.strip_suffix(&[0]).unwrap_or(name);
+    std::str::from_utf8(name).unwrap_or("<invalid>")
+}
+
+/// How many names were found, from one flag per name. Pure so the log line can
+/// be tested without loading a DLL.
+fn count_found(found: &[bool]) -> usize {
+    found.iter().filter(|found| **found).count()
 }
 
 /// x64 Windows passes the first four integer/pointer arguments in RCX/RDX/R8/R9
@@ -519,7 +557,7 @@ pub unsafe extern "system" fn CompatValue() -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_dir_for, overlay_path};
+    use super::{count_found, export_name, load_dir_for, log_dir_for, overlay_path};
     use std::path::Path;
 
     #[test]
@@ -551,5 +589,44 @@ mod tests {
             path,
             Path::new(r"D:\Games\TestGame\steam_settings\load_dlls\shortcut_news_overlay.dll")
         );
+    }
+
+    #[test]
+    fn the_log_lives_next_to_the_overlay_that_was_chosen() {
+        // A proxy loaded from `_storage_` logs in the exe-side folder the
+        // overlay came from, never in a `_storage_\steam_settings` tree.
+        let game_dir = Path::new(r"D:\Games\TestGame\_storage_");
+        let load_dir = load_dir_for(game_dir);
+        let overlay = overlay_path(&load_dir, game_dir);
+        assert_eq!(
+            log_dir_for(&overlay, &load_dir),
+            Path::new(r"D:\Games\TestGame\steam_settings\load_dlls")
+        );
+        // The normal layout logs in the module's own `load_dlls`. The primary
+        // overlay has to exist for `overlay_path` to keep it, so this case uses
+        // a real throwaway folder.
+        let root = std::env::temp_dir().join(format!(
+            "shcut-news-loader-{}",
+            std::process::id()
+        ));
+        let game_dir = root.join("NormalGame");
+        let load_dir = load_dir_for(&game_dir);
+        std::fs::create_dir_all(&load_dir).unwrap();
+        std::fs::write(load_dir.join(super::OVERLAY_DLL), b"dll").unwrap();
+        let overlay = overlay_path(&load_dir, &game_dir);
+        assert_eq!(log_dir_for(&overlay, &load_dir), load_dir);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_resolve_report_counts_only_real_exports() {
+        assert_eq!((count_found(&[true; 18]), 18), (18, 18));
+        let mut found = [true; 18];
+        found[2] = false;
+        found[7] = false;
+        found[11] = false;
+        assert_eq!((count_found(&found), found.len()), (15, 18));
+        assert_eq!((count_found(&[false; 18]), 18), (0, 18));
+        assert_eq!(export_name(b"CreateDXGIFactory\0"), "CreateDXGIFactory");
     }
 }

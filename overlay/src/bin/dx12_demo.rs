@@ -9,32 +9,32 @@
 //! cargo run --release --bin dx12_demo -- <folder with overlay DLL and overlay.json>
 //! ```
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use common::{bump_test_seq, load_overlay, release, transition, wndproc};
 use windows::core::{w, Interface, Result};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12CreateDevice, ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue,
     ID3D12DescriptorHeap, ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource,
     D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_DESCRIPTOR_HEAP_DESC,
     D3D12_DESCRIPTOR_HEAP_FLAG_NONE, D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-    D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-    D3D12_RESOURCE_BARRIER_FLAG_NONE, D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
     D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
-    D3D12_RESOURCE_STATES, D3D12_RESOURCE_TRANSITION_BARRIER,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, IDXGIFactory2, IDXGISwapChain1, IDXGISwapChain3, DXGI_CREATE_FACTORY_FLAGS,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, PeekMessageW,
-    RegisterClassW, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SW_SHOW,
-    WINDOW_EX_STYLE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    CreateWindowExW, DispatchMessageW, GetClientRect, PeekMessageW, RegisterClassW, ShowWindow,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG, PM_REMOVE, SW_SHOW, WINDOW_EX_STYLE, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW,
 };
 
 const RUN_SECONDS: u64 = 40;
@@ -182,69 +182,4 @@ fn render_frame(
         queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
     }
     Ok(())
-}
-
-fn transition(
-    resource: &ID3D12Resource,
-    before: D3D12_RESOURCE_STATES,
-    after: D3D12_RESOURCE_STATES,
-) -> D3D12_RESOURCE_BARRIER {
-    D3D12_RESOURCE_BARRIER {
-        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-        Anonymous: D3D12_RESOURCE_BARRIER_0 {
-            Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-                pResource: std::mem::ManuallyDrop::new(Some(resource.clone())),
-                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-                StateBefore: before,
-                StateAfter: after,
-            }),
-        },
-    }
-}
-
-/// windows-rs hides the resource pointer of a barrier in a `ManuallyDrop`.
-fn release(barrier: &mut D3D12_RESOURCE_BARRIER) {
-    unsafe {
-        let mut inner = std::mem::ManuallyDrop::take(&mut barrier.Anonymous.Transition);
-        std::mem::ManuallyDrop::drop(&mut inner.pResource);
-    }
-}
-
-fn load_overlay(dir: &Path) {
-    let dll = dir.join("shortcut_news_overlay.dll");
-    let wide: Vec<u16> = dll
-        .as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
-    let handle = unsafe { LoadLibraryW(windows::core::PCWSTR(wide.as_ptr())) };
-    match handle {
-        Ok(_) => println!("overlay loaded from {}", dll.display()),
-        Err(error) => println!("overlay load failed: {error}"),
-    }
-}
-
-fn bump_test_seq(dir: &Path) {
-    let path = dir.join("overlay.json");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        println!("no overlay.json in {}", dir.display());
-        return;
-    };
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        println!("overlay.json is not valid JSON");
-        return;
-    };
-    let next = value.get("testSeq").and_then(|seq| seq.as_u64()).unwrap_or(0) + 1;
-    value["testSeq"] = serde_json::Value::from(next);
-    if let Ok(body) = serde_json::to_string_pretty(&value) {
-        if let Err(error) = std::fs::write(&path, body) {
-            println!("could not bump testSeq: {error}");
-        }
-    }
-}
-
-extern "system" fn wndproc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
