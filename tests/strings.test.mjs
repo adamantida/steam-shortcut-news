@@ -73,6 +73,8 @@ const SAMPLES = {
     versionUpdateBanner: ["27045800"],
     updateToastTitle: ["Game"],
     updateToastBuild: ["27045800"],
+    bulkOverlayProgress: ["install", 3, 12],
+    bulkOverlaySummary: ["install", 3, 1, 2, ["Game A", "Game B"]],
     toastQueued: [2],
 };
 
@@ -439,6 +441,54 @@ test("source labels keep brand names untranslated", () => {
     assert.equal(RU.sourceLabel(""), "локальное хранилище");
     assert.match(RU.local("GSE"), /GSE/);
     assert.doesNotMatch(RU.local("GSE"), /not Steam/);
+});
+
+test("bulk overlay actions cover every shortcut and keep the icons", () => {
+    // Every new key must exist in both tables, not only pass the parity check.
+    const keys = [
+        "bulkOverlayLabel",
+        "bulkOverlayDescription",
+        "bulkOverlayInstall",
+        "bulkOverlayRemove",
+        "bulkOverlayConfirmRemove",
+        "bulkOverlayNoLibrary",
+    ];
+    for (const key of keys) {
+        assert.ok(Object.prototype.hasOwnProperty.call(EN, key), "EN is missing " + key);
+        assert.ok(Object.prototype.hasOwnProperty.call(RU, key), "RU is missing " + key);
+        assert.notEqual(EN[key], RU[key], key + " must be translated");
+    }
+    // Removing must say the downloaded icons survive, or the copy is not honest.
+    assert.match(EN.bulkOverlayDescription, /icon/i);
+    assert.match(RU.bulkOverlayDescription, /значк/i);
+
+    // The live line: a normal case in both languages.
+    assert.equal(EN.bulkOverlayProgress("install", 3, 12), "Installing 3 of 12…");
+    assert.equal(EN.bulkOverlayProgress("remove", 3, 12), "Removing 3 of 12…");
+    assert.equal(RU.bulkOverlayProgress("install", 3, 12), "Установка: 3 из 12…");
+    assert.equal(RU.bulkOverlayProgress("remove", 3, 12), "Удаление: 3 из 12…");
+    // 0/0 means the run has not counted yet: no misleading "0 of 0" line.
+    assert.equal(EN.bulkOverlayProgress("install", 0, 0), "Installing…");
+    assert.equal(RU.bulkOverlayProgress("remove", 0, 0), "Удаление…");
+    assert.doesNotMatch(EN.bulkOverlayProgress("install", 0, 0), /0 of 0/);
+    assert.doesNotMatch(RU.bulkOverlayProgress("install", 0, 0), /0 из 0/);
+
+    // The summary counts done/skipped/failed and names the first failures.
+    assert.equal(
+        EN.bulkOverlaySummary("install", 3, 1, 2, ["Game A", "Game B"]),
+        "3 installed, 1 skipped, 2 failed (Game A, Game B).",
+    );
+    assert.equal(EN.bulkOverlaySummary("remove", 2, 0, 0, []), "2 removed, 0 skipped, 0 failed.");
+    assert.equal(
+        RU.bulkOverlaySummary("install", 3, 1, 2, ["Игра"]),
+        "Установлено: 3, пропущено: 1, не удалось: 2 (Игра).",
+    );
+    assert.equal(RU.bulkOverlaySummary("remove", 0, 0, 0, []), "Удалено: 0, пропущено: 0, не удалось: 0.");
+    // A clean run must not leave an empty pair of parentheses behind.
+    assert.doesNotMatch(EN.bulkOverlaySummary("install", 3, 0, 0, []), /\(/);
+    assert.doesNotMatch(RU.bulkOverlaySummary("remove", 3, 0, 0, []), /\(/);
+    // Junk counts are clamped, never printed as NaN.
+    assert.equal(EN.bulkOverlaySummary("install", Number.NaN, -1, 0, []), "0 installed, 0 skipped, 0 failed.");
 });
 
 

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.9-e4a74a?style=flat-square" alt="Release 0.9.9"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.10-e4a74a?style=flat-square" alt="Release 0.9.10"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -98,10 +98,13 @@ If you no longer have the repository, delete the plugin folder and, if you want,
 | Read local emulator stores | Read progress from GSE, Goldberg, RUNE, CODEX and OnlineFix. Read-only. | on |
 | Achievement toasts | Show a client toast when a watched store earns something while the shortcut page is open. | on |
 | Sound in the Steam window | Play the notification sound with that toast, and in the overlay. The settings list every `.wav` in `%APPDATA%\shcut-news\sounds`; the plugin ships a few presets, and a file you drop in appears in the list. One choice applies to every game. | on |
+| Overlay in every game | Install or remove the in-game overlay for every shortcut at once, with a progress line and a summary. Removing keeps the downloaded achievement icons, so a reinstall does not download them again. | — |
 | Clear cache | Drop the backend HTTP cache and the resolver's in-memory caches. | — |
 | Reset emulator fixes / game matches / settings | Forget the per-game decisions, the stored AppID mappings or every setting. | — |
 
 Per-game overrides live on the full page: any shortcut can be pointed at a Steam AppID by hand, with a warning when the AppID is a DLC or a non-game app.
+
+After a plugin update the overlay DLL in each game folder is stale. Settings → **Overlay in every game** refreshes them in one go: **Remove from every game** deletes the overlay DLL, `overlay.json` and a `dxgi.dll` the plugin placed, but keeps `icons\` and `icons.json`; **Install in every game** then copies the current DLL back and reuses those icons. Shortcuts without a matched Steam AppID are skipped and counted in the summary.
 
 The **Updates** tab shows the SteamDB build feed for the matched Steam game (build number and date) and falls back to Steam's own news feed, saying which source it used, when SteamDB refuses or is offline. **Your version** can be typed by hand — a label like `1.2.3` — and saving it also records the latest build, so a newer build adds a dot to the tab and raises one notification. Shortcuts without a Steam match keep the manual label only.
 

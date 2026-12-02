@@ -1862,23 +1862,28 @@ function overlay_remove(payload)
     delete_file(path_join(load_dir, "shortcut_news_overlay.dll"))
     delete_file(path_join(load_dir, "notification.wav"))
     delete_file(path_join(load_dir, "overlay.json"))
-    delete_file(overlay_icons_manifest_path(load_dir))
-    local icons_dir = overlay_icons_dir(load_dir)
-    if path_exists(icons_dir) and type(fs.list_recursive) == "function" then
-        local called, entries = pcall(fs.list_recursive, icons_dir)
-        if called and type(entries) == "table" then
-            for _, entry in ipairs(entries) do
-                local path = type(entry) == "table" and entry.path or entry
-                if type(path) == "string" and path ~= "" then
-                    delete_file(path)
+    -- A bulk refresh keeps the downloaded icons: they are per achievement, and
+    -- re-downloading them is the expensive part of a reinstall.
+    local icons_kept = request.keepIcons == true
+    if not icons_kept then
+        delete_file(overlay_icons_manifest_path(load_dir))
+        local icons_dir = overlay_icons_dir(load_dir)
+        if path_exists(icons_dir) and type(fs.list_recursive) == "function" then
+            local called, entries = pcall(fs.list_recursive, icons_dir)
+            if called and type(entries) == "table" then
+                for _, entry in ipairs(entries) do
+                    local path = type(entry) == "table" and entry.path or entry
+                    if type(path) == "string" and path ~= "" then
+                        delete_file(path)
+                    end
                 end
             end
         end
+        if path_exists(icons_dir) and type(fs.remove) == "function" then
+            pcall(fs.remove, icons_dir)
+        end
     end
-    if path_exists(icons_dir) and type(fs.remove) == "function" then
-        pcall(fs.remove, icons_dir)
-    end
-    return json.encode({ ok = true, loaderRemoved = loader_removed })
+    return json.encode({ ok = true, loaderRemoved = loader_removed, iconsKept = icons_kept })
 end
 
 ---Ask a running overlay to show a test toast by flipping demo=true in its config.

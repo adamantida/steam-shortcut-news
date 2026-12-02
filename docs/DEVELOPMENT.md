@@ -129,6 +129,7 @@ changing often.
 - checks that plain HTTP URLs and hosts outside the whitelist are refused before
   `http.get` is called, and that a whitelisted endpoint is allowed;
 - runs `tests/lua/backend_test.lua` (negative and per-key HTTP cache, eviction,
+  the bulk `keepIcons` removal,
   store file times, account context, probe, `test_emulator_dll_ownership`, `io`
   fallback, a byte-exact overlay DLL copy, a failed handle write and a failed
   flush, a short read, a version-only folder under the no-`fs.list_recursive`

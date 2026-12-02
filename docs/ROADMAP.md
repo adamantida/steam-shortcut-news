@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.9
+## Current: 0.9.10
+
+0.9.10 adds bulk overlay actions to the settings panel: **Install in every
+game** and **Remove from every game** walk the shortcut list, show progress and
+end with a summary. The bulk remove keeps the downloaded achievement icons
+(`icons\` and `icons.json`), so a reinstall after a plugin update does not
+download them again; it still removes the overlay DLL, `overlay.json` and a
+`dxgi.dll` the plugin placed. The per-game remove in the panel keeps deleting
+the icons, and install skips shortcuts without a matched Steam AppID.
+
+## Previous: 0.9.9
 
 0.9.9 is a patch after the audit: the loader no longer creates a
 `steam_settings\load_dlls` tree beside the game folder when the overlay is

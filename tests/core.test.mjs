@@ -960,6 +960,58 @@ test("installOverlay reports the dxgi loader", async () => {
     resetCallables();
 });
 
+test("removeOverlayEverywhere keeps the icons and counts every game", async () => {
+    const bulk = exported(overlay, "removeOverlayEverywhere");
+    const calls = [];
+    setCallable("overlay_remove", async (args) => {
+        calls.push(JSON.parse(args.payload));
+        return JSON.stringify({ ok: true, iconsKept: true });
+    });
+    const progress = [];
+    const result = await bulk(
+        [
+            { appid: 1, name: "A", exePath: "C:/a/A.exe", steamAppId: 10 },
+            { appid: 2, name: "B", exePath: "", steamAppId: 20 },
+            { appid: 3, name: "C", exePath: "C:/c/C.exe", steamAppId: null },
+        ],
+        (done, total) => progress.push([done, total]),
+    );
+    assert.equal(result.done, 2);
+    assert.equal(result.skipped, 1);
+    assert.equal(result.failed, 0);
+    assert.deepEqual(calls.map((call) => call.exePath), ["C:/a/A.exe", "C:/c/C.exe"]);
+    assert.ok(calls.every((call) => call.keepIcons === true), "the bulk remove keeps the icons");
+    assert.deepEqual(progress, [[1, 3], [2, 3], [3, 3]]);
+    resetCallables();
+});
+
+test("installOverlayEverywhere skips unmatched shortcuts and counts failures", async () => {
+    const bulk = exported(overlay, "installOverlayEverywhere");
+    const payloads = [];
+    setCallable("overlay_install", async (args) => {
+        const payload = JSON.parse(args.payload);
+        payloads.push(payload);
+        return JSON.stringify({ ok: payload.appid !== 3, gseExperimental: false });
+    });
+    const result = await bulk(
+        [
+            { appid: 1, name: "A", exePath: "C:/a/A.exe", steamAppId: 10 },
+            { appid: 2, name: "B", exePath: "C:/b/B.exe", steamAppId: null },
+            { appid: 3, name: "C", exePath: "C:/c/C.exe", steamAppId: 30 },
+        ],
+        { language: "russian", sound: false },
+    );
+    assert.equal(result.done, 1);
+    assert.equal(result.skipped, 1);
+    assert.equal(result.failed, 1);
+    assert.deepEqual(result.reasons, ["C"]);
+    assert.deepEqual(payloads.map((payload) => payload.appid), [1, 3]);
+    assert.equal(payloads[0].gameName, "A");
+    assert.equal(payloads[0].language, "russian");
+    assert.equal(payloads[0].sound, false);
+    resetCallables();
+});
+
 test("overlayStatus normalizes the renderer and save stores", async () => {
     const overlayStatus = exported(overlay, "overlayStatus");
     setCallable("overlay_status", async () =>
