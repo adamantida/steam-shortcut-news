@@ -1,4 +1,5 @@
 /** Shared domain types and pure helpers. No Steam globals, no side effects. */
+import { decodeEntities } from "./rss";
 
 /** Steam's app_type for a non-Steam shortcut. */
 export const SHORTCUT_APP_TYPE = 1073741824;
@@ -266,25 +267,6 @@ export function scoreName(query: string, candidate: string): number {
     return Math.max(0, Math.min(100, score));
 }
 
-/** Best candidate above a threshold, or null when nothing is convincing. */
-export function pickBestMatch(query: string, items: StoreSearchItem[]): StoreSearchItem | null {
-    let best: StoreSearchItem | null = null;
-    let bestScore = 0;
-
-    for (const item of items) {
-        if (item.type !== "app") {
-            continue;
-        }
-        const score = scoreName(query, item.name);
-        if (score > bestScore) {
-            best = item;
-            bestScore = score;
-        }
-    }
-
-    return bestScore >= 60 ? best : null;
-}
-
 /** Merge store searches without duplicate AppIDs; earlier entries win. */
 export function mergeStoreResults(primary: StoreSearchItem[], secondary: StoreSearchItem[]): StoreSearchItem[] {
     const seen = new Set<number>();
@@ -299,33 +281,6 @@ export function mergeStoreResults(primary: StoreSearchItem[], secondary: StoreSe
     }
 
     return merged;
-}
-
-const ENTITIES: Record<string, string> = {
-    nbsp: " ",
-    amp: "&",
-    quot: '"',
-    apos: "'",
-    lt: "<",
-    gt: ">",
-};
-
-function decodeEntities(value: string): string {
-    return value.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (match, code: string) => {
-        if (code.startsWith("#")) {
-            const isHex = code[1]?.toLowerCase() === "x";
-            const parsed = Number.parseInt(isHex ? code.slice(2) : code.slice(1), isHex ? 16 : 10);
-            if (Number.isFinite(parsed) && parsed > 0 && parsed <= 0x10ffff) {
-                try {
-                    return String.fromCodePoint(parsed);
-                } catch {
-                    return match;
-                }
-            }
-            return match;
-        }
-        return ENTITIES[code.toLowerCase()] ?? match;
-    });
 }
 
 /**

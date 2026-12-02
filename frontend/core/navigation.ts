@@ -32,12 +32,6 @@ export function openExternal(url: string): void {
     }
 }
 
-export function openStorePage(steamAppId: number): void {
-    if (Number.isSafeInteger(steamAppId) && steamAppId > 0) {
-        openExternal("https://store.steampowered.com/app/" + String(steamAppId));
-    }
-}
-
 export function navigateTo(route: string): void {
     try {
         Navigation.Navigate(route);

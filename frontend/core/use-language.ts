@@ -21,9 +21,12 @@ function loadClientLanguageOnce(): Promise<string> {
     return languagePromise;
 }
 
-/** The cached client-language promise, for callers that are not components. */
-export function loadClientLanguage(): Promise<string> {
-    return loadClientLanguageOnce();
+/**
+ * Forget the shared answer so the next mount asks Steam for the language again.
+ * The settings panel calls this after the player changes the client language.
+ */
+export function resetClientLanguage(): void {
+    languagePromise = null;
 }
 
 /** The Steam client language, with the synchronous detection as the first paint. */

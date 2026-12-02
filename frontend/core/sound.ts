@@ -7,6 +7,7 @@
  * validates bytes, so a new preset is just a file in that folder.
  */
 import { sound_get, sound_list, sound_select } from "./backend";
+import { asNumber, asText, parseObject } from "./json";
 
 /** The preset every install ships with; "restore default" selects it. */
 export const DEFAULT_SOUND_NAME = "default.wav";
@@ -32,23 +33,6 @@ export type SoundSelectResult = {
     selected: string;
     reason?: string;
 };
-
-function asText(value: unknown): string {
-    return typeof value === "string" ? value : "";
-}
-
-function asNumber(value: unknown): number {
-    return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
-}
-
-function parse(value: unknown): Record<string, unknown> | null {
-    try {
-        const raw = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
-        return raw !== null && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
-    } catch {
-        return null;
-    }
-}
 
 /**
  * A bare file name from the sounds folder. A list entry with a path separator,
@@ -76,7 +60,7 @@ function emptyList(reason: string): SoundListResult {
 /** The sounds folder, what is in it and which one is selected. */
 export async function soundList(): Promise<SoundListResult> {
     try {
-        const answer = parse(await Promise.resolve(sound_list({ payload: "{}" })));
+        const answer = parseObject(await Promise.resolve(sound_list({ payload: "{}" })));
         if (!answer) {
             return emptyList("invalid-answer");
         }
@@ -121,7 +105,7 @@ export async function selectSound(name: string): Promise<SoundSelectResult> {
         return { ok: false, selected: "", reason: "invalid-name" };
     }
     try {
-        const answer = parse(
+        const answer = parseObject(
             await Promise.resolve(sound_select({ payload: JSON.stringify({ name: value }) })),
         );
         if (!answer) {
@@ -149,7 +133,7 @@ type SoundDataResult = {
 async function soundData(name: string): Promise<SoundDataResult> {
     try {
         const payload = name ? { name } : {};
-        const answer = parse(
+        const answer = parseObject(
             await Promise.resolve(sound_get({ payload: JSON.stringify(payload) })),
         );
         if (!answer) {
