@@ -60,7 +60,7 @@ imported too. Current files:
 | `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |
 | `tests/rss.test.mjs` | The SteamDB feed parser: entities, RFC-822 dates, `build#<id>`, broken/empty XML, limit |
 | `tests/loader.test.mjs` | The loader itself: every module with runtime imports resolves and keeps its exports |
-| `tests/docs.test.mjs` | Doc guards: the callable surface against `backend/main.lua`, the `frontend/core` map, the test-suite map and the README release badge |
+| `tests/docs.test.mjs` | Doc guards: the callable surface against `backend/main.lua`, the `frontend/core` map, the test-suite map, the README release badge, the installer's Node/lockfile policy and the shipped sound presets |
 
 #### The loader and its stubs
 
@@ -175,7 +175,8 @@ pnpm run dev     # development bundle
 pnpm run build   # production bundle into .millennium/Dist/index.js
 ```
 
-The installer builds, stages and swaps the plugin folder:
+The installer runs `pnpm install --frozen-lockfile`, builds, stages and swaps
+the plugin folder:
 
 ```bash
 install.cmd
@@ -234,7 +235,9 @@ and the reload button in this Millennium build fails with
 The installer copies `overlay\shortcut_news_overlay.dll`, `overlay\dxgi.dll`
 and every `overlay\sounds\*.wav` preset when they exist; build the DLLs first and
 copy them into `overlay\` (see above). A missing `dxgi.dll` only means
-RUNE/CODEX games will not get the in-game overlay.
+RUNE/CODEX games will not get the in-game overlay, and a missing
+`overlay\sounds` folder still installs the overlay; the toast is silent until a
+preset is added.
 
 ## In-game overlay
 
@@ -306,7 +309,8 @@ overlay/target/release/overlay_demo.exe         # D3D11 toast
 ```
 
 Logs: `overlay.log` and `overlay-loader.log` next to the overlay DLL. Expect
-`start system=`, `resolved=20/20`, `overlay loaded` from the loader, and
+`start system=`, `resolved=18/18` (plus `missing=<names>` when the system DLL
+lacks exports), `overlay loaded` from the loader, and
 `flip swapchain ready`, `present hooks installed`, `dx12: backend ready` from a
 DX12 game.
 
@@ -420,7 +424,11 @@ rays are visible without a game.
 Verify on the demo binaries, not in a game: copy the built DLL into `build/demo`,
 start `overlay_demo.exe build/demo` (D3D11) or `dx12_demo.exe build/demo`
 (D3D12), and capture a burst around the test toast (12 s / 8 s after start, then
-every 6 s):
+every 6 s).
+
+The capture helpers below are local-only: they live in the gitignored `build/`
+on the maintainer's machine and are not committed, so a clone cannot run them.
+The screenshots they produce are review material, not tests.
 
 ```powershell
 build/capture-burst.ps1 -Title "Shortcut News overlay demo" -OutDir build/frames -Count 30 -IntervalMs 50 -DelayMs 500
@@ -594,7 +602,8 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
    both use the same `draw_toasts()`. Compare the card with
    `assets/readme/in-game-toast.jpg`; the shadow must be soft, not a hard
    plate, and must not touch the screen edge.
-5. Steam captures: `build/capture-window.ps1 -Title "Steam" -Out <file>` plus
+5. Steam captures (the same local-only helpers in `build/`, not committed):
+   `build/capture-window.ps1 -Title "Steam" -Out <file>` plus
    `build/ui-click.ps1 -X <x> -Y <y>` to move around the client.
 
 ## CI
@@ -616,8 +625,9 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
    `pnpm test`, a Lua syntax check with LuaJIT, `pnpm test:lua`,
    `pnpm run typecheck` and `pnpm run build`, then packages
    `build/steam-shortcut-news.zip` with `plugin.json`, `LICENSE`, `README.md`,
-   `backend/`, `.millennium/Dist/` and `overlay/`, verifies every required
-   entry and the single top-level folder, and uploads the plugin artifact.
+   `backend/`, `.millennium/` and `overlay/`, verifies every required
+   entry (including every `overlay/sounds/*.wav` preset) and the single
+   top-level folder, and uploads the plugin artifact.
 3. **release** (ubuntu-latest, `needs: build`, tag-only via
    `startsWith(github.ref, 'refs/tags/v')`): the only job with `contents: write`;
    it checks out the tag, resolves `docs/releases/<version>.md`, fails when that

@@ -114,7 +114,8 @@ if ($PurgeData -and (-not $Uninstall)) {
 function Invoke-Pnpm {
     param(
         [string[]]$Arguments,
-        [string]$What
+        [string]$What,
+        [string]$Hint = ''
     )
 
     Write-Step $What
@@ -136,7 +137,11 @@ function Invoke-Pnpm {
         if ([string]::IsNullOrEmpty($message)) {
             $message = "pnpm exited with code $code"
         }
-        Fail "$What failed: $message. Nothing was installed."
+        $hintText = ''
+        if (-not [string]::IsNullOrEmpty($Hint)) {
+            $hintText = " $Hint"
+        }
+        Fail "$What failed: $message.$hintText Nothing was installed."
     }
 }
 
@@ -632,7 +637,7 @@ if (-not (Test-Path -LiteralPath $millenniumDir -PathType Container)) {
 
 $pnpmCommand = Get-Command pnpm -ErrorAction SilentlyContinue
 if (-not $pnpmCommand) {
-    Fail "pnpm was not found. Install Node.js 22 or newer, then run 'npm install -g pnpm'. If you use Corepack, run 'corepack enable pnpm' instead. The plugin was not installed."
+    Fail "pnpm was not found. Install Node.js 24 or newer, then run 'npm install -g pnpm'. If you use Corepack, run 'corepack enable pnpm' instead. The plugin was not installed."
 }
 
 $pnpm = $pnpmCommand.Source
@@ -641,11 +646,11 @@ if ([string]::IsNullOrEmpty($pnpm)) {
 }
 
 if ($script:DryRunMode) {
-    Write-Step 'Building the plugin (pnpm install, pnpm run build)'
-    Write-Planned "run 'pnpm install'"
+    Write-Step 'Building the plugin (pnpm install --frozen-lockfile, pnpm run build)'
+    Write-Planned "run 'pnpm install --frozen-lockfile'"
     Write-Planned "run 'pnpm run build'"
 } else {
-    Invoke-Pnpm -Arguments @('install') -What 'Installing dependencies (pnpm install)'
+    Invoke-Pnpm -Arguments @('install', '--frozen-lockfile') -What 'Installing dependencies (pnpm install --frozen-lockfile)' -Hint "If pnpm reports the lockfile is out of date, run 'pnpm install' in the repository and commit pnpm-lock.yaml."
     Invoke-Pnpm -Arguments @('run', 'build') -What 'Building the plugin (pnpm run build)'
 }
 
@@ -695,23 +700,32 @@ foreach ($item in $items) {
 
 # The overlay folder ships the built DLLs and the bundled sound presets; the Rust
 # source and cargo target directory must not be copied into the Steam plugin.
+# The overlay does not need the presets: a missing sound only means silence, so
+# the DLLs are copied even when overlay\sounds has no .wav file.
 $overlaySource = Join-Path $SourceRoot 'overlay'
 $overlayDll = Join-Path $overlaySource 'shortcut_news_overlay.dll'
 $overlayLoader = Join-Path $overlaySource 'dxgi.dll'
 $overlaySounds = Join-Path $overlaySource 'sounds'
 $soundPresets = @(Get-ChildItem -LiteralPath $overlaySounds -Filter '*.wav' -File -ErrorAction SilentlyContinue)
-if ((Test-Path -LiteralPath $overlayDll -PathType Leaf) -and ($soundPresets.Count -gt 0)) {
+if (Test-Path -LiteralPath $overlayDll -PathType Leaf) {
     $overlayStage = Join-Path $stageDir 'overlay'
-    $soundStage = Join-Path $overlayStage 'sounds'
-    New-InstallDirectory -Path $soundStage
+    New-InstallDirectory -Path $overlayStage
     Copy-InstallItem -From $overlayDll -To $overlayStage -Label 'overlay\shortcut_news_overlay.dll' -Quiet
-    foreach ($preset in $soundPresets) {
-        Copy-InstallItem -From $preset.FullName -To $soundStage -Label ("overlay\sounds\" + $preset.Name) -Quiet
+    if ($soundPresets.Count -gt 0) {
+        $soundStage = Join-Path $overlayStage 'sounds'
+        New-InstallDirectory -Path $soundStage
+        foreach ($preset in $soundPresets) {
+            Copy-InstallItem -From $preset.FullName -To $soundStage -Label ("overlay\sounds\" + $preset.Name) -Quiet
+        }
     }
     if (Test-Path -LiteralPath $overlayLoader -PathType Leaf) {
         Copy-InstallItem -From $overlayLoader -To $overlayStage -Label 'overlay\dxgi.dll' -Quiet
         if (-not $script:DryRunMode) {
-            Write-Host "  copied overlay (overlay DLL, dxgi loader and $($soundPresets.Count) sounds)"
+            if ($soundPresets.Count -gt 0) {
+                Write-Host "  copied overlay (overlay DLL, dxgi loader and $($soundPresets.Count) sounds)"
+            } else {
+                Write-Host '  copied overlay (overlay DLL and dxgi loader) without sound presets; the toast will be silent' -ForegroundColor Yellow
+            }
         }
     } else {
         Write-Host '  WARNING: overlay\dxgi.dll is missing, so RUNE/CODEX games will not get the in-game overlay.' -ForegroundColor Yellow
@@ -719,14 +733,9 @@ if ((Test-Path -LiteralPath $overlayDll -PathType Leaf) -and ($soundPresets.Coun
         Write-Host '           then copy overlay\target\release\dxgi.dll into overlay\.'
     }
 } else {
-    if (-not (Test-Path -LiteralPath $overlayDll -PathType Leaf)) {
-        Write-Host "  skip overlay: '$overlayDll' is missing, so the in-game overlay is not installed." -ForegroundColor DarkGray
-        Write-Host '  Build it with: cargo build --workspace --manifest-path overlay/Cargo.toml --release' -ForegroundColor DarkGray
-        Write-Host '  then copy overlay\target\release\shortcut_news_overlay.dll and dxgi.dll into overlay\.' -ForegroundColor DarkGray
-    } else {
-        Write-Host "  skip overlay: '$overlaySounds' has no .wav presets, so the in-game overlay is not installed." -ForegroundColor DarkGray
-        Write-Host '  Restore overlay\sounds\*.wav (or copy them from the release zip) and run the installer again.' -ForegroundColor DarkGray
-    }
+    Write-Host "  skip overlay: '$overlayDll' is missing, so the in-game overlay is not installed." -ForegroundColor DarkGray
+    Write-Host '  Build it with: cargo build --workspace --manifest-path overlay/Cargo.toml --release' -ForegroundColor DarkGray
+    Write-Host '  then copy overlay\target\release\shortcut_news_overlay.dll and dxgi.dll into overlay\.' -ForegroundColor DarkGray
 }
 
 Write-Step 'Checking the staged files'

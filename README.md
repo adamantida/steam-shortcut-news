@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.7-e4a74a?style=flat-square" alt="Release 0.9.7"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.8-e4a74a?style=flat-square" alt="Release 0.9.8"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -69,7 +69,7 @@ install.cmd
 
 Without those two files the plugin still installs, but only the Steam-window toast works; the installer names the file it skipped.
 
-The installer runs `pnpm install`, builds the bundle, stages it in `%TEMP%` and swaps it into `millennium/plugins/steam-shortcut-news` with two renames on the Steam volume. Before the swap it copies the previous install to `%APPDATA%\shcut-news\backup\<version>`; a failed swap restores the install from the `.scn-old` rollback folder (or from that copy) and removes the working copies. It refuses to start when `millennium/plugins` already holds more than one `steam-shortcut-news*` folder, because two copies make Steam fail to start.
+The installer runs `pnpm install --frozen-lockfile`, builds the bundle, stages it in `%TEMP%` and swaps it into `millennium/plugins/steam-shortcut-news` with two renames on the Steam volume. Before the swap it copies the previous install to `%APPDATA%\shcut-news\backup\<version>`; a failed swap restores the install from the `.scn-old` rollback folder (or from that copy) and removes the working copies. It refuses to start when `millennium/plugins` already holds more than one `steam-shortcut-news*` folder, because two copies make Steam fail to start.
 
 `install.cmd -DryRun` prints every path and action without changing anything. A Steam restart is required. To install by hand, copy `plugin.json`, `backend\`, `.millennium\` and (for in-game toasts) `overlay\` into that folder and restart Steam. Options are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
@@ -109,7 +109,7 @@ The API key is kept in the Steam client's local storage — the same place steam
 
 The plugin keeps its own data in `%APPDATA%\shcut-news`: the sound library and the active choice, a registry of installed games, and per-game copies of achievement progress and the saved version. Settings → **Plugin data** shows the folder, the size and every game, and can clear the copies. Removing the overlay from a game never deletes them, and the panel falls back to the copy (marked "plugin copy") when the emulator store is empty; **Restore to Goldberg** writes it back.
 
-The sound library is a plain folder: `%APPDATA%\shcut-news\sounds`. The plugin seeds it with a few presets on first run; drop any `.wav` you like in there, press **Обновить список** and pick it. The overlay and the Steam-window toast read the same file, so one choice covers every game — nothing is copied into a game folder.
+The sound library is a plain folder: `%APPDATA%\shcut-news\sounds`. The plugin seeds it with a few presets on first run; drop any `.wav` you like in there, press **Refresh list** and pick it. The overlay and the Steam-window toast read the same file, so one choice covers every game — nothing is copied into a game folder.
 
 ## Limits
 

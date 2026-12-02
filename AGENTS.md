@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.7 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.8 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -84,7 +84,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/sound.test.mjs` | WAV validation and the sound callable answers |
 | `tests/rss.test.mjs` | The SteamDB feed parser: entities, RFC-822 dates, `build#<id>`, broken/empty XML, limit |
 | `tests/loader.test.mjs` | Proves the TS test loader resolves every module with runtime imports |
-| `tests/docs.test.mjs` | Doc guards: callable surface, `frontend/core` map, test-suite map, README release badge |
+| `tests/docs.test.mjs` | Doc guards: callable surface, `frontend/core` map, test-suite map, README release badge, installer toolchain, shipped sound presets |
 | `tests/helpers/` | `register.mjs`, `ts-resolver.mjs`, `setup.mjs`, `steambrew-stub.mjs`, `react-stub.mjs` |
 | `tests/lua/run.lua` | Byte-compiles every backend module, whitelist checks, wires the two Lua suites |
 | `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules (cache, eviction, probe, context, io fallback, callable guards, atomic store write, GSE ini edit) |
@@ -169,7 +169,7 @@ Run from the repository root unless noted.
 | Installer syntax | `powershell -NoProfile -Command "$errors=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'install.ps1'),[ref]$null,[ref]$errors); if ($errors.Count) { foreach ($e in $errors) { Write-Host $e.Message }; exit 1 }"` |
 | Installer smoke check | `install.ps1 -DryRun` and `install.ps1 -Uninstall -DryRun` from PowerShell (`install.cmd` forwards both) — print every path and action, change nothing, work while Steam is open |
 | Version consistency | `package.json`, `plugin.json`, the `backend/steam.lua` UA and the `README.md` release badge (text and alt text) must all say the tag version |
-| Documentation guards | `node --test tests/docs.test.mjs` (also run by `pnpm test`) — callable surface, `frontend/core` map, test-suite map, README badge |
+| Documentation guards | `node --test tests/docs.test.mjs` (also run by `pnpm test`) — callable surface, `frontend/core` map, test-suite map, README badge, installer toolchain, shipped sound presets |
 
 Environment notes: Node 24+ (CI uses 24; Node 26 prints a harmless
 `DEP0205` warning), pnpm 12, Lua 5.1/LuaJIT, stable Rust with the MSVC target.
@@ -431,7 +431,8 @@ is small enough that a wrong parallel split costs more than it saves.
    `docs/releases/<version>.md` as the release body; check it with
    `gh release view vX.Y.Z`.
 7. Verify the release zip contains `overlay/shortcut_news_overlay.dll`,
-   `overlay/dxgi.dll`, `overlay/sounds/default.wav`, `backend/main.lua`,
+   `overlay/dxgi.dll`, every `overlay/sounds/*.wav` preset (`default.wav`,
+   `mathwave.wav`, `mathwave-2.wav`), `backend/main.lua`,
    `.millennium/Dist/index.js`, `README.md` and `LICENSE`.
 8. Restore any game folder you tested in.
 

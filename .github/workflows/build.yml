@@ -238,10 +238,11 @@ jobs:
           set -euo pipefail
           package_root="build/package/steam-shortcut-news"
           rm -rf build/package build/steam-shortcut-news.zip
-          mkdir -p "$package_root/.millennium/Dist" "$package_root/overlay"
+          mkdir -p "$package_root/overlay"
           cp plugin.json LICENSE README.md "$package_root/"
           cp -R backend "$package_root/"
-          cp -R .millennium/Dist/. "$package_root/.millennium/Dist/"
+          # The same tree install.ps1 copies: the whole .millennium folder.
+          cp -R .millennium "$package_root/"
           cp overlay-dist/shortcut_news_overlay.dll overlay-dist/dxgi.dll "$package_root/overlay/"
           cp -R overlay-dist/sounds "$package_root/overlay/"
           # Zip the folder from build/package, so the archive contains steam-shortcut-news/ at its root.
@@ -263,7 +264,9 @@ jobs:
             steam-shortcut-news/.millennium/Dist/index.js \
             steam-shortcut-news/overlay/shortcut_news_overlay.dll \
             steam-shortcut-news/overlay/dxgi.dll \
-            steam-shortcut-news/overlay/sounds/default.wav
+            steam-shortcut-news/overlay/sounds/default.wav \
+            steam-shortcut-news/overlay/sounds/mathwave.wav \
+            steam-shortcut-news/overlay/sounds/mathwave-2.wav
           do
             if ! grep -qxF "$required" <<< "$entries"; then
               echo "::error::$archive is missing $required"
@@ -280,7 +283,7 @@ jobs:
             grep -v '^steam-shortcut-news/' <<< "$entries"
             exit 1
           fi
-          echo "Archive layout ok: one steam-shortcut-news/ folder with plugin.json, LICENSE, README.md, backend/ and .millennium/Dist/"
+          echo "Archive layout ok: one steam-shortcut-news/ folder with plugin.json, LICENSE, README.md, backend/, .millennium/ and every overlay sound preset"
 
       - name: Upload the plugin artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

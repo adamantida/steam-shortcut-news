@@ -43,6 +43,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `components/error-boundary.tsx` | Keeps a render error from taking down the Steam page |
 | `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads |
 | `core/errors.ts` | `ApiFailure` kinds and redacted messages shared by api, resolve and the UI |
+| `core/json.ts` | Neutral accessors for bridge answers: `parseObject`, `asText`, `asNumber`, `asBool` |
 | `core/backend.ts` | `callable(...)` bindings for the Lua methods; every call is bounded (15 s default, 25 s for `api_get`/`emulator_stamp`/`read_emulator_achievements`, 60 s for writes, trailing per-call override) |
 | `core/plugin-data.ts` | Typed bindings for `data_status`/`data_clear`/`data_restore` |
 | `core/sound.ts` | Sound library: list, select, base64 fetch for the client toast |
@@ -480,6 +481,9 @@ in-process renderer. It is installed per game from the achievements panel.
   `CreateRenderTargetView` or `EndDraw` answers `D2DERR_RECREATE_TARGET`,
   `DXGI_ERROR_DEVICE_REMOVED` or `DXGI_ERROR_DEVICE_RESET`; any other error
   only logs, so a transient failure cannot thrash the D2D device.
+- The D3D11 path draws into the current back buffer (`GetCurrentBackBufferIndex`,
+  then the present counter modulo the buffer count, then 0), which is what a
+  flip-model D3D11 chain presents from.
 - The D3D12 renderer borrows the device from the back buffer it is about to draw
   on (`GetDevice`) and never calls `D3D12CreateDevice`; it learns the game's own
   direct queue from an `ExecuteCommandLists` detour and submits one command
