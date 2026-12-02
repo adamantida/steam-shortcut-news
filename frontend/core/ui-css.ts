@@ -6,8 +6,8 @@ import {
     GOLD_BACKGROUND,
     HEADING,
     SUMMARY_GRADIENT,
+    MUTED,
     SURFACE,
-    SURFACE_DEEP,
     SURFACE_GLASS,
     SURFACE_STRONG,
     TEXT,
@@ -180,44 +180,20 @@ export const UI_CSS = `
 }
 .scn-shelf::-webkit-scrollbar { display: none; }
 
-.scn-media-row {
-    display: flex;
-    gap: 8px;
-    min-width: 0;
-    contain: inline-size;
-    overflow-x: auto;
-    padding-bottom: 4px;
-    scrollbar-width: none;
+.scn-news-list,
+.scn-news-list * {
+    /* The borrowed placeholder centers its text; the list is its own layout. */
+    text-align: left !important;
 }
-.scn-media-row::-webkit-scrollbar { display: none; }
 
-.scn-media-tile {
-    position: relative;
-    flex-shrink: 0;
-    overflow: hidden;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    background: ${SURFACE_DEEP};
-    cursor: pointer;
-}
-.scn-media-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.scn-media-tile:focus-visible { outline: 2px solid ${ACCENT}; outline-offset: 2px; }
-.scn-media-play {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(0, 0, 0, 0.25);
-}
-.scn-media-play::before {
-    content: "";
-    width: 0;
-    height: 0;
-    border-left: 14px solid rgba(255, 255, 255, 0.92);
-    border-top: 9px solid transparent;
-    border-bottom: 9px solid transparent;
-    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+.scn-date-group {
+    padding: 10px 10px 4px;
+    color: ${MUTED};
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    text-transform: uppercase;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 @media (prefers-reduced-motion: reduce) {

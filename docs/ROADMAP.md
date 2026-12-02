@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.15
+## Current: 0.9.16
+
+0.9.16 redesigns the news list after Steam's own store feed (#101): one date
+header per day, each post with its own picture (a post without one is a text
+card), the "НОВОСТЬ" label and a two-line preview. Updates get their own row: a
+wrench, the "SMALL UPDATE OR CHANGELOG" label and the build number. The store
+media strip from 0.9.14 is gone — the plugin does not fetch store screenshots
+and does not scrape the Community Hub. No backend callable, overlay or stored
+schema changed.
+
+## Previous: 0.9.15
 
 0.9.15 brings the plugin page's tabs and store media into the block that sits on
 the game page itself (#99): the card now has News/Updates tabs (SteamDB patch

@@ -1,15 +1,24 @@
+import { Fragment } from "react";
+import { groupNewsByDate } from "../core/news-group";
 import { isUpdatePost, type NewsItem } from "../core/steam";
 import { MUTED, SPACE, TYPE } from "../core/theme";
-import { NewsRow } from "./news-row";
+import { useUiStrings } from "../core/use-language";
+import { NewsRow, type NewsRowKind } from "./news-row";
 
+/**
+ * The news list in the Steam-store style (#101): one date header per day, then
+ * that day's posts. Rows carry their own picture; a post without one is text.
+ */
 export function NewsList(props: {
     items: NewsItem[];
     emptyText: string;
     big?: boolean;
-    fallbackImage?: string;
     /** Rows that appeared since the last visit, keyed by gid or url (#94). */
     unreadGids?: Set<string>;
+    kind?: NewsRowKind;
 }): JSX.Element {
+    const ui = useUiStrings();
+
     if (props.items.length === 0) {
         return (
             <div
@@ -27,22 +36,34 @@ export function NewsList(props: {
     }
 
     return (
-        <div style={{ display: "flex", flexDirection: "column", paddingBottom: SPACE.sm }}>
-            {props.items.map((item) => (
-                <NewsRow
-                    key={item.gid || item.url}
-                    item={item}
-                    big={props.big}
-                    fallbackImage={props.fallbackImage}
-                    unread={props.unreadGids?.has(item.gid || item.url) === true}
-                />
-            ))}
+        <div className="scn-news-list" style={{ display: "flex", flexDirection: "column", paddingBottom: SPACE.sm }}>
+            {groupNewsByDate(props.items).map((group) => {
+                const header = ui.dateGroup(group.date);
+                return (
+                    <Fragment key={group.key || "unknown"}>
+                        {header ? (
+                            <div className="scn-date-group" style={{ textAlign: "left" }}>
+                                {header}
+                            </div>
+                        ) : null}
+                        {group.items.map((item) => (
+                            <NewsRow
+                                key={item.gid || item.url}
+                                item={item}
+                                kind={props.kind}
+                                big={props.big}
+                                unread={props.unreadGids?.has(item.gid || item.url) === true}
+                            />
+                        ))}
+                    </Fragment>
+                );
+            })}
         </div>
     );
 }
 
-/** Only patch notes and changelogs, never every community announcement. */
+/** Only patch notes and changelogs, rendered with the update row design. */
 export function UpdatesList(props: { items: NewsItem[]; emptyText: string }): JSX.Element {
     const updates = props.items.filter(isUpdatePost);
-    return <NewsList items={updates} emptyText={props.emptyText} />;
+    return <NewsList items={updates} emptyText={props.emptyText} kind="update" />;
 }

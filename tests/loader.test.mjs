@@ -45,7 +45,6 @@ test("api.ts loads through the resolver", () => {
         "fetchPlayerStats",
         "fetchGlobalPercentages",
         "fetchAppDetails",
-        "fetchStoreMedia",
         "fetchEmulatorProgress",
     ]);
 });

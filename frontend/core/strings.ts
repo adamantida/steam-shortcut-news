@@ -298,13 +298,7 @@ export type UiStrings = {
         names: string[],
     ) => string;
 
-    // 0.9.14: store media, unread news, manual match, home shelf
-    readonly mediaTitle: string;
-    readonly mediaOpenStore: string;
-    readonly mediaEmpty: string;
-    readonly mediaFailed: string;
-    readonly mediaScreenshot: string;
-    readonly mediaTrailer: (name: string) => string;
+    // 0.9.14: unread news, manual match, home shelf; 0.9.16: store-style rows
     readonly newsUnread: string;
     readonly newsUnreadBadge: string;
     readonly manualConfirmTitle: string;
@@ -314,6 +308,12 @@ export type UiStrings = {
     readonly manualConfirmNo: string;
     readonly shelfTitle: string;
     readonly shelfOpenPage: string;
+
+    // 0.9.16: Steam-store news design
+    readonly newsLabel: string;
+    readonly updateLabel: string;
+    readonly updateBuild: (buildId: string) => string;
+    readonly dateGroup: (unixSeconds: number) => string;
 };
 
 // ---------------------------------------------------------------------------
@@ -379,6 +379,20 @@ export function formatPercentValue(percent: number | undefined): string {
         return "";
     }
     return String(Math.round(percent * 10) / 10) + "%";
+}
+
+/** Store-style date header: "1 DEC 2025" / "1 ДЕК. 2025 Г.". */
+export function dateGroupIn(unixSeconds: number, language: string | null | undefined): string {
+    if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) {
+        return "";
+    }
+    try {
+        return new Date(unixSeconds * 1000)
+            .toLocaleDateString(localeFor(language), { day: "numeric", month: "short", year: "numeric" })
+            .toUpperCase();
+    } catch {
+        return "";
+    }
 }
 
 /** Locale date; "" for an absent or impossible timestamp. */
@@ -918,12 +932,6 @@ const EN: UiStrings = {
     bulkOverlaySummary: (action, done, skipped, failed, names) =>
         bulkOverlaySummaryText(action, done, skipped, failed, names, "english"),
 
-    mediaTitle: "From the store",
-    mediaOpenStore: "Open store page",
-    mediaEmpty: "The store has no screenshots or trailers for this game.",
-    mediaFailed: "The store media did not load.",
-    mediaScreenshot: "Screenshot",
-    mediaTrailer: (name) => (name ? "Trailer: " + name : "Trailer"),
     newsUnread: "New",
     newsUnreadBadge: "There is unread news",
     manualConfirmTitle: "Is this your game?",
@@ -933,6 +941,11 @@ const EN: UiStrings = {
     manualConfirmNo: "That is not my game",
     shelfTitle: "Latest news",
     shelfOpenPage: "Open the plugin page",
+
+    newsLabel: "NEWS",
+    updateLabel: "SMALL UPDATE OR CHANGELOG",
+    updateBuild: (buildId) => "Build " + buildId,
+    dateGroup: (unixSeconds) => dateGroupIn(unixSeconds, "english"),
 };
 
 // ---------------------------------------------------------------------------
@@ -1211,12 +1224,6 @@ const RU: UiStrings = {
     bulkOverlaySummary: (action, done, skipped, failed, names) =>
         bulkOverlaySummaryText(action, done, skipped, failed, names, "russian"),
 
-    mediaTitle: "Из магазина",
-    mediaOpenStore: "Открыть страницу магазина",
-    mediaEmpty: "В магазине нет скриншотов и трейлеров для этой игры.",
-    mediaFailed: "Медиа магазина не загрузилось.",
-    mediaScreenshot: "Скриншот",
-    mediaTrailer: (name) => (name ? "Трейлер: " + name : "Трейлер"),
     newsUnread: "Новое",
     newsUnreadBadge: "Есть непрочитанные новости",
     manualConfirmTitle: "Это ваша игра?",
@@ -1226,6 +1233,11 @@ const RU: UiStrings = {
     manualConfirmNo: "Это не моя игра",
     shelfTitle: "Последние новости",
     shelfOpenPage: "Открыть страницу плагина",
+
+    newsLabel: "НОВОСТЬ",
+    updateLabel: "НЕБОЛЬШОЕ ОБНОВЛЕНИЕ ИЛИ СПИСОК ИЗМЕНЕНИЙ",
+    updateBuild: (buildId) => "Сборка " + buildId,
+    dateGroup: (unixSeconds) => dateGroupIn(unixSeconds, "russian"),
 };
 
 // ---------------------------------------------------------------------------

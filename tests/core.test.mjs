@@ -33,6 +33,7 @@ const emulatorSchema = await load("../frontend/core/emulator-schema.ts");
 const overlay = await load("../frontend/core/overlay.ts");
 const layout = await load("../frontend/core/steam-layout.ts");
 const cardUpdatesModule = await load("../frontend/core/card-updates.ts");
+const newsGroupModule = await load("../frontend/core/news-group.ts");
 
 // Runtime modules: the loader maps their extensionless imports and the Steam aliases.
 const api = await load("../frontend/core/api.ts");
@@ -3119,4 +3120,40 @@ test("cardUpdates answers an empty news list when nothing is available", () => {
     assert.equal(result.source, "news");
     assert.deepEqual(result.items, []);
 });
+
+/* ------------------------------------------------------------------ */
+/* news date groups (#101)                                            */
+/* ------------------------------------------------------------------ */
+
+function newsItem(gid, date, title = "Post") {
+    return { gid, title, url: "u" + gid, contents: "", date, feedname: "steam", feedlabel: "Community" };
+}
+
+test("groupNewsByDate keeps same-day posts together and splits the next day", () => {
+    const groupNewsByDate = exported(newsGroupModule, "groupNewsByDate");
+    const first = Date.UTC(2026, 10, 26, 10, 0, 0) / 1000;
+    const second = Date.UTC(2026, 10, 26, 18, 0, 0) / 1000;
+    const third = Date.UTC(2026, 10, 25, 12, 0, 0) / 1000;
+    const groups = groupNewsByDate([newsItem("1", first), newsItem("2", second), newsItem("3", third)]);
+    assert.equal(groups.length, 2);
+    assert.deepEqual(groups[0].items.map((item) => item.gid), ["1", "2"]);
+    assert.deepEqual(groups[1].items.map((item) => item.gid), ["3"]);
+});
+
+test("groupNewsByDate keeps the newest-first order and an empty list", () => {
+    const groupNewsByDate = exported(newsGroupModule, "groupNewsByDate");
+    const day = Date.UTC(2026, 10, 26, 10, 0, 0) / 1000;
+    const groups = groupNewsByDate([newsItem("1", day), newsItem("2", day - 86400)]);
+    assert.deepEqual(groups.map((group) => group.items[0].gid), ["1", "2"]);
+    assert.deepEqual(groupNewsByDate([]), []);
+});
+
+test("groupNewsByDate gives unusable dates their own headerless group", () => {
+    const groupNewsByDate = exported(newsGroupModule, "groupNewsByDate");
+    const groups = groupNewsByDate([newsItem("1", 0), newsItem("2", 0)]);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].key, "");
+    assert.equal(groups[0].items.length, 2);
+});
+
 

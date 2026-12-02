@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.15-e4a74a?style=flat-square" alt="Release 0.9.15"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.16-e4a74a?style=flat-square" alt="Release 0.9.16"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -15,8 +15,8 @@ A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where 
 
 ## What you get
 
-- **A game page that feels native.** News with dates, feed labels and thumbnails inside Steam's dashed placeholder, with **News** and **Updates** tabs (SteamDB build notes, or Steam's own news filtered to patch notes) and the store's screenshots under the list. The small card on the game page has the same tabs and media, so a changelog is one click away without opening the plugin page.
-- **Store media and unread news.** Screenshots and trailer tiles from the store page sit under the news list, on the plugin page and in the game-page card; a post that appeared since your last visit carries a dot on the News tab and on its row, and opening the tab clears it.
+- **A game page that feels native.** News in the Steam store's own design: one date header per day, each post with its own picture, a "НОВОСТЬ" label and a two-line preview. Updates are a separate row with a wrench, the "SMALL UPDATE OR CHANGELOG" label and the build number. The page and the small card on the game page share the same rows.
+- **Unread news.** A post that appeared since your last visit carries a dot on the News tab and on its row; opening the tab clears it.
 - **A shelf on the home page.** The library home page gets one row with the newest post of each matched shortcut. It hides itself when nothing has news.
 - **Achievements, honestly.** A right-column panel shaped like Steam's own — summary, progress, featured unlock, icon rows — and the full list on the plugin page. A missing key, a private profile or a game that is not owned is shown as what it is; the plugin never invents a progress bar.
 - **Local emulator progress.** When the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It only uses a store that actually has entries for this game.
@@ -133,7 +133,7 @@ The sound library is a plain folder: `%APPDATA%\shcut-news\sounds`. The plugin s
 - The per-game files in `%APPDATA%\shcut-news` are a backup and a display source, never the file the emulator reads. If the game folder is deleted, the copy survives; if the emulator store is deleted, the panel shows the copy until you restore it. Icons and `overlay.json` are deliberately **not** mirrored — they live only in the game folder and the panel re-syncs the art from Steam.
 - A D3D12 title is hooked through the same `Present` detour: the overlay learns the game's own direct command queue and submits one small command list before the flip. It never creates a second render device and never blocks the present thread.
 - HDR and 10-bit swap chains are drawn in the game's format, but the toast bitmap is plain BGRA, so on such a chain the card may look slightly different from the D3D11 path.
-- Store trailer tiles open the store page: Steam's `appdetails` answer no longer carries a direct video file (only DASH/HLS manifests), so the plugin does not embed a player. If Steam changes the app-page layout, the news block falls back to a floating card in the corner.
+- A post without a picture in its body is shown as a text card; the plugin does not repeat the game's header art for every row. There is no store-media strip and no Community Hub scraping. If Steam changes the app-page layout, the news block falls back to a floating card in the corner.
 - The home-page shelf and the unread marker are client-local: the shelf needs Steam's home layout to expose a scrolling column and hides instead of guessing when that changes, and the marker is not synced between machines.
 - Live unlock toasts need the shortcut page to be open and the local emulator file to change. Steam progress is never polled in real time.
 </details>

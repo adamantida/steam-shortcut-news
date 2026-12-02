@@ -78,8 +78,9 @@ const SAMPLES = {
     bulkOverlayProgress: ["install", 3, 12],
     bulkOverlaySummary: ["install", 3, 1, 2, ["Game A", "Game B"]],
     toastQueued: [2],
-    mediaTrailer: ["Launch Trailer"],
     manualConfirmBody: ["Game", 2054970],
+    updateBuild: ["26543859"],
+    dateGroup: [1700000000],
 };
 
 function staticKeys(table) {

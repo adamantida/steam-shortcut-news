@@ -10,7 +10,7 @@ import { openNewsPage, openUpdatesPage } from "../core/navigation";
 import type { PatchNote } from "../core/rss";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { currentAppId, subscribeToRoute } from "../core/router";
-import { steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
+import type { Mapping, NewsItem } from "../core/steam";
 import { stillOn } from "../core/ui-guards";
 import {
     ACCENT,
@@ -33,9 +33,7 @@ import { useUiStrings } from "../core/use-language";
 import { useConfig, useMapping } from "../core/use-store";
 import { AchievementsStrip } from "./achievements-strip";
 import { NewsList } from "./news-list";
-import { NewsRow } from "./news-row";
 import { StatusGlyph } from "./status-glyph";
-import { StoreMedia } from "./store-media";
 
 type CardStatus = "idle" | "resolving" | "loading" | "ready" | "no-news" | "no-match" | "error";
 type CardTab = "news" | "updates";
@@ -297,8 +295,6 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
     const showTabs = currentMapping !== null && currentStatus !== "resolving" && currentStatus !== "no-match";
     const activeTab: CardTab = showTabs ? tab : "news";
     const displayName = (currentMapping ?? storedMapping)?.name ?? getAppName(appid);
-    // Text-only news posts still get a thumbnail: the game's own header art.
-    const newsFallbackImage = steamHeaderImage((currentMapping ?? storedMapping)?.steamAppId ?? null);
 
     const refresh = async (): Promise<void> => {
         // #11: an explicit retry must bypass the positive and negative caches.
@@ -398,16 +394,7 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         const shown = expanded ? currentItems : currentItems.slice(0, 3);
         body = (
             <div>
-                <div>
-                    {shown.map((item) => (
-                        <NewsRow
-                            key={item.gid || item.url}
-                            item={item}
-                            big={inline}
-                            fallbackImage={newsFallbackImage}
-                        />
-                    ))}
-                </div>
+                <NewsList items={shown} kind="news" big={inline} emptyText={ui.noNews} />
                 <div style={{ display: "flex", gap: SPACE.sm, justifyContent: "flex-end", marginTop: SPACE.sm, flexWrap: "wrap" }}>
                     {currentItems.length > 3 ? (
                         <DialogButton className="scn-button" onClick={() => setExpanded((value) => !value)}>
@@ -441,8 +428,8 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                 <NewsList
                     items={updates.items}
                     big={inline}
+                    kind="update"
                     emptyText={updates.source === "steamdb" ? ui.patchNotesEmpty : ui.noUpdates}
-                    fallbackImage={newsFallbackImage}
                 />
             </>
         );
@@ -550,14 +537,6 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
                     ) : null}
 
                     {activeTab === "news" ? body : updatesBody}
-
-                    {activeTab === "news" && currentMapping ? (
-                        <StoreMedia
-                            steamAppId={currentMapping.steamAppId}
-                            language={config.language}
-                            refreshToken={refreshToken}
-                        />
-                    ) : null}
 
                     {showAchievements && (!inline || !hideAchievements) ? (
                         <AchievementsStrip
