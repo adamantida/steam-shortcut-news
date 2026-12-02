@@ -42,7 +42,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `components/unlock-toast.tsx` | Client toast: card, queue, slide-in host, settings preview |
 | `components/settings.tsx` | Settings panel; states where the API key is stored and reports a refused save |
 | `components/error-boundary.tsx` | Keeps a render error from taking down the Steam page |
-| `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads |
+| `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads, reads the store news feed |
 | `core/errors.ts` | `ApiFailure` kinds and redacted messages shared by api, resolve and the UI |
 | `core/json.ts` | Neutral accessors for bridge answers: `parseObject`, `asText`, `asNumber`, `asBool` |
 | `core/backend.ts` | `callable(...)` bindings for the Lua methods; every call is bounded (15 s default, 25 s for `api_get`/`emulator_stamp`/`read_emulator_achievements`, 60 s for writes, trailing per-call override) |
@@ -108,12 +108,18 @@ the post body (`firstImage`), never one shared game header; a post without a
 picture is a text card. The "НОВОСТЬ" / "NEWS" label sits above the title, and
 the feed label and date close the row.
 
+The feed itself is the store's own partner-events endpoint
+(`/events/ajaxgetpartnereventspageable/`, cached for ten minutes): it carries the
+per-post picture (served from `clan.akamai.steamstatic.com/images/<clanid>/<hash>`),
+the update type (event types 12 and 14) and the publisher's version line. A game
+with no store events falls back to the localized `ISteamNews` feed, which has no
+pictures. There is no store-media strip and no Community Hub scraping.
+
 Update rows use the store's other design: a wrench instead of a picture, the
-"SMALL UPDATE OR CHANGELOG" label, the title, the build line (`Build 26543859`
-for a SteamDB note) and a two-line summary. The page's Updates tab, its
-filtered-news fallback and the card's Updates tab all render through the same
-row. There is no store-media strip: the plugin does not fetch store screenshots
-or scrape the Community Hub.
+"SMALL UPDATE OR CHANGELOG" label, the title, the version line (the publisher's
+"Version Number: …" for a store event, `Build 26543859` for a SteamDB note) and
+a two-line summary. The page's Updates tab, its filtered-news fallback and the
+card's Updates tab all render through the same row.
 
 ### Home shelf
 
@@ -209,6 +215,8 @@ Everything outside this list is refused before a request is made:
 - `api.steampowered.com/IPlayerService/`
 - `store.steampowered.com/api/storesearch/`
 - `store.steampowered.com/api/appdetails` (`filters=basic`)
+- `store.steampowered.com/events/ajaxgetpartnereventspageable/` (the store news
+  feed: per-post pictures, update type and version line; ten-minute cache)
 - `steamdb.info/api/PatchnotesRSS/` (build numbers; the RSS path only, never
   the HTML site)
 

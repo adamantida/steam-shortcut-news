@@ -296,13 +296,16 @@ async function request<T>(url: string): Promise<ApiResult<T>> {
 /** Clear the in-flight map and Steam's proxy cache. Never throws; false means the backend could not answer. */
 export async function clearApiCaches(): Promise<boolean> {
     inFlight.clear();
-    try {
-        await cache_clear();
-        return true;
-    } catch {
-        // the cache callable is optional on older builds
-        return false;
+    // The bridge can reject the first call while the backend warms up; retry once.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            await cache_clear();
+            return true;
+        } catch {
+            // the cache callable is optional on older builds
+        }
     }
+    return false;
 }
 
 function noKeyFailure(): ApiFailure {
@@ -415,6 +418,119 @@ export async function fetchNews(
         });
     }
     return ok(items);
+}
+
+/** The store's own news feed: per-post pictures, the update type and the version line. */
+async function fetchStoreEventsOnce(
+    appid: number,
+    language: string,
+    count: number,
+): Promise<ApiResult<NewsItem[]>> {
+    const url =
+        `${STORE}/events/ajaxgetpartnereventspageable/?clan_accountid=0&appid=${appid}` +
+        `&offset=0&count=${count}&l=${encodeURIComponent(language || "english")}` +
+        `&origin=${encodeURIComponent("https://store.steampowered.com")}`;
+
+    const result = await request<unknown>(url);
+    if (result.error) {
+        return fail(result.error);
+    }
+
+    const payload = asObject(result.data);
+    const rows = payload && Array.isArray(payload.events) ? payload.events : [];
+    const items: NewsItem[] = [];
+    for (const raw of rows) {
+        const event = asObject(raw);
+        if (!event) {
+            continue;
+        }
+        const title = typeof event.event_name === "string" ? event.event_name : "";
+        if (!title) {
+            continue;
+        }
+        const body = asObject(event.announcement_body);
+        const gid = typeof event.gid === "string"
+            ? event.gid
+            : typeof event.gid === "number"
+                ? String(event.gid)
+                : "";
+        const date = typeof event.rtime32_start_time === "number" ? event.rtime32_start_time : 0;
+        const type = typeof event.event_type === "number" ? event.event_type : 0;
+        const clanid = body && typeof body.clanid === "number" ? body.clanid : 0;
+        const json = jsonObject(event.jsondata);
+        const image = storeEventImage(json, clanid);
+        const version = localizedFirst(json, "localized_subtitle");
+        items.push({
+            gid,
+            title,
+            url: `${STORE}/news/app/${appid}/view/${gid}`,
+            contents: body && typeof body.body === "string" ? body.body : "",
+            date,
+            feedname: "store",
+            feedlabel: "",
+            // The store marks hotfixes and patches (12/14) as updates.
+            kind: type === 12 || type === 14 ? "update" : "news",
+            ...(image ? { image } : {}),
+            ...(version ? { version } : {}),
+        });
+    }
+    return ok(items);
+}
+
+/** A JSON field that may arrive as an object or as its string form. */
+function jsonObject(value: unknown): Record<string, unknown> | null {
+    if (typeof value === "string") {
+        try {
+            return asObject(JSON.parse(value));
+        } catch {
+            return null;
+        }
+    }
+    return asObject(value);
+}
+
+/** The first entry of a store-feed localized list, which arrives comma-joined. */
+function localizedFirst(json: Record<string, unknown> | null, key: string): string {
+    if (!json) {
+        return "";
+    }
+    const raw = json[key];
+    if (typeof raw === "string") {
+        return (raw.split(",")[0] || "").trim();
+    }
+    if (Array.isArray(raw) && typeof raw[0] === "string") {
+        return raw[0].trim();
+    }
+    return "";
+}
+
+/** Event pictures live under the announcement's account id, not the app id. */
+function storeEventImage(json: Record<string, unknown> | null, clanid: number): string {
+    const hash = localizedFirst(json, "localized_title_image") || localizedFirst(json, "localized_capsule_image");
+    if (!hash || !Number.isSafeInteger(clanid) || clanid <= 0) {
+        return "";
+    }
+    return "https://clan.akamai.steamstatic.com/images/" + String(clanid) + "/" + hash;
+}
+
+/**
+ * The store's own news feed, with the localized Steam feed as a fallback for a
+ * game that has no store events yet. The store feed is what carries the per-post
+ * picture and the update type (#103).
+ */
+export async function fetchStoreNews(
+    appid: number,
+    language: string,
+    count = 20,
+): Promise<ApiResult<NewsItem[]>> {
+    if (!Number.isSafeInteger(appid) || appid <= 0) {
+        return ok([]);
+    }
+    const events = await fetchStoreEventsOnce(appid, language, count);
+    if (!events.error && events.data.length > 0) {
+        return events;
+    }
+    return fetchNews(appid, language, count);
 }
 
 /**

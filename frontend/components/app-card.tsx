@@ -1,7 +1,7 @@
 import { DialogButton, Focusable, Spinner } from "@steambrew/client";
 import type { CSSProperties, KeyboardEvent } from "react";
 import { useEffect, useRef, useState } from "react";
-import { clearApiCaches, fetchNews, fetchPatchNotes } from "../core/api";
+import { clearApiCaches, fetchPatchNotes, fetchStoreNews } from "../core/api";
 import type { ApiFailure } from "../core/errors";
 import { debugLog, warn } from "../core/debug";
 import { cardUpdates } from "../core/card-updates";
@@ -221,7 +221,7 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
             });
 
         void (async () => {
-            const newsResult = await fetchNews(stored.steamAppId, config.language, NEWS_COUNT);
+            const newsResult = await fetchStoreNews(stored.steamAppId, config.language, NEWS_COUNT);
             if (cancelled) {
                 return;
             }
@@ -279,6 +279,12 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         };
     }, [tab, patchTarget, refreshToken]);
 
+    // A3-6: one gesture can arrive as onActivate, onClick and onKeyDown; each
+    // control keeps its own guard so the two stay independent. Hooks must stay
+    // above the early return, or a non-shortcut page changes the hook count.
+    const openPageGuard = useRef(createActivationGuard());
+    const collapseGuard = useRef(createActivationGuard());
+
     if (appid === null || !isShortcut(appid)) {
         return null;
     }
@@ -318,10 +324,6 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
         }
     };
 
-    // A3-6: one gesture can arrive as onActivate, onClick and onKeyDown; each
-    // control keeps its own guard so the two stay independent.
-    const openPageGuard = useRef(createActivationGuard());
-    const collapseGuard = useRef(createActivationGuard());
     const openPageOnce = (): void => {
         if (openPageGuard.current()) {
             if (activeTab === "updates") {

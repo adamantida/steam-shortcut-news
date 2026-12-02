@@ -50,7 +50,7 @@ export function NewsList(props: {
                             <NewsRow
                                 key={item.gid || item.url}
                                 item={item}
-                                kind={props.kind}
+                                kind={props.kind === "update" || item.kind === "update" ? "update" : "news"}
                                 big={props.big}
                                 unread={props.unreadGids?.has(item.gid || item.url) === true}
                             />
@@ -64,6 +64,6 @@ export function NewsList(props: {
 
 /** Only patch notes and changelogs, rendered with the update row design. */
 export function UpdatesList(props: { items: NewsItem[]; emptyText: string }): JSX.Element {
-    const updates = props.items.filter(isUpdatePost);
+    const updates = props.items.filter((item) => item.kind === "update" || isUpdatePost(item));
     return <NewsList items={updates} emptyText={props.emptyText} kind="update" />;
 }

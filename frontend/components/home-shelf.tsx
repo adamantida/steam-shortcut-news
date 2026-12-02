@@ -1,7 +1,7 @@
 import { Focusable } from "@steambrew/client";
 import type { KeyboardEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchNews } from "../core/api";
+import { fetchStoreNews } from "../core/api";
 import { pickShelfItems, type ShelfEntry } from "../core/home";
 import { getShortcuts, type ShortcutInfo } from "../core/library";
 import { openExternal, openNewsPage } from "../core/navigation";
@@ -177,7 +177,7 @@ export function HomeShelf(): JSX.Element | null {
         void (async () => {
             const results = await Promise.all(
                 targets.map(async (target): Promise<ShelfEntry | null> => {
-                    const result = await fetchNews(target.steamAppId, config.language, 1);
+                    const result = await fetchStoreNews(target.steamAppId, config.language, 1);
                     if (result.error || result.data.length === 0) {
                         return null;
                     }
@@ -247,7 +247,9 @@ export function HomeShelf(): JSX.Element | null {
             <div className="scn-shelf">
                 {items.map((entry) => {
                     const mapping = mappingTable[String(entry.appid)];
-                    const image = firstImage(entry.item.contents) || steamHeaderImage(mapping?.steamAppId ?? null);
+                    const image = entry.item.image
+                        || firstImage(entry.item.contents)
+                        || steamHeaderImage(mapping?.steamAppId ?? null);
                     return (
                         <ShelfCard
                             key={entry.appid}

@@ -51,6 +51,27 @@ export function compareBuildIds(a: string | null | undefined, b: string | null |
 }
 
 /** The four states the tab paints; see VersionState. */
+/**
+ * The build the player says they run. A numeric label is itself a build id
+ * (22885603); any other label (1.5.26) means the latest build SteamDB reported,
+ * or the previous record when SteamDB did not answer.
+ */
+export function buildIdForLabel(
+    label: string,
+    latestBuildId: string | null | undefined,
+    previousBuildId: string | null | undefined,
+): string {
+    const typed = (label || "").trim();
+    if (/^\d{5,}$/.test(typed)) {
+        return typed;
+    }
+    const latest = normalizeBuildId(latestBuildId);
+    if (latest) {
+        return latest;
+    }
+    return normalizeBuildId(previousBuildId);
+}
+
 export function versionState(
     record: VersionRecord | null | undefined,
     latestBuildId: string | null | undefined,

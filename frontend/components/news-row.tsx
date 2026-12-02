@@ -58,13 +58,15 @@ export function NewsRow(props: {
 
     const isUpdate = kind === "update";
     // The post's own picture, never one shared header for the whole list.
-    const image = isUpdate ? null : firstImage(item.contents);
+    const image = isUpdate ? null : (item.image || firstImage(item.contents));
     const imageWidth = big ? 200 : 148;
     const imageHeight = big ? 112 : 84;
     const summary = stripHtml(item.contents);
     const build = isUpdate && item.gid.startsWith("build#") ? item.gid.slice(6) : "";
-    // SteamDB's summary is just "SteamDB Build <id>", already on the build line.
-    const preview = isUpdate && /^steamdb build \d+$/i.test(summary) ? "" : summary.slice(0, big ? 220 : 160);
+    // The store's update rows carry the version line, not the changelog body.
+    const preview = isUpdate ? "" : summary.slice(0, big ? 220 : 160);
+    // The publisher's version line wins over a bare build number.
+    const version = isUpdate ? (item.version || (build ? ui.updateBuild(build) : "")) : "";
     // The source chip above the list already names SteamDB; the date is enough here.
     const meta = isUpdate
         ? (item.date ? ui.date(item.date) : "")
@@ -77,6 +79,7 @@ export function NewsRow(props: {
             className="scn-row"
             style={{
                 display: "flex",
+                alignItems: "center",
                 gap: SPACE.md,
                 padding: "12px 10px",
                 borderBottom: BORDER_SOFT,
@@ -139,7 +142,7 @@ export function NewsRow(props: {
                     ) : null}
                     <span style={{ minWidth: 0 }}>{item.title}</span>
                 </div>
-                {build ? <div style={{ color: MUTED, fontSize: TYPE.meta }}>{ui.updateBuild(build)}</div> : null}
+                {version ? <div style={{ color: MUTED, fontSize: TYPE.meta }}>{version}</div> : null}
                 <div style={previewStyle}>{preview}</div>
                 {meta ? <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.35 }}>{meta}</div> : null}
             </div>
