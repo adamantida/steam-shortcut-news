@@ -44,9 +44,13 @@ type Handle = *mut c_void;
 /// The four-slot forwarder every export funnels through.
 type ForwardFn = unsafe extern "system" fn(usize, usize, usize, usize) -> usize;
 
-/// The six-slot forwarder for the two `DXGID3D10*` exports that take six
-/// arguments; the out-device pointer is the sixth.
-type Forward6Fn = unsafe extern "system" fn(usize, usize, usize, usize, usize, usize) -> usize;
+/// The wide forwarder for the two `DXGID3D10*` exports. Their real arity is
+/// undocumented (Wine implements `DXGID3D10CreateDevice` with seven arguments,
+/// OptiScaler calls `DXGID3D10CreateLayeredDevice` with five), and on x64 the
+/// callee simply ignores extra positional slots, so seven are forwarded: a
+/// too-narrow stub would hand the callee a garbage out-pointer.
+type Forward7Fn =
+    unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize;
 
 // Hand-written declarations: this crate must not depend on the `windows` crate.
 #[link(name = "kernel32")]
@@ -325,15 +329,16 @@ unsafe fn call(slot: &AtomicUsize, a: usize, b: usize, c: usize, d: usize) -> us
     forward(a, b, c, d)
 }
 
-/// The six-slot forwarder for the `DXGID3D10*` exports that take six arguments.
+/// The wide forwarder for the `DXGID3D10*` exports.
 ///
-/// `DXGID3D10CreateDevice` and `DXGID3D10CreateLayeredDevice` are
-/// `(HMODULE, IDXGIFactory*, IDXGIAdapter*, UINT flags, const void*, void** out)`.
-/// The callee reads the fifth and sixth slots out of this frame's shadow space,
-/// so a four-slot stub would hand it a garbage out-device pointer and the caller
-/// would get a corrupted result (and a write through an undefined address).
+/// The target arity is undocumented: Wine implements `DXGID3D10CreateDevice`
+/// as `(module, factory, adapter, flags, feature_levels, level_count, device)`
+/// (seven) while OptiScaler calls `DXGID3D10CreateLayeredDevice` with five.
+/// On x64 every argument is positional, so forwarding seven slots is safe for
+/// any callee taking at most seven and extra slots are ignored; a four-slot
+/// stub, by contrast, hands the callee a garbage out-device pointer.
 #[inline]
-unsafe fn call6(
+unsafe fn call7(
     slot: &AtomicUsize,
     a: usize,
     b: usize,
@@ -341,14 +346,15 @@ unsafe fn call6(
     d: usize,
     e: usize,
     f: usize,
+    g: usize,
 ) -> usize {
     ensure_init();
     let target = slot.load(Ordering::SeqCst);
     if target == 0 {
         return E_FAIL;
     }
-    let forward: Forward6Fn = std::mem::transmute(target);
-    forward(a, b, c, d, e, f)
+    let forward: Forward7Fn = std::mem::transmute(target);
+    forward(a, b, c, d, e, f, g)
 }
 
 #[no_mangle]
@@ -424,8 +430,9 @@ pub unsafe extern "system" fn DXGID3D10CreateDevice(
     d: usize,
     e: usize,
     f: usize,
+    g: usize,
 ) -> usize {
-    call6(&DXGI_D3D10_CREATE_DEVICE, a, b, c, d, e, f)
+    call7(&DXGI_D3D10_CREATE_DEVICE, a, b, c, d, e, f, g)
 }
 
 #[no_mangle]
@@ -436,8 +443,9 @@ pub unsafe extern "system" fn DXGID3D10CreateLayeredDevice(
     d: usize,
     e: usize,
     f: usize,
+    g: usize,
 ) -> usize {
-    call6(&DXGI_D3D10_CREATE_LAYERED_DEVICE, a, b, c, d, e, f)
+    call7(&DXGI_D3D10_CREATE_LAYERED_DEVICE, a, b, c, d, e, f, g)
 }
 
 #[no_mangle]
@@ -524,13 +532,13 @@ mod tests {
     }
 
     #[test]
-    fn the_d3d10_shims_forward_all_six_arguments() {
-        // Compile-time arity pin: this test stops compiling if either stub
-        // drops back to four parameters, which is what corrupted the caller's
-        // out-device pointer before 0.9.7.
-        let _: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize) -> usize =
+    fn the_d3d10_shims_forward_seven_arguments() {
+        // Compile-time arity pin: the target arity is undocumented, so the
+        // stubs forward seven slots and never fewer than the widest documented
+        // caller. This test stops compiling if either stub narrows again.
+        let _: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize =
             super::DXGID3D10CreateDevice;
-        let _: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize) -> usize =
+        let _: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize) -> usize =
             super::DXGID3D10CreateLayeredDevice;
     }
 
