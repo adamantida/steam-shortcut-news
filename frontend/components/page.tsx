@@ -11,7 +11,7 @@ import { patchNoteToNewsItem, type PatchNote } from "../core/rss";
 import { takeSelection, takeTab } from "../core/selection";
 import { formatVersionLabel, latestBuildOf, versionState, type VersionRecord } from "../core/version";
 import { readVersion as readVersionRecord, saveVersion as saveVersionRecord } from "../core/version-watch";
-import { parseAppIdInput, steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
+import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
 import { loadMapping, saveMapping } from "../core/store";
 import type { UiStrings } from "../core/strings";
 import {
@@ -40,7 +40,6 @@ import { useConfig, useMapping } from "../core/use-store";
 import { AchievementsView } from "./achievements-view";
 import { NewsList, UpdatesList } from "./news-list";
 import { StatusGlyph } from "./status-glyph";
-import { StoreMedia } from "./store-media";
 
 type Tab = "news" | "updates" | "achievements";
 
@@ -1160,16 +1159,11 @@ export function ShortcutNewsPage(): JSX.Element {
                                     <NewsList
                                         items={news}
                                         big
+                                        kind="news"
                                         emptyText={ui.noNews}
-                                        fallbackImage={steamHeaderImage(currentMapping.steamAppId)}
                                         unreadGids={unread}
                                     />
                                 ) : null}
-                                <StoreMedia
-                                    steamAppId={currentMapping.steamAppId}
-                                    language={config.language}
-                                    refreshToken={newsRefresh}
-                                />
                             </>
                         )}
                     </TabPanel>
@@ -1275,8 +1269,8 @@ export function ShortcutNewsPage(): JSX.Element {
                                 <NewsList
                                     items={patchNotes.map(patchNoteToNewsItem)}
                                     big
+                                    kind="update"
                                     emptyText={ui.patchNotesEmpty}
-                                    fallbackImage={steamHeaderImage(currentMapping.steamAppId)}
                                 />
                             )}
                         </div>

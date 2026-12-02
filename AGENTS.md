@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.15 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.16 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -82,7 +82,6 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/dom.test.mjs` | Fake-document tests for the placement helpers: placeholder finding/marking/restore and the right-column anchor |
 | `tests/seen-news.test.mjs` | The unread marker: stored entries, prefix/date comparison, marking and storage refusal |
 | `tests/manual-match.test.mjs` | The manual AppID decision: confirm / not-game / gated / failed |
-| `tests/store-media.test.mjs` | Store media fetching: screenshots, trailers, empty and English-fallback answers, no API key |
 | `tests/home-shelf.test.mjs` | Home shelf helpers: route gate, per-shortcut selection and the scrolling-column anchor |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |

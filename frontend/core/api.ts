@@ -17,7 +17,6 @@ import {
     type EmulatorAchievement,
     type EmulatorProgress,
     type NewsItem,
-    type StoreMedia,
     type StoreSearchItem,
 } from "./steam";
 
@@ -619,96 +618,6 @@ export async function fetchAppDetails(
     }
 
     const fallback = await fetchAppDetailsOnce(appid, "english");
-    return fallback.data ? fallback : localized;
-}
-
-/** Screenshots and trailers with filters=screenshots,movies; no API key needed. */
-async function fetchStoreMediaOnce(
-    appid: number,
-    language: string,
-): Promise<ApiResult<StoreMedia | null>> {
-    const url =
-        `${STORE}/api/appdetails?appids=${appid}&l=${encodeURIComponent(language || "english")}` +
-        "&filters=screenshots,movies";
-
-    const result = await request<unknown>(url);
-    if (result.error) {
-        return fail(result.error);
-    }
-
-    const payload = asObject(result.data);
-    const entry = payload ? asObject(payload[String(appid)]) : null;
-    if (!entry) {
-        return ok(null);
-    }
-
-    const data = asObject(entry.data);
-    if (!data) {
-        // success:false carries no data; that is "no media", not a transport error.
-        return ok(null);
-    }
-
-    const screenshots: StoreMedia["screenshots"] = [];
-    if (Array.isArray(data.screenshots)) {
-        for (const raw of data.screenshots) {
-            const shot = asObject(raw);
-            if (!shot) {
-                continue;
-            }
-            const thumbnail = typeof shot.path_thumbnail === "string" ? shot.path_thumbnail : "";
-            const full = typeof shot.path_full === "string" ? shot.path_full : "";
-            if (!thumbnail && !full) {
-                continue;
-            }
-            screenshots.push({ id: typeof shot.id === "number" ? shot.id : 0, thumbnail, full });
-        }
-    }
-
-    const trailers: StoreMedia["trailers"] = [];
-    if (Array.isArray(data.movies)) {
-        for (const raw of data.movies) {
-            const movie = asObject(raw);
-            if (!movie) {
-                continue;
-            }
-            const thumbnail = typeof movie.thumbnail === "string" ? movie.thumbnail : "";
-            if (!thumbnail) {
-                continue;
-            }
-            trailers.push({
-                id: typeof movie.id === "number" ? movie.id : 0,
-                name: typeof movie.name === "string" ? movie.name : "",
-                thumbnail,
-            });
-        }
-    }
-
-    return ok({ screenshots, trailers });
-}
-
-/**
- * Store media for one AppID (#93). Some pages answer success:false for a
- * localized request (age gates, region locks) but do answer in English; that must
- * not turn a valid AppID into "no media". A transport error is returned as-is.
- */
-export async function fetchStoreMedia(
-    appid: number,
-    language: string,
-): Promise<ApiResult<StoreMedia | null>> {
-    if (!Number.isSafeInteger(appid) || appid <= 0) {
-        return ok(null);
-    }
-
-    const requested = (language || "").trim() || "english";
-    const localized = await fetchStoreMediaOnce(appid, requested);
-    if (localized.error) {
-        return localized;
-    }
-    if (localized.data || requested.toLowerCase() === "english") {
-        return localized;
-    }
-
-    const fallback = await fetchStoreMediaOnce(appid, "english");
     return fallback.data ? fallback : localized;
 }
 

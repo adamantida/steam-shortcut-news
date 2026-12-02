@@ -85,19 +85,6 @@ export type AppDetails = {
     screenshots: StoreScreenshot[];
 };
 
-/** One store trailer; Steam only guarantees the thumbnail for these rows. */
-export type StoreTrailer = {
-    id: number;
-    name: string;
-    thumbnail: string;
-};
-
-/** Screenshots and trailers for one store AppID (#93). */
-export type StoreMedia = {
-    screenshots: StoreScreenshot[];
-    trailers: StoreTrailer[];
-};
-
 export type EmulatorAchievement = {
     earned: boolean;
     time: number;
@@ -359,17 +346,6 @@ export function steamHeaderImage(appid: number | null | undefined): string {
         return "";
     }
     return "https://cdn.akamai.steamstatic.com/steam/apps/" + String(appid) + "/header.jpg";
-}
-
-/**
- * The game's store page. Only a safe positive integer names a store entry; NaN,
- * a fraction, zero or a negative has no page to open.
- */
-export function storePageUrl(appid: number): string {
-    if (typeof appid !== "number" || !Number.isSafeInteger(appid) || appid <= 0) {
-        return "";
-    }
-    return "https://store.steampowered.com/app/" + String(appid) + "/";
 }
 
 /** Only patch notes and changelogs belong in the Updates tab. */

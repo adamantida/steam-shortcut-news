@@ -33,17 +33,16 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 |---|---|
 | `index.tsx` | Entry point: route, panel, window hooks, placement timer, error boundary |
 | `components/page.tsx` | Full page: shortcut list, selection, News / Updates / Achievements tabs |
-| `components/app-card.tsx` | Block inside the game page: News/Updates tabs, store media and the same fetch cycle and empty/loading/error states as the page |
+| `components/app-card.tsx` | Block inside the game page: News/Updates tabs and the same fetch cycle and empty/loading/error states as the page |
 | `components/achievements-side-panel.tsx` | Right-column panel: summary, progress, featured unlock, icon rows, overlay and migration actions |
 | `components/achievements-strip.tsx` | Compact achievements strip used inside the news block |
 | `components/achievements-view.tsx` | Full achievements tab |
-| `components/news-list.tsx`, `news-row.tsx` | News list, updates filter, one entry with date, feed and thumbnail; the unread dot |
-| `components/store-media.tsx` | Store screenshots and trailer tiles under the news list, lazy images, honest empty/error lines |
+| `components/news-list.tsx`, `news-row.tsx` | Store-style news list: date groups, per-post picture, NEWS label, unread dot; the update row with a wrench and a build line |
 | `components/home-shelf.tsx` | Library home shelf: the newest post of every mapped shortcut, hidden when nothing has news |
 | `components/unlock-toast.tsx` | Client toast: card, queue, slide-in host, settings preview |
 | `components/settings.tsx` | Settings panel; states where the API key is stored and reports a refused save |
 | `components/error-boundary.tsx` | Keeps a render error from taking down the Steam page |
-| `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads, fetches store media |
+| `core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs. Deduplicates in-flight requests (20 s), normalises emulator payloads |
 | `core/errors.ts` | `ApiFailure` kinds and redacted messages shared by api, resolve and the UI |
 | `core/json.ts` | Neutral accessors for bridge answers: `parseObject`, `asText`, `asNumber`, `asBool` |
 | `core/backend.ts` | `callable(...)` bindings for the Lua methods; every call is bounded (15 s default, 25 s for `api_get`/`emulator_stamp`/`read_emulator_achievements`, 60 s for writes, trailing per-call override) |
@@ -52,6 +51,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
 | `core/news-seen.ts` | The unread marker: newest post seen per shortcut, prefix/date comparison, bounded storage |
 | `core/card-updates.ts` | The card's Updates source: SteamDB notes first, filtered Steam news as the fallback |
+| `core/news-group.ts` | Groups the newest-first news list into local calendar days for the date headers |
 | `core/manual-match.ts` | The pure decision behind the manual AppID confirmation: confirm, not-game, gated, failed |
 | `core/home.ts` | Home shelf selection and the geometry-based scrolling-column anchor |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
@@ -61,7 +61,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `core/dom.ts` | Placeholder detection, marking and restore |
 | `core/steam-layout.ts` | Hashed Steam CSS-module lookup and right-column anchor |
-| `core/steam.ts` | Name normalisation, noise words, scoring, text cleanup, first image, AppID parsing, store media types and the store page URL |
+| `core/steam.ts` | Name normalisation, noise words, scoring, text cleanup, first image, AppID parsing |
 | `core/store.ts`, `use-store.ts` | localStorage config and mappings, sanitising, React bindings; `saveConfig`/`saveMapping` answer `false` when storage refuses |
 | `core/context.ts`, `library.ts`, `router.ts` | SteamID/context, shortcuts, current AppID |
 | `core/strings.ts` | EN + RU tables and formatters |
@@ -81,9 +81,8 @@ rebuilt**: it gets a `data-shortcut-news-host` attribute and one shared
 `<style>` element clears its border and padding and hides its children. Nothing
 is written inline on Steam's nodes and nothing is removed, so removing the
 attribute gives the box back exactly as it was. The plugin's own mount point
-carries `data-shortcut-news-card`; it fills the borrowed box, resets the
-placeholder's centered text, and keeps a wide row (the store-media strip) as its
-own scroll container instead of widening the page.
+carries `data-shortcut-news-card`; it fills the borrowed box and resets the
+placeholder's centered text, so the card is its own layout.
 
 One timer for the whole client re-checks every two seconds, follows a replaced
 library document and re-inserts the block after Steam re-renders. After three
@@ -101,16 +100,20 @@ achievement classes for native spacing and typography. When the module or the
 column is missing the panel is not mounted and the compact strip inside the news
 block remains as a fallback.
 
-### Store media
+### News and updates
 
-The News tab also shows the store's screenshots and trailer tiles (#93). They
-come from the same `appdetails` endpoint with `filters=screenshots,movies`, so
-no API key is needed; the backend caches the answer for 24 hours. Thumbnails are
-lazy (`loading="lazy"`), a screenshot opens its full-size image, and a trailer
-opens the store page — Steam's current answer carries only a thumbnail and
-DASH/HLS manifests, not a direct video file. An empty store answer is a muted
-line, not a broken grid; a failed one says so and reloads with the page's
-Refresh.
+The list copies Steam's store news feed (#101): one uppercase date header per
+local day, then that day's posts. A post shows its own picture extracted from
+the post body (`firstImage`), never one shared game header; a post without a
+picture is a text card. The "НОВОСТЬ" / "NEWS" label sits above the title, and
+the feed label and date close the row.
+
+Update rows use the store's other design: a wrench instead of a picture, the
+"SMALL UPDATE OR CHANGELOG" label, the title, the build line (`Build 26543859`
+for a SteamDB note) and a two-line summary. The page's Updates tab, its
+filtered-news fallback and the card's Updates tab all render through the same
+row. There is no store-media strip: the plugin does not fetch store screenshots
+or scrape the Community Hub.
 
 ### Home shelf
 

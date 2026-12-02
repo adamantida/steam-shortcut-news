@@ -6,8 +6,10 @@ import { firstImage, stripHtml, type NewsItem } from "../core/steam";
 import { ACCENT, BORDER_SOFT, HEADING, MUTED, RADIUS_ICON, SPACE, SURFACE_DEEP, TEXT, TYPE } from "../core/theme";
 import { useUiStrings } from "../core/use-language";
 
+export type NewsRowKind = "news" | "update";
+
 /** Two lines of preview text, cut with the standard -webkit-box clamp. */
-const bodyStyle: CSSProperties = {
+const previewStyle: CSSProperties = {
     color: TEXT,
     fontSize: TYPE.body,
     lineHeight: 1.5,
@@ -17,15 +19,31 @@ const bodyStyle: CSSProperties = {
     overflow: "hidden",
 };
 
-/** One news entry. Focusable so a controller can open it, guarded against double activation. */
+/** Steam's store news feed marks an update with a wrench, not a picture. */
+function WrenchGlyph(): JSX.Element {
+    return (
+        <svg width="34" height="34" viewBox="0 0 24 24" aria-hidden="true" style={{ flexShrink: 0, opacity: 0.85 }}>
+            <path
+                fill="currentColor"
+                d="M22.7 19l-9.1-9.1c.9-2.3.4-5-1.5-6.9-2-2-5-2.4-7.4-1.3L9 6 6 9 1.6 4.7C.4 7.1.9 10.1 2.9 12.1c1.9 1.9 4.6 2.4 6.9 1.5l9.1 9.1c.4.4 1 .4 1.4 0l2.3-2.3c.5-.4.5-1 .1-1.4z"
+            />
+        </svg>
+    );
+}
+
+/**
+ * One entry in the Steam-store news style (#101): a per-post picture when the
+ * post has one, a NEWS label, the title, a two-line preview and the feed/date.
+ * Update rows swap the picture for a wrench and add the build line.
+ */
 export function NewsRow(props: {
     item: NewsItem;
+    kind?: NewsRowKind;
     big?: boolean;
-    fallbackImage?: string;
     /** This row arrived after the last visit to the News tab (#94). */
     unread?: boolean;
 }): JSX.Element {
-    const { item, big = false, fallbackImage = "", unread = false } = props;
+    const { item, kind = "news", big = false, unread = false } = props;
     const ui = useUiStrings();
     const lastOpen = useRef(0);
 
@@ -38,12 +56,19 @@ export function NewsRow(props: {
         openExternal(item.url);
     };
 
-    // Most feeds only carry an image for some posts; the game's own header art
-    // keeps the list from turning into a wall of text.
-    const image = firstImage(item.contents) || fallbackImage;
-    const thumbWidth = big ? 168 : 96;
-    const thumbHeight = big ? 94 : 54;
-    const body = stripHtml(item.contents).slice(0, big ? 220 : 160);
+    const isUpdate = kind === "update";
+    // The post's own picture, never one shared header for the whole list.
+    const image = isUpdate ? null : firstImage(item.contents);
+    const imageWidth = big ? 200 : 148;
+    const imageHeight = big ? 112 : 84;
+    const summary = stripHtml(item.contents);
+    const build = isUpdate && item.gid.startsWith("build#") ? item.gid.slice(6) : "";
+    // SteamDB's summary is just "SteamDB Build <id>", already on the build line.
+    const preview = isUpdate && /^steamdb build \d+$/i.test(summary) ? "" : summary.slice(0, big ? 220 : 160);
+    // The source chip above the list already names SteamDB; the date is enough here.
+    const meta = isUpdate
+        ? (item.date ? ui.date(item.date) : "")
+        : [item.feedlabel, item.date ? ui.date(item.date) : ""].filter(Boolean).join(" · ");
 
     return (
         <Focusable
@@ -53,25 +78,27 @@ export function NewsRow(props: {
             style={{
                 display: "flex",
                 gap: SPACE.md,
-                padding: "10px 10px",
+                padding: "12px 10px",
                 borderBottom: BORDER_SOFT,
                 cursor: "pointer",
                 // Steam's placeholder centers text; a row is its own layout.
                 textAlign: "left",
             }}
         >
+            {isUpdate ? <WrenchGlyph /> : null}
             {image ? (
                 <img
                     src={image}
                     alt=""
-                    className="scn-thumb"
+                    loading="lazy"
+                    decoding="async"
                     onError={(event) => {
-                        // A wrong or missing AppID must not leave a broken-image glyph.
+                        // A dead CDN path must not leave a broken-image glyph.
                         event.currentTarget.style.display = "none";
                     }}
                     style={{
-                        width: thumbWidth,
-                        height: thumbHeight,
+                        width: imageWidth,
+                        height: imageHeight,
                         objectFit: "cover",
                         borderRadius: RADIUS_ICON,
                         border: BORDER_SOFT,
@@ -80,7 +107,18 @@ export function NewsRow(props: {
                     }}
                 />
             ) : null}
-            <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: SPACE.xs }}>
+            <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
+                <div
+                    style={{
+                        color: isUpdate ? MUTED : ACCENT,
+                        fontSize: 10,
+                        fontWeight: 700,
+                        letterSpacing: 0.6,
+                        textTransform: "uppercase",
+                    }}
+                >
+                    {isUpdate ? ui.updateLabel : ui.newsLabel}
+                </div>
                 <div
                     style={{
                         display: "flex",
@@ -101,11 +139,9 @@ export function NewsRow(props: {
                     ) : null}
                     <span style={{ minWidth: 0 }}>{item.title}</span>
                 </div>
-                <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.35 }}>
-                    {item.feedlabel}
-                    {item.date ? " · " + ui.date(item.date) : ""}
-                </div>
-                <div style={bodyStyle}>{body}</div>
+                {build ? <div style={{ color: MUTED, fontSize: TYPE.meta }}>{ui.updateBuild(build)}</div> : null}
+                <div style={previewStyle}>{preview}</div>
+                {meta ? <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.35 }}>{meta}</div> : null}
             </div>
         </Focusable>
     );
