@@ -723,7 +723,13 @@ export async function fetchEmulatorProgress(
     shortcutAppId?: number | null,
 ): Promise<ApiResult<EmulatorProgress | null>> {
     const real = await fetchEmulatorAchievements(steamAppId);
-    const usable = !real.error && real.data !== null && real.data.entries > 0;
+    // A plugin copy is a fallback, not proof that the real AppID has a store:
+    // the shortcut AppID store may still hold the real progress.
+    const usable =
+        !real.error &&
+        real.data !== null &&
+        real.data.entries > 0 &&
+        real.data.source !== "plugin";
     if (usable) {
         return real;
     }

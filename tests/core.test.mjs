@@ -933,6 +933,37 @@ test("the overlay card starts expanded and remembers being folded away", () => {
     delete globalThis.localStorage;
 });
 
+test("a plugin copy on the real AppID falls back to the shortcut store", async () => {
+    const progress = exported(api, "fetchEmulatorProgress");
+    const calls = [];
+    setCallable("read_emulator_achievements", async (args) => {
+        const { appid } = args;
+        calls.push(appid);
+        if (appid === 2054970) {
+            // The real AppID has no store: only the plugin's fallback copy.
+            return JSON.stringify({
+                source: "plugin",
+                entries: 1,
+                earned: { class_0_unlocked: { earned: true, time: 1 } },
+                sources: ["plugin"],
+                cached: true,
+            });
+        }
+        return JSON.stringify({
+            source: "gse",
+            entries: 3,
+            earned: { class_0_unlocked: { earned: true, time: 1 } },
+            sources: ["gse"],
+        });
+    });
+    const result = await progress(2054970, 2185555232);
+    assert.equal(result.error, null);
+    assert.equal(result.data.source, "gse", "the shortcut store wins over the plugin copy");
+    assert.equal(result.data.entries, 3);
+    assert.deepEqual(calls, [2054970, 2185555232], "both AppIDs are asked in order");
+    resetCallables();
+});
+
 test("installOverlay reports the dxgi loader", async () => {
     const install = exported(overlay, "installOverlay");
     setCallable("overlay_install", async (args) => {

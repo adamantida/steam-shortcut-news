@@ -241,6 +241,11 @@ end
 ---source="plugin" and cached=true.
 ---@param request number|string|{ appid: number|string }
 ---@return string JSON EmulatorProgress
+---The store kind the game's own emulator writes, resolved from the install
+---registry. Assigned with the emulator helpers below, so it is nil until the
+---module has finished loading.
+local preferred_store_kind
+
 function read_emulator_achievements(request)
     local appid = request_appid(request)
 
@@ -249,7 +254,8 @@ function read_emulator_achievements(request)
         return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
     end
 
-    local called, response = pcall(emulators.read, appid)
+    local preferred = preferred_store_kind and preferred_store_kind(appid) or nil
+    local called, response = pcall(emulators.read, appid, preferred)
     if not called or type(response) ~= "table" then
         logger:error("[shortcut-news] read_emulator_achievements failed: " .. redact(tostring(response)))
         return json.encode({ source = "", entries = 0, earned = {}, sources = {} })
@@ -1318,6 +1324,19 @@ end
 ---@param exe_dir string|nil
 ---@param gse boolean|nil already-known load_dlls answer, to avoid re-reading the DLL
 ---@return table { kind = string, appid = string, user = string }
+---True when the game's steam_api DLL carries the GSE store path. Some GSE
+---builds have no `load_dlls` marker, so the loader check alone reports them as
+---Goldberg and a restore would write into the wrong store.
+local function dll_says_gse(exe_dir)
+    for _, name in ipairs({ "steam_api64.dll", "steam_api.dll" }) do
+        local dll = path_join(exe_dir, name)
+        if path_exists(dll) and file_contains(dll, "GSE Saves") then
+            return true
+        end
+    end
+    return false
+end
+
 local function emulator_info(exe_dir, gse)
     local info = { kind = "none", appid = "", user = "" }
     if type(exe_dir) ~= "string" or exe_dir == "" then
@@ -1346,9 +1365,25 @@ local function emulator_info(exe_dir, gse)
         return info
     end
     if path_exists(path_join(exe_dir, "steam_settings")) then
-        info.kind = "goldberg"
+        info.kind = dll_says_gse(exe_dir) and "gse" or "goldberg"
     end
     return info
+end
+
+---The store kind the game's own emulator writes, from the install registry.
+---@param appid string
+---@return string|nil
+preferred_store_kind = function(appid)
+    local installs = data.installs()
+    local install = installs[appid]
+    if type(install) ~= "table" or type(install.exePath) ~= "string" then
+        return nil
+    end
+    local info = emulator_info(path_dirname(install.exePath))
+    if info.kind == "gse" or info.kind == "goldberg" then
+        return info.kind
+    end
+    return nil
 end
 
 ---State of the dxgi proxy loader in the game folder. `ours` is proven by the
