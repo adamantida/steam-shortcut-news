@@ -683,11 +683,15 @@ local function replace_file(temporary, path)
     if os.rename(temporary, path) then
         return true
     end
-    if file_size(path) == 0 then
-        -- Nothing to preserve; retrying would only repeat the same failure.
+    -- A missing destination cannot be preserved, but an existing 0-byte store
+    -- is a corrupt store and must still be replaced: only "no file at all"
+    -- means there is nothing to park as .old.
+    local existing = io.open(path, "rb")
+    if not existing then
         pcall(os.remove, temporary)
         return false
     end
+    existing:close()
     local backup = path .. ".old"
     pcall(os.remove, backup)
     if not os.rename(path, backup) then

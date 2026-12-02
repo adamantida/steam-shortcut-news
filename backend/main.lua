@@ -1804,7 +1804,12 @@ function overlay_install(payload)
         local old_ini = path_join(path_join(exe_dir, "steam_settings"), "configs.overlay.ini")
         if path_exists(old_ini) then
             local original = read_text(old_ini)
-            if original and ini_get(original, "overlay::general", "enable_experimental_overlay") ~= "0" then
+            if not original then
+                -- An unreadable ini would leave the old GSE overlay enabled while
+                -- the install claims success, so report it like a failed edit.
+                return json.encode({ ok = false, reason = "write-failed", path = old_ini })
+            end
+            if ini_get(original, "overlay::general", "enable_experimental_overlay") ~= "0" then
                 local updated = ini_set(original, "overlay::general", "enable_experimental_overlay", "0")
                 if updated ~= original then
                     if not write_text(old_ini, updated) then
@@ -2557,7 +2562,12 @@ function get_context()
             userdata_path = "",
         })
     end
-    return json.encode(context)
+    local encoded_ok, encoded = pcall(json.encode, context)
+    if not encoded_ok or type(encoded) ~= "string" then
+        logger:error("[shortcut-news] get_context could not encode its answer: " .. redact(encoded))
+        return '{"steamid64":"","steamid_known":false,"steam_path":"","userdata_path":""}'
+    end
+    return encoded
 end
 
 local function on_frontend_loaded()
