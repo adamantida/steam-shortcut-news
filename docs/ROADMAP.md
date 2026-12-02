@@ -5,7 +5,14 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.18
+## Current: 0.9.19
+
+0.9.19 brings the update indicator to the game-page card: it reads the saved
+"your version" record and the newest SteamDB build and shows the same gold
+banner and Updates-tab dot as the plugin page (#107). Patch notes load eagerly
+so the dot is right before the tab is opened. No backend change.
+
+## Previous: 0.9.18
 
 0.9.18 fixes the two bugs 0.9.17 did not actually fix. The version state now
 reads a numeric "your version" label as the build the player runs even on a
