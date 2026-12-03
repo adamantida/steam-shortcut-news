@@ -2128,6 +2128,10 @@ function overlay_install(payload)
         end
     end
 
+    -- The emulator's own schema may sit next to its DLL (Unity
+    -- _Data\Plugins\x86_64), not next to the loader. The overlay reads this
+    -- path first; the loader's parent stays the fallback.
+    local emu_settings = emulator_settings_dir(exe_dir)
     local config = {
         enabled = true,
         exe = path_basename(exe_path),
@@ -2140,6 +2144,7 @@ function overlay_install(payload)
         volume = tonumber(request.volume) or 0.8,
         position = tostring(request.position or "bottom-right"),
         demo = false,
+        schemaPath = path_join(emu_settings, "achievements.json"),
     }
     local config_path = path_join(load_dir, "overlay.json")
     if not write_text(config_path, json.encode(config)) then
@@ -2163,7 +2168,6 @@ function overlay_install(payload)
     local gse_overlay_disabled = false
     local gse_owned = gse or gse_emulator_dll(exe_dir) ~= nil
     if gse_owned then
-        local emu_settings = emulator_settings_dir(exe_dir)
         local old_ini = path_join(emu_settings, "configs.overlay.ini")
         if path_exists(old_ini) then
             local original = read_text(old_ini)

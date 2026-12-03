@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.25 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.26 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -386,7 +386,10 @@ When reviewing (yours or a subagent's) diff:
 - The overlay's toast title comes from `steam_settings\achievements.json`; when
   that file is missing (a SteamAutoCrack/GSE install does not always write one),
   the `icons.json` entry's `displayName`/`description` is the fallback, so the
-  title is never the raw API name.
+  title is never the raw API name. `overlay_install` writes `schemaPath` into
+  `overlay.json` (the emulator's settings dir, e.g.
+  `_Data\Plugins\x86_64\steam_settings\achievements.json`); the overlay reads it
+  first and falls back to the loader's parent.
 
 **Millennium / Steam**
 

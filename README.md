@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.25-e4a74a?style=flat-square" alt="Release 0.9.25"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.26-e4a74a?style=flat-square" alt="Release 0.9.26"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -126,7 +126,7 @@ The sound library is a plain folder: `%APPDATA%\shcut-news\sounds`. The plugin s
 - Achievements need the Web API key for Steam data. Without it the panel can still list the emulator's own `steam_settings\achievements.json`; Steam progress additionally needs the game in the Steam library, local emulator progress does not.
 - The emulator's own `steam_settings\achievements.json` supplies the list, not progress: the "List only" badge stays until a store proves progress. Its icon hashes are shown from the Steam CDN, so offline the art stays gray. A Unity repack keeps that folder under `<Game>_Data\Plugins\x86_64`, and the plugin reads it there.
 - A RUNE/CODEX build whose `achievements.ini` declares `Count=0` found no achievement list and will never record one; the panel says so and suggests another crack (Goldberg/GSE) or [SteamAutoCrack](https://github.com/SteamAutoCracks/Steam-auto-crack). The plugin only opens that page; it never downloads or runs the tool.
-- The in-game toast title comes from the panel's `icons.json` when the game has no `steam_settings\achievements.json` (a SteamAutoCrack/GSE install does not always write one); the notification sound plays once — the Steam-window toast skips it while the overlay is installed.
+- The in-game toast title comes from the emulator's `steam_settings\achievements.json` (the plugin points the overlay at it with `schemaPath`, including the Unity `_Data\Plugins\x86_64` folder); when that file is missing, the panel's `icons.json` supplies the name. The notification sound plays once — the Steam-window toast skips it while the overlay is installed.
 - Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files.
 - The shortcut's AppID has to match the store copy the emulator wrote for; the plugin does not guess from file names.
 - Automatic matching treats a lone `X`, `V` or `I` as part of the title, not as a sequel number: "Mega Man X" will not auto-match "Mega Man 10".

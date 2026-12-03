@@ -27,6 +27,10 @@ pub struct Config {
     pub dx12: bool,
     /// Draw in Vulkan games through the implicit layer. On by default.
     pub vulkan: bool,
+    /// Absolute path of the emulator's `achievements.json`, written by the
+    /// plugin. Empty (older installs) falls back to the loader's parent.
+    #[serde(default)]
+    pub schema_path: String,
 }
 
 impl Default for Config {
@@ -45,6 +49,7 @@ impl Default for Config {
             test_seq: 0,
             dx12: true,
             vulkan: true,
+            schema_path: String::new(),
         }
     }
 }
@@ -100,7 +105,7 @@ pub fn load_config(module_dir: Option<&Path>) {
         } else {
             crate::log::write("config file missing, using defaults");
         }
-        load_schema(dir);
+        load_schema(dir, &config);
         load_percentages(dir);
     }
     publish(config);
@@ -200,11 +205,22 @@ pub fn note_renderer(renderer: &str) {
     }
 }
 
-fn load_schema(module_dir: &Path) {
-    let path = module_dir
+fn schema_path_for(module_dir: &Path, configured: &str) -> PathBuf {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return path;
+        }
+    }
+    module_dir
         .parent()
         .map(|p| p.join("achievements.json"))
-        .unwrap_or_else(|| module_dir.join("achievements.json"));
+        .unwrap_or_else(|| module_dir.join("achievements.json"))
+}
+
+fn load_schema(module_dir: &Path, config: &Config) {
+    let path = schema_path_for(module_dir, &config.schema_path);
     let mut map = HashMap::new();
     if let Ok(text) = std::fs::read_to_string(&path) {
         if let Ok(entries) = serde_json::from_str::<Vec<SchemaEntry>>(&text) {
@@ -442,7 +458,7 @@ pub fn schema_icon_urls() -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{icon_path_in, Config};
+    use super::{icon_path_in, schema_path_for, Config};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -457,6 +473,31 @@ mod tests {
         fs::create_dir_all(dir.join("icons")).unwrap();
         fs::write(dir.join("icons").join("a.png"), b"icon").unwrap();
         dir
+    }
+
+    #[test]
+    fn the_configured_schema_path_wins_when_it_exists() {
+        let dir = std::env::temp_dir().join(format!(
+            "shcut-news-schema-{}-{}",
+            std::process::id(),
+            "configured"
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let schema = dir.join("achievements.json");
+        fs::write(&schema, "[]").unwrap();
+
+        let module = Path::new("C:/game/steam_settings/load_dlls");
+        assert_eq!(schema_path_for(module, schema.to_str().unwrap()), schema);
+        assert_eq!(
+            schema_path_for(module, "C:/missing/achievements.json"),
+            PathBuf::from("C:/game/steam_settings/achievements.json")
+        );
+        assert_eq!(
+            schema_path_for(module, ""),
+            PathBuf::from("C:/game/steam_settings/achievements.json")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

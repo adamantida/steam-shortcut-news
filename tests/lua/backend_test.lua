@@ -2820,6 +2820,12 @@ local function test_overlay_loader(report)
             tostring(files[load_dir .. "\\overlay.json"])
         )
         report(
+            "install points the overlay at the emulator schema",
+            contains(files[load_dir .. "\\overlay.json"] or "", '"schemaPath"')
+                and contains(files[load_dir .. "\\overlay.json"] or "", "steam_settings"),
+            tostring(files[load_dir .. "\\overlay.json"])
+        )
+        report(
             "a non-GSE game keeps its configs.overlay.ini",
             files[rune_ini] == "[overlay::general]\nenable_experimental_overlay=1\n",
             tostring(files[rune_ini])

@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.25
+## Current: 0.9.26
+
+0.9.26 points the overlay at the emulator's own schema. `overlay_install` now
+writes `schemaPath` into `overlay.json` — the emulator's
+`steam_settings\achievements.json`, which for a Unity repack lives under
+`<Game>_Data\Plugins\x86_64` — and the overlay reads it before its old
+loader-parent fallback. After SteamAutoCrack the schema was next to the GSE DLL,
+not next to the loader, so the toast showed the raw API name even though the
+file existed. The `icons.json` fallback from 0.9.25 remains the second source.
+
+## Previous: 0.9.25
 
 0.9.25 fixes the in-game toast after a SteamAutoCrack/GSE install: such a setup
 does not always write `steam_settings\achievements.json`, so the overlay had no

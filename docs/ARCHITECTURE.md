@@ -612,17 +612,21 @@ With an API key the panel calls `overlay_icons`, which writes
 entries). Each entry also carries the achievement's `displayName` and
 `description`; when the game has no `steam_settings\achievements.json`,
 `state::schema_entry` falls back to them, so the toast never shows the raw API
-name. At startup the overlay downloads missing images through WinINet into
-`load_dlls\icons\<apiname>.<ext>` with a signature check, a 1 MB cap and 8 s
-timeouts. `state::icon_for` tries the schema first and then the cache. Schema
-icon paths are untrusted: only a plain relative path that canonicalises inside
-`steam_settings` is used, while absolute paths, `..` components, drive prefixes
-and UNC paths are refused and logged once per distinct value (at most eight
-lines); the CDN cache is then the fallback. The watcher re-checks the manifest
-every ~5 s, so a sync during play is picked up without a restart. Without a key
-or offline the gray placeholder stays. The client toast skips its sound when the
-overlay is installed (`UnlockEvent.overlay`): the overlay plays the same file,
-so an unlock is heard once.
+name. `overlay_install` also writes `schemaPath` into `overlay.json` — the
+emulator's own `achievements.json` (a Unity repack keeps it under
+`_Data\Plugins\x86_64\steam_settings`), which the overlay reads first; the
+loader's parent is the fallback. At startup the overlay downloads missing
+images through WinINet into `load_dlls\icons\<apiname>.<ext>` with a signature
+check, a 1 MB cap and 8 s timeouts. `state::icon_for` tries the schema first and
+then the cache. Schema icon paths are untrusted: only a plain relative path that
+canonicalises inside `steam_settings` is used, while absolute paths, `..`
+components, drive prefixes and UNC paths are refused and logged once per
+distinct value (at most eight lines); the CDN cache is then the fallback. The
+watcher re-checks the manifest every ~5 s, so a sync during play is picked up
+without a restart. Without a key or offline the gray placeholder stays. The
+client toast skips its sound when the overlay is installed
+(`UnlockEvent.overlay`): the overlay plays the same file, so an unlock is heard
+once.
 
 ## 8. Where the plugin hooks into Steam
 

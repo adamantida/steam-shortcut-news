@@ -538,12 +538,16 @@ and disables GSE's experimental overlay in the DLL's `configs.overlay.ini`.
 delisted game): it returns the array from `steam_settings\achievements.json`,
 read-only, and never treats it as progress.
 
-The overlay's toast title comes from `steam_settings\achievements.json`. A
-SteamAutoCrack/GSE install does not always write that file, so the panel's
-`icons.json` entry now carries `displayName`/`description` and the overlay falls
-back to it (`state::schema_entry`). The client toast skips its sound when the
-in-game overlay is installed: the overlay plays the same file, and two copies at
-once sound like a bug.
+The overlay's toast title comes from the emulator's
+`steam_settings\achievements.json`: `overlay_install` writes its absolute path
+as `schemaPath` in `overlay.json` (a Unity repack keeps it under
+`_Data\Plugins\x86_64`), and the overlay reads it before the loader-parent
+fallback. A SteamAutoCrack/GSE install does not always write the file next to
+the loader, so the panel's `icons.json` entry also carries
+`displayName`/`description` and the overlay falls back to it
+(`state::schema_entry`). The client toast skips its sound when the in-game
+overlay is installed: the overlay plays the same file, and two copies at once
+sound like a bug.
 `[SteamAchievements] Count`. `emulator_probe` reports it as `declaredCount`;
 zero means the emulator found no list and will never record an achievement, so
 the panel suggests another crack (Goldberg/GSE) or SteamAutoCrack instead of
