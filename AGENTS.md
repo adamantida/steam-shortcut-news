@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.26 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.27 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -410,6 +410,10 @@ When reviewing (yours or a subagent's) diff:
   sent to `api.steampowered.com`; cache entries are split per API key by a
   non-reversible fingerprint, log lines are redacted, and the raw key is never
   stored or logged.
+- `loginusers.vdf` may omit `MostRecent "1"` (newer clients). `get_context`
+  falls back to the only account, the newest `timestamp`, then `AutoLogin "1"`;
+  a stray `MostRecent` outside an account block is ignored. A valid key must
+  not answer "account not found" on such a file.
 
 **Environment**
 

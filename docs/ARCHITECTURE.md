@@ -240,6 +240,12 @@ the frontend can tell a failure from an empty answer:
 {"ok":false,"status":403,"error":"forbidden","body":"...","cached":false}
 ```
 
+`get_context` reads `config\loginusers.vdf`. `MostRecent "1"` is the canonical
+marker, but newer clients can omit it; the lookup then takes the only account,
+the newest `timestamp`, or `AutoLogin "1"`. A stray `MostRecent` outside an
+account block is ignored. The frontend keeps an unknown answer for 2 s and
+retries, so an early-startup miss cannot pin ownership off for the session.
+
 ### Whitelist
 
 Everything outside this list is refused before a request is made:

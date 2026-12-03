@@ -2853,6 +2853,11 @@ end
 ---fetch its achievements as if they were the user's.
 ---@param steam_path string
 ---@return string|nil
+---The signed-in Steam account. `MostRecent "1"` is the canonical marker, but
+---newer clients can omit the whole field from a valid loginusers.vdf. Fall back
+---to the only account, then the newest timestamp, then AutoLogin.
+---@param steam_path string|nil
+---@return string|nil
 local function most_recent_steamid(steam_path)
     if type(steam_path) ~= "string" or steam_path == "" then
         return nil
@@ -2865,34 +2870,66 @@ local function most_recent_steamid(steam_path)
     end
 
     local tokens = tokenize_vdf(contents)
-    local stack = {}
-    local depth = 0
+    local accounts = {}
+    local current = nil
     local pending = nil
+    local depth = 0
     for index = 1, #tokens do
         local token = tokens[index]
         if token.kind == "string" then
-            if #token.value >= 5 and string.match(token.value, "^%d+$") then
-                pending = token.value
-            end
-            local next_token = tokens[index + 1]
-            if token.value == "MostRecent"
-                and next_token
-                and next_token.kind == "string"
-                and next_token.value == "1"
-                and stack[depth]
-            then
-                return stack[depth]
+            if current == nil then
+                if #token.value >= 5 and string.match(token.value, "^%d+$") then
+                    pending = token.value
+                end
+            else
+                local next_token = tokens[index + 1]
+                if next_token and next_token.kind == "string" then
+                    if token.value == "MostRecent" then
+                        current.most_recent = next_token.value == "1"
+                    elseif token.value == "AutoLogin" then
+                        current.auto_login = next_token.value == "1"
+                    elseif token.value == "timestamp" then
+                        current.timestamp = tonumber(next_token.value) or 0
+                    end
+                end
             end
         elseif token.kind == "open" then
             depth = depth + 1
-            stack[depth] = pending
+            if depth == 2 and pending then
+                current = { steamid = pending, most_recent = false, auto_login = false, timestamp = 0 }
+                accounts[#accounts + 1] = current
+            end
             pending = nil
         else
-            stack[depth] = nil
+            if depth == 2 then
+                current = nil
+            end
             depth = math.max(0, depth - 1)
         end
     end
 
+    for _, account in ipairs(accounts) do
+        if account.most_recent then
+            return account.steamid
+        end
+    end
+    if #accounts == 1 then
+        return accounts[1].steamid
+    end
+    local newest = nil
+    for _, account in ipairs(accounts) do
+        if account.timestamp > 0 and (newest == nil or account.timestamp > newest.timestamp) then
+            newest = account
+        end
+    end
+    if newest then
+        return newest.steamid
+    end
+    for _, account in ipairs(accounts) do
+        if account.auto_login then
+            return account.steamid
+        end
+    end
     return nil
 end
 
@@ -2938,7 +2975,7 @@ local function build_context()
 
     local steamid = most_recent_steamid(steam_path)
     if not steamid then
-        logger:info("[shortcut-news] get_context: no account block has MostRecent \"1\"; steamid64 is unknown")
+        logger:info("[shortcut-news] get_context: loginusers.vdf has no usable account block; steamid64 is unknown")
     end
 
     return {

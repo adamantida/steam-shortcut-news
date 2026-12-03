@@ -1127,10 +1127,94 @@ local function test_get_context(report)
         "\t{",
         '\t\t"AccountName"\t\t"x"',
         "\t}",
+        '\t"76561198000000002"',
+        "\t{",
+        '\t\t"AccountName"\t\t"y"',
+        "\t}",
         "}",
     }, "\n")
     local outside = main.get_context()
     report('MostRecent "1" outside an account block is not proof', contains(outside, '"steamid_known":false'), outside)
+
+    -- Newer clients can omit MostRecent entirely; one account is still proof.
+    files[LOGINUSERS] = table.concat({
+        '"users"',
+        "{",
+        '\t"76561198028437038"',
+        "\t{",
+        '\t\t"AccountName"\t\t"matarkulovviktor"',
+        '\t\t"AutoLogin"\t\t"1"',
+        '\t\t"timestamp"\t\t"1796295712"',
+        "\t}",
+        "}",
+    }, "\n")
+    local single = main.get_context()
+    report(
+        "a single account without MostRecent is still the signed-in account",
+        contains(single, '"steamid64":"76561198028437038"') and contains(single, '"steamid_known":true'),
+        single
+    )
+
+    files[LOGINUSERS] = table.concat({
+        '"users"',
+        "{",
+        '\t"76561198000000001"',
+        "\t{",
+        '\t\t"timestamp"\t\t"100"',
+        "\t}",
+        '\t"76561198000000002"',
+        "\t{",
+        '\t\t"timestamp"\t\t"200"',
+        "\t}",
+        "}",
+    }, "\n")
+    local newest = main.get_context()
+    report(
+        "without MostRecent the newest timestamp picks the account",
+        contains(newest, '"steamid64":"76561198000000002"') and contains(newest, '"steamid_known":true'),
+        newest
+    )
+
+    files[LOGINUSERS] = table.concat({
+        '"users"',
+        "{",
+        '\t"76561198000000001"',
+        "\t{",
+        '\t\t"AutoLogin"\t\t"1"',
+        "\t}",
+        '\t"76561198000000002"',
+        "\t{",
+        '\t\t"AutoLogin"\t\t"0"',
+        "\t}",
+        "}",
+    }, "\n")
+    local auto = main.get_context()
+    report(
+        "without MostRecent or timestamps AutoLogin picks the account",
+        contains(auto, '"steamid64":"76561198000000001"') and contains(auto, '"steamid_known":true'),
+        auto
+    )
+
+    files[LOGINUSERS] = table.concat({
+        '"users"',
+        "{",
+        '\t"76561198000000001"',
+        "\t{",
+        '\t\t"MostRecent"\t\t"1"',
+        '\t\t"timestamp"\t\t"100"',
+        "\t}",
+        '\t"76561198000000002"',
+        "\t{",
+        '\t\t"timestamp"\t\t"200"',
+        "\t}",
+        "}",
+    }, "\n")
+    local marked = main.get_context()
+    report(
+        "MostRecent still wins over a newer timestamp",
+        contains(marked, '"steamid64":"76561198000000001"'),
+        marked
+    )
 
     files[LOGINUSERS] = nil
     local missing = main.get_context()

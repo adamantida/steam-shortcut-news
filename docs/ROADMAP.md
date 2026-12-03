@@ -5,7 +5,16 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.26
+## Current: 0.9.27
+
+0.9.27 fixes "Не удалось найти аккаунт Steam" for a valid Web API key. Newer
+Steam clients can write a valid `loginusers.vdf` without the `MostRecent "1"`
+marker; the plugin required it, so ownership, progress and the key test were
+disabled. The lookup now falls back to the only account, then the newest
+`timestamp`, then `AutoLogin "1"`; a stray `MostRecent` outside an account block
+is ignored.
+
+## Previous: 0.9.26
 
 0.9.26 points the overlay at the emulator's own schema. `overlay_install` now
 writes `schemaPath` into `overlay.json` — the emulator's
