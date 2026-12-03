@@ -60,6 +60,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
 | `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, `achievementsLoadKey` |
 | `core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated schema write |
+| `core/local-schema.ts` | Reads the emulator's own `steam_settings\achievements.json` as the definitions fallback when Steam has no schema (no key, offline, delisted); maps icon hashes onto the CDN |
 | `core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `core/dom.ts` | Placeholder detection, marking and restore |
 | `core/steam-layout.ts` | Hashed Steam CSS-module lookup and right-column anchor |
@@ -212,12 +213,13 @@ that is only a table entry is not reachable from the frontend: 0.9.17's
 `cache_clear` was exactly that and answered `function not found`.
 
 `backend/main.lua` returns one table; a function missing from it is unreachable
-from the frontend. It exports twenty-five frontend callables plus three
+from the frontend. It exports twenty-six frontend callables plus three
 Millennium lifecycle hooks:
 
 ```text
 log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
+read_local_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
 sound_list  sound_select  sound_get
@@ -355,7 +357,14 @@ an answer from Steam; the proxy's reason word never becomes user text.
 | unavailable | false | none | no bar; list + rarity; "not in library" |
 | unavailable | true | entries > 0 | `emulator`; Steam progress unavailable |
 | unavailable | true or null | none | no bar; explain auth, privacy or unknown |
-| no key | any | any | key prompt; no list |
+| no key | any | any | local schema list when present; key prompt only when neither |
+
+When Steam has no schema (no key, offline, a delisted game),
+`loadAchievementsFor` falls back to the emulator's own
+`steam_settings\achievements.json` (`core/local-schema.ts`): the definitions are
+the game's, progress still comes from the store, and `progressSource` stays null
+until a store proves it. The view marks the list "Local schema" so it never
+looks like Steam data.
 
 `owned === null` means unknown and is never collapsed to `false`. If
 `owned === false`, `GetPlayerAchievements` is not called at all.
@@ -406,6 +415,14 @@ Rules:
 GSE and Goldberg key their files by the AppID the game process saw, which for a
 Steam shortcut is the shortcut AppID. The panel asks for the real AppID first and
 the shortcut AppID second, and the watcher polls both.
+
+A Unity repack keeps `steam_api64.dll` and its `steam_settings` under
+`<Game>_Data\Plugins\x86_64`, so the exe folder is not where the emulator reads
+them. `find_emulator_dll` resolves that layout; the schema repair, the local
+schema reader and the GSE identity all use the DLL's folder. `overlay_install`
+still writes `load_dlls` next to the exe because the `dxgi.dll` loader reads its
+own folder, and disables GSE's experimental overlay in the DLL's
+`steam_settings\configs.overlay.ini`.
 
 ### Repair
 

@@ -1777,7 +1777,14 @@ local function test_emulator_nested_layouts(report)
                     return true
                 end,
             }),
-            json = json_stub(),
+            json = json_stub({
+                decode = function(text)
+                    if scenario.decode then
+                        return scenario.decode(text)
+                    end
+                    return nil
+                end,
+            }),
             logger = quiet_logger(),
             millennium = {
                 ready = function() end,
@@ -1810,7 +1817,10 @@ local function test_emulator_nested_layouts(report)
             },
             utils = utils_stub({
                 getenv = env_stub("C:/App", "C:/Pub"),
-                read_file = function()
+                read_file = function(path)
+                    if scenario.reads and scenario.reads[path] ~= nil then
+                        return scenario.reads[path]
+                    end
                     return nil
                 end,
                 write_file = function(path, contents)
@@ -1843,6 +1853,7 @@ local function test_emulator_nested_layouts(report)
         dirs = { [UNITY_ROOT] = { { path = UNITY_DATA, is_directory = true } } },
         writes = {},
         created = {},
+        reads = {},
     }
 
     local unity_main, unity_saved = load_main(unity)
@@ -1883,6 +1894,91 @@ local function test_emulator_nested_layouts(report)
         #unity.created == 1 and unity.created[1] == UNITY_SETTINGS,
         table.concat(unity.created, ",")
     )
+
+    -- The panel reads this schema when Steam has no API key or network.
+    unity.exists[UNITY_SCHEMA] = true
+    unity.reads[UNITY_SCHEMA] = "\239\187\191" .. "[{\"name\":\"ACH_1\"}]"
+    unity.decode = function(text)
+        if string.sub(text, 1, 1) == "\239" then
+            return nil
+        end
+        return {
+            {
+                name = "ACH_1",
+                displayName = "One",
+                description = "First",
+                hidden = false,
+                icon = "images/aaa.jpg",
+                icongray = "images/bbb.jpg",
+            },
+            {
+                name = "ACH_2",
+                displayName = "Two",
+                description = "",
+                hidden = true,
+                icon = "images/ccc.jpg",
+            },
+        }
+    end
+
+    local local_schema = unity_main.read_local_schema({ exePath = UNITY_EXE })
+    report(
+        "read_local_schema reads the schema next to the emulator DLL",
+        contains(local_schema, '"ok":true')
+            and contains(local_schema, '"count":2')
+            and contains(local_schema, '"displayName":"One"')
+            and contains(local_schema, '"icon":"images/aaa.jpg"'),
+        local_schema
+    )
+    report(
+        "read_local_schema strips a UTF-8 BOM",
+        contains(local_schema, '"ok":true'),
+        local_schema
+    )
+    report(
+        "read_local_schema keeps the hidden flag",
+        contains(local_schema, '"hidden":true') and contains(local_schema, '"hidden":false'),
+        local_schema
+    )
+
+    unity.decode = function()
+        return nil
+    end
+    local broken_schema = unity_main.read_local_schema({ exePath = UNITY_EXE })
+    report(
+        "read_local_schema refuses unparsable JSON",
+        contains(broken_schema, '"reason":"parse-failed"'),
+        broken_schema
+    )
+
+    unity.decode = function()
+        return { { displayName = "no name" } }
+    end
+    local nameless = unity_main.read_local_schema({ exePath = UNITY_EXE })
+    report(
+        "read_local_schema refuses an entry without a name",
+        contains(nameless, '"reason":"invalid-schema"'),
+        nameless
+    )
+
+    unity.exists[UNITY_SCHEMA] = nil
+    local missing_schema = unity_main.read_local_schema({ exePath = UNITY_EXE })
+    report(
+        "read_local_schema reports a missing schema",
+        contains(missing_schema, '"reason":"no-schema"') and contains(missing_schema, "Plugins"),
+        missing_schema
+    )
+    unity.exists[UNITY_SCHEMA] = true
+
+    local no_dll_exe = "C:\\Games\\NoEmulator\\NoEmulator.exe"
+    unity.exists[no_dll_exe] = true
+    local no_emulator = unity_main.read_local_schema({ exePath = no_dll_exe })
+    report(
+        "read_local_schema refuses a game without an emulator",
+        contains(no_emulator, '"reason":"no-emulator"'),
+        no_emulator
+    )
+
     restore(unity_saved)
 
     -- Unreal: <Game>\Engine\Binaries\ThirdParty\Steamworks\<version>\Win64 with
@@ -2812,7 +2908,11 @@ local function test_overlay_icons(report)
             return true
         end,
         list = function(root)
-            flat_list_calls = flat_list_calls + 1
+            -- Emulator detection also lists folders; only the flat listing of
+            -- the icon directory is what the count assertion is about.
+            if root == icons_dir then
+                flat_list_calls = flat_list_calls + 1
+            end
             local entries = {}
             local prefix = root .. "\\"
             for path in pairs(files) do
@@ -3073,7 +3173,7 @@ local function test_callable_contract(report)
     end
 
     local names = exported_names(main)
-    report("the returned table exports 25 frontend callables", #names == 25, tostring(#names))
+    report("the returned table exports 26 frontend callables", #names == 26, tostring(#names))
 
     for _, name in ipairs(names) do
         local called, answer = pcall(main[name], nil)
@@ -3283,7 +3383,7 @@ local function test_callable_contract(report)
     }
 
     local hostile_names = exported_names(hostile_main)
-    report("the raising world still exports 25 callables", #hostile_names == 25, tostring(#hostile_names))
+    report("the raising world still exports 26 callables", #hostile_names == 26, tostring(#hostile_names))
     for _, name in ipairs(hostile_names) do
         local called, answer = pcall(hostile_main[name], payloads[name])
         if name == "cache_clear" then

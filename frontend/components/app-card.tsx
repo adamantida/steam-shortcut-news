@@ -5,7 +5,7 @@ import { clearApiCaches, fetchPatchNotes, fetchStoreNews } from "../core/api";
 import type { ApiFailure } from "../core/errors";
 import { debugLog, warn } from "../core/debug";
 import { cardUpdates } from "../core/card-updates";
-import { getAppName, isShortcut } from "../core/library";
+import { getAppName, getShortcutExe, isShortcut } from "../core/library";
 import { openNewsPage, openUpdatesPage } from "../core/navigation";
 import type { PatchNote } from "../core/rss";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
@@ -211,7 +211,7 @@ export function AppPageNewsCard(props: { inline?: boolean; hideAchievements?: bo
 
         // Achievements do not wait for the news request: a slow or failed news call
         // must not hide progress.
-        void loadAchievementsFor(stored.steamAppId, configRef.current, appid)
+        void loadAchievementsFor(stored.steamAppId, configRef.current, appid, getShortcutExe(appid))
             .then((achievementView) => {
                 if (cancelled) {
                     return;

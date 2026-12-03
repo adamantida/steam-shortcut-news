@@ -615,7 +615,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setLoading(true);
         void (async () => {
             try {
-                const loaded = await loadAchievementsFor(steamAppId, configRef.current, appid);
+                const loaded = await loadAchievementsFor(steamAppId, configRef.current, appid, getShortcutExe(appid));
                 if (!cancelled) {
                     setView(loaded);
                     setLoading(false);
@@ -926,7 +926,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (appid === null || !overlayExe || steamAppId === null) {
             return;
         }
-        if (!overlayState?.installed || !view || view.achievements.length === 0 || !view.hasApiKey) {
+        if (!overlayState?.installed || !view || view.achievements.length === 0) {
             return;
         }
         if (iconsSyncRef.current === appid) {
@@ -1077,7 +1077,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         return null;
     }
 
-    if (!view.hasApiKey) {
+    if (!view.hasApiKey && view.achievements.length === 0) {
         return <Section strings={strings}>{message(strings.noKey)}</Section>;
     }
 

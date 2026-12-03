@@ -61,6 +61,7 @@ imported too. Current files:
 | `tests/home-shelf.test.mjs` | The home shelf: route gate, one entry per shortcut, newest-first order and the geometry-based column anchor |
 | `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
 | `tests/achievement-panel.test.mjs` | The compact panel model: the featured unlock, the 8/6 row limits, overflow and the list-only mode |
+| `tests/local-schema.test.mjs` | The local schema fallback: icon-hash mapping, the backend answer, no-key lists and emulator progress next to them |
 | `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation, and `achievementsLoadKey` ignores display-only settings while every field the load reads changes it |
 | `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text, the key-storage notice and the refused-save notice |
 | `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |
@@ -525,6 +526,15 @@ Goldberg's JSON keys.
 `gbe_fork` (Detanup01) is a maintained fork whose experimental build implements
 `load_dlls`, but it keeps saves in `%APPDATA%\GSE Saves`. The overlay works with
 it; only the save store differs, and the panel reads both.
+
+A Unity repack keeps `steam_api64.dll` and `steam_settings` under
+`<Game>_Data\Plugins\x86_64`. `find_emulator_dll` resolves that layout for the
+repair, `read_local_schema` and the GSE identity; `overlay_install` still writes
+`load_dlls` next to the exe because the `dxgi.dll` loader reads its own folder,
+and disables GSE's experimental overlay in the DLL's `configs.overlay.ini`.
+`read_local_schema` is the panel's definitions fallback (no key, offline or a
+delisted game): it returns the array from `steam_settings\achievements.json`,
+read-only, and never treats it as progress.
 
 For DD2 specifically, copying the RUNE `remote` files into the Goldberg store did
 not make the game accept them: it showed the first-launch language setup and
