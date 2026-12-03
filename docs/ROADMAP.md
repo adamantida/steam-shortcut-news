@@ -5,7 +5,19 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.21
+## Current: 0.9.22
+
+0.9.22 fixes the rare-achievement motion after 0.9.21. The ray band now starts
+outside the icon (63–96 % of a `-16px` wrapper instead of 54–72 % of a `-14px`
+one), so the rays are visible; the rare row keeps `overflow: visible` and clips
+only its shimmer child, so the aura and rays are no longer cut off; the hover
+shimmer loops while hovered instead of running once for 900 ms; the page's rare
+rows get the rays too, and the compact panel's featured icon keeps the aura/rays
+even when the newest unlock is common. The project skill
+`.dsh/skills/svg-css-parity` records the parity checklist that would have caught
+this. No backend, Lua or Rust change.
+
+## Previous: 0.9.21
 
 0.9.21 redesigns both achievement surfaces after the approved SVG mockups. The
 game-page right column returns to Steam's compact scheme — summary, one featured

@@ -329,7 +329,8 @@ export const UI_CSS = `
     border-radius: 8px;
     background: linear-gradient(90deg, rgba(228, 167, 74, 0.07) 0%, rgba(228, 167, 74, 0.02) 60%, transparent 100%);
     box-shadow: 0 0 18px rgba(228, 167, 74, 0.10), inset 0 0 0 1px rgba(228, 167, 74, 0.16);
-    overflow: hidden;
+    /* The aura and rays must escape the row; the shimmer gets its own clip. */
+    overflow: visible;
 }
 .scn-rare-row::before {
     content: "";
@@ -348,27 +349,32 @@ export const UI_CSS = `
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
     -webkit-mask-composite: xor;
     mask-composite: exclude;
-    animation: scn-rare-border 6s linear infinite;
+    animation: scn-rare-border 7s linear infinite;
     pointer-events: none;
 }
-.scn-rare-row::after {
-    content: "";
+/* The shimmer lives in a child so the row itself can show the aura/rays. */
+.scn-rare-shimmer {
     position: absolute;
     inset: 0;
     z-index: -1;
     border-radius: inherit;
-    background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.10) 50%, transparent 65%);
-    transform: translateX(-130%);
-    opacity: 0;
+    overflow: hidden;
     pointer-events: none;
 }
-.scn-rare-row:hover::after {
-    opacity: 1;
-    animation: scn-rare-shimmer 900ms cubic-bezier(0.2, 0.7, 0.3, 1);
+.scn-rare-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.12) 50%, transparent 65%);
+    transform: translateX(-130%);
+}
+.scn-rare-row:hover .scn-rare-shimmer::after {
+    animation: scn-rare-shimmer 2.6s linear infinite;
 }
 /* Same specificity as scn-ach-row:hover, defined later: keep the gold tint. */
 .scn-rare-row:hover {
     background: linear-gradient(90deg, rgba(228, 167, 74, 0.11) 0%, rgba(228, 167, 74, 0.04) 60%, transparent 100%);
+    box-shadow: 0 0 28px rgba(228, 167, 74, 0.22), inset 0 0 0 1px rgba(228, 167, 74, 0.38);
 }
 @keyframes scn-rare-border {
     to { --scn-rare-angle: 360deg; }
@@ -402,7 +408,7 @@ export const UI_CSS = `
 .scn-rare-icon--rays::after {
     content: "";
     position: absolute;
-    inset: -14px;
+    inset: -16px;
     z-index: -2;
     border-radius: 50%;
     background: repeating-conic-gradient(
@@ -410,10 +416,11 @@ export const UI_CSS = `
         rgba(228, 167, 74, 0.55) 0deg 2.5deg,
         transparent 2.5deg 30deg
     );
-    -webkit-mask: radial-gradient(circle, transparent 54%, #000 55%, #000 72%, transparent 73%);
-    mask: radial-gradient(circle, transparent 54%, #000 55%, #000 72%, transparent 73%);
+    /* The band starts outside the icon: 48px icon -> 80px box, rays 25–38px. */
+    -webkit-mask: radial-gradient(circle, transparent 63%, #000 64%, #000 96%, transparent 97%);
+    mask: radial-gradient(circle, transparent 63%, #000 64%, #000 96%, transparent 97%);
     animation: scn-rare-spin 14s linear infinite;
-    opacity: 0.7;
+    opacity: 0.85;
     pointer-events: none;
 }
 @keyframes scn-rare-pulse {
@@ -655,7 +662,7 @@ export const UI_CSS = `
     .scn-progress__fill,
     .scn-ach-row,
     .scn-rare-row::before,
-    .scn-rare-row::after,
+    .scn-rare-shimmer::after,
     .scn-rare-icon::before,
     .scn-rare-icon::after,
     .scn-rare-badge::before,
@@ -682,7 +689,7 @@ export const UI_CSS = `
         mask: none;
         box-shadow: inset 0 0 0 1px rgba(228, 167, 74, 0.35);
     }
-    .scn-rare-row::after,
+    .scn-rare-shimmer,
     .scn-rare-icon--rays::after,
     .scn-progress__fill::after {
         display: none;

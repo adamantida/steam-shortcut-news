@@ -146,7 +146,7 @@ function AchievementIcon(props: {
     labels: AchievementPanelStrings;
     /** Overrides the plain name/hidden title; the icon rows add the stats here. */
     tooltip?: string;
-    /** The featured card draws the animated rays behind its rare icon. */
+    /** The featured card draws the animated rays behind its icon, rare or not. */
     rays?: boolean;
 }): JSX.Element {
     const { achievement, size, state, showHidden, labels, tooltip, rays = false } = props;
@@ -161,6 +161,9 @@ function AchievementIcon(props: {
     const title = tooltip ?? (concealed ? labels.hidden : achievement.displayName);
     // The glow stays on earned icons only, like Steam's own achievement rows.
     const rare = achievement.unlocked === true && isRare(achievement);
+    // The featured icon is the panel's hero: it keeps the aura/rays even when
+    // the newest unlock is not rare, so the mockup's motion is always visible.
+    const glow = rare || rays;
 
     // #22: a neutral (list-only) cell keeps its normal icon and only fades;
     // a real locked state gets the shared locked treatment.
@@ -177,8 +180,8 @@ function AchievementIcon(props: {
             className={cn(
                 iconStyles.AchievementIconWrapper,
                 cellClass,
-                rare && "scn-rare-icon",
-                rare && rays && "scn-rare-icon--rays",
+                glow && "scn-rare-icon",
+                glow && rays && "scn-rare-icon--rays",
             )}
             title={title}
             style={{
@@ -187,11 +190,11 @@ function AchievementIcon(props: {
                 display: "inline-block",
                 position: "relative",
                 flexShrink: 0,
-                // The rare aura and rays sit outside the cell; only the art is clipped.
-                overflow: rare ? "visible" : "hidden",
+                // The aura and rays sit outside the cell; only the art is clipped.
+                overflow: glow ? "visible" : "hidden",
                 boxSizing: "border-box",
                 borderRadius: RADIUS_ICON,
-                border: neutral ? undefined : rare ? BORDER_GOLD : BORDER_SOFT,
+                border: neutral ? undefined : glow ? BORDER_GOLD : BORDER_SOFT,
                 opacity: neutral ? 0.72 : undefined,
             }}
         >
@@ -394,7 +397,7 @@ function FeaturedUnlock(props: {
                 showHidden={showHidden}
                 labels={labels}
                 tooltip={name}
-                rays={rare}
+                rays
             />
             <div style={{ minWidth: 0, flex: 1 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: SPACE.xs, minWidth: 0 }}>
