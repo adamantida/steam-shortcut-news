@@ -2537,6 +2537,16 @@ test("UI_CSS is self-contained and respects reduced motion", () => {
     assert.match(uiCss.UI_CSS, /prefers-reduced-motion/);
     assert.match(uiCss.UI_CSS, /\.scn-toast/);
     assert.match(uiCss.UI_CSS, /\.scn-icon-cell--locked/);
+    // 0.9.20: the grouped achievement list and its mount motion.
+    assert.match(uiCss.UI_CSS, /\.scn-reveal/);
+    assert.match(uiCss.UI_CSS, /\.scn-ach-row/);
+    assert.match(uiCss.UI_CSS, /\.scn-ach-group/);
+    assert.match(uiCss.UI_CSS, /\.scn-progress__fill/);
+    assert.match(
+        uiCss.UI_CSS,
+        /prefers-reduced-motion[\s\S]*\.scn-reveal[\s\S]*animation: none/,
+        "reduced motion must switch the achievement reveal off",
+    );
 });
 
 /** "#rrggbb" -> [r, g, b]. The palette rule is "the surfaces carry no hue". */

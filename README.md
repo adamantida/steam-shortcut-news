@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.19-e4a74a?style=flat-square" alt="Release 0.9.19"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.20-e4a74a?style=flat-square" alt="Release 0.9.20"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -18,7 +18,7 @@ A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where 
 - **A game page that feels native.** News in the Steam store's own design: one date header per day, each post with its own picture, a "НОВОСТЬ" label and a two-line preview. Updates are a separate row with a wrench, the "SMALL UPDATE OR CHANGELOG" label and the build number. The page and the small card on the game page share the same rows, and the card's Updates tab carries the same "update available" dot and banner as the page.
 - **Unread news.** A post that appeared since your last visit carries a dot on the News tab and on its row; opening the tab clears it.
 - **A shelf on the home page.** The library home page gets one row with the newest post of each matched shortcut. It hides itself when nothing has news.
-- **Achievements, honestly.** A right-column panel shaped like Steam's own — summary, progress, featured unlock, icon rows — and the full list on the plugin page. A missing key, a private profile or a game that is not owned is shown as what it is; the plugin never invents a progress bar.
+- **Achievements, honestly.** A right-column panel shaped like Steam's own and the full list on the plugin page, both split into earned and locked sections with a rare count, a gold "Редкое" badge, sorting by rarity, unlock date or name, and the exact unlock date and time on every earned row. The full page also filters and searches the list. A missing key, a private profile or a game that is not owned is shown as what it is; the plugin never invents a progress bar.
 - **Local emulator progress.** When the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It only uses a store that actually has entries for this game.
 - **Toasts that follow you into the game.** The bundled Rust overlay hooks `Present` in D3D11 and D3D12 games and draws a Steam-style popup with real achievement art from the Steam CDN. Vulkan games keep the client toast until the 0.10.0 layer.
 - **Repair and migration, with consent.** If the emulator has saves but no achievement list, the panel offers to create `steam_settings\achievements.json`. Moving from RUNE, CODEX or GSE to Goldberg offers to copy saves and merge unlocks. Every write is explained first; migrations back up every overwritten file. `steam_api64.dll` and saves are never touched. A sibling folder must prove it owns the emulator DLL (`steam_emu.ini` or `steam_settings`); a bare `steam_api64.dll` in another library folder is reported as no emulator instead of being repaired.

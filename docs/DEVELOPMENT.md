@@ -59,6 +59,7 @@ imported too. Current files:
 | `tests/seen-news.test.mjs` | The unread marker: sanitising, prefix vs date comparison, marking, the 500-entry cap and a refusing storage |
 | `tests/manual-match.test.mjs` | The manual AppID decision: confirm, not-game, gated, failed and the empty-name fallback |
 | `tests/home-shelf.test.mjs` | The home shelf: route gate, one entry per shortcut, newest-first order and the geometry-based column anchor |
+| `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
 | `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation, and `achievementsLoadKey` ignores display-only settings while every field the load reads changes it |
 | `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text, the key-storage notice and the refused-save notice |
 | `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |
@@ -602,12 +603,18 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
 3. Open the news page from the panel: the content column runs to the right edge
    of the window and the only scrollbar sits at that edge. Accents are neutral
    white; achievement progress and unlock dates are gold.
-4. Overlay: `overlay_demo.exe build/demo` (D3D11) and
+4. Achievements: on a matched shortcut's game page the right column shows the
+   summary, the earned and locked sections with counts, the rare badge and the
+   unlock date and time; it caps each section at four rows and "Show all"
+   expands it. On the plugin page's Achievements tab the filter, sort and search
+   controls work and the groups carry counts. Rows and the progress bar animate
+   on mount; forcing `prefers-reduced-motion` must leave the list still.
+5. Overlay: `overlay_demo.exe build/demo` (D3D11) and
    `dx12_demo.exe build/demo` (D3D12) each show a test toast after ~12 s and
    both use the same `draw_toasts()`. Compare the card with
    `assets/readme/in-game-toast.jpg`; the shadow must be soft, not a hard
    plate, and must not touch the screen edge.
-5. Steam captures (the same local-only helpers in `scripts/`, not committed):
+6. Steam captures (the same local-only helpers in `scripts/`, not committed):
    `scripts/capture-window.ps1 -Title "Steam" -Out <file>` plus
    `scripts/ui-click.ps1 -X <x> -Y <y>` to move around the client.
 

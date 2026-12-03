@@ -34,9 +34,9 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `index.tsx` | Entry point: route, panel, window hooks, placement timer, error boundary |
 | `components/page.tsx` | Full page: shortcut list, selection, News / Updates / Achievements tabs |
 | `components/app-card.tsx` | Block inside the game page: News/Updates tabs and the same fetch cycle and empty/loading/error states as the page |
-| `components/achievements-side-panel.tsx` | Right-column panel: summary, progress, featured unlock, icon rows, overlay and migration actions |
-| `components/achievements-strip.tsx` | Compact achievements strip used inside the news block |
-| `components/achievements-view.tsx` | Full achievements tab |
+| `components/achievements-side-panel.tsx` | Right-column panel: summary, progress, grouped earned/locked rows with rarity and unlock date-time, overlay and migration actions |
+| `components/achievements-strip.tsx` | Compact achievements strip inside the news block: icons with rarity and unlock-time tooltips |
+| `components/achievements-view.tsx` | Full achievements tab: summary, filter/sort/search toolbar, grouped rows with unlock date-time |
 | `components/news-list.tsx`, `news-row.tsx` | Store-style news list: date groups, per-post picture, NEWS label, unread dot; the update row with a wrench and a build line |
 | `components/home-shelf.tsx` | Library home shelf: the newest post of every mapped shortcut, hidden when nothing has news |
 | `components/unlock-toast.tsx` | Client toast: card, queue, slide-in host, settings preview |
@@ -55,6 +55,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/manual-match.ts` | The pure decision behind the manual AppID confirmation: confirm, not-game, gated, failed |
 | `core/home.ts` | Home shelf selection and the geometry-based scrolling-column anchor |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
+| `core/achievement-list.ts` | The list model both achievement surfaces render: rarity threshold, earned/locked groups, filters, concealed-text search and the four sort orders |
 | `core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
 | `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, `achievementsLoadKey` |
 | `core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated schema write |
@@ -166,6 +167,17 @@ Millennium into a narrow column (~340 px), so wide rows use Steam's `Field`
 `childrenLayout="below"`; in its default inline layout the control column is
 capped at 50 % of the row and cannot shrink, which is what pushed the key field
 past the panel edge.
+
+Motion lives in the same sheet. `.scn-reveal` fades a row in from 6 px with a
+36 ms stagger (`--scn-index`, capped at 8), `.scn-panel-enter` brings the
+game-page panel in once, and `.scn-progress__fill` grows the progress bar from
+`scaleX(0)` on mount. Durations stay between 160 and 700 ms, a re-render does
+not restart them, and the `prefers-reduced-motion` block disables every one.
+The achievement list itself is one model (`core/achievement-list.ts`): rarity at
+Steam's 10 % threshold, the earned/locked split, the filter, the concealed-text
+search and four sort orders. Both the plugin page and the game-page panel render
+it; the panel caps each group at four rows so the right column stays a summary,
+and the plugin page carries the full list.
 
 `LAYER` in `core/theme.ts` fixes the two plugin-wide fixed layers: the floating
 news card is `2147482000` and the toast host and its card are `2147483647`. The

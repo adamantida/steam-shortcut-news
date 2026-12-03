@@ -59,6 +59,11 @@ const SAMPLES = {
     sourceLabel: ["gse"],
     emulatorBadgeText: ["gse"],
     date: [1700000000],
+    dateTime: [1700000000],
+    achievementsGroupEarned: [25],
+    achievementsGroupLocked: [119],
+    achievementsGroupAll: [144],
+    achievementsShowAll: [7],
     plural: [3, "one", "few", "many"],
     soundFolder: ["C:/Users/x/AppData/Roaming/shcut-news/sounds"],
     soundSelected: ["default.wav"],
@@ -443,6 +448,24 @@ test("date formatting follows the client language locale", () => {
     assert.equal(strings.localizedDate(unix, "russian"), ruDate);
     assert.equal(strings.localizedDate(unix, "german"), enDate);
     assert.match(strings.localizedDateTime(unix, "russian"), /^\d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}:\d{2}$/);
+
+    // The achievement rows print date and time without seconds, like Steam.
+    const unlockEn = strings.localizedUnlockTime(unix, "english");
+    const unlockRu = strings.localizedUnlockTime(unix, "russian");
+    assert.equal(
+        unlockEn,
+        new Date(unix * 1000).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }),
+    );
+    assert.equal(
+        unlockRu,
+        new Date(unix * 1000).toLocaleString("ru-RU", { dateStyle: "medium", timeStyle: "short" }),
+    );
+    assert.notEqual(unlockEn, unlockRu);
+    assert.doesNotMatch(unlockRu, /:\d{2}:\d{2}$/, "seconds are not part of an unlock stamp");
+    assert.equal(EN.dateTime(unix), unlockEn);
+    assert.equal(RU.dateTime(unix), unlockRu);
+    assert.equal(strings.localizedUnlockTime(0, "russian"), "");
+    assert.equal(strings.localizedUnlockTime(Number.NaN, "english"), "");
 });
 
 test("source labels keep brand names untranslated", () => {

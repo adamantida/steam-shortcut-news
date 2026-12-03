@@ -5,12 +5,14 @@ import {
     GOLD,
     GOLD_BACKGROUND,
     HEADING,
-    SUMMARY_GRADIENT,
     MUTED,
+    PROGRESS_GRADIENT,
+    SUMMARY_GRADIENT,
     SURFACE,
     SURFACE_GLASS,
     SURFACE_STRONG,
     TEXT,
+    TRACK_BACKGROUND,
 } from "./theme";
 
 /**
@@ -196,6 +198,116 @@ export const UI_CSS = `
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
+/* Achievement list (0.9.20): grouped rows shared by the plugin page and the
+   game-page right column. Motion is short, runs on mount and hover only, and
+   every class below is disabled by the reduced-motion block at the end. */
+.scn-reveal {
+    animation: scn-reveal 260ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+    animation-delay: calc(var(--scn-index, 0) * 36ms);
+}
+@keyframes scn-reveal {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+}
+
+.scn-panel-enter {
+    animation: scn-panel-enter 300ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes scn-panel-enter {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+}
+
+.scn-progress {
+    height: 6px;
+    border-radius: 4px;
+    background: ${TRACK_BACKGROUND};
+    overflow: hidden;
+}
+.scn-progress__fill {
+    height: 100%;
+    border-radius: 4px;
+    background: ${PROGRESS_GRADIENT};
+    box-shadow: 0 0 12px rgba(228, 167, 74, 0.35);
+    transform-origin: left center;
+    animation: scn-progress-in 700ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+    transition: width 400ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+@keyframes scn-progress-in {
+    from { transform: scaleX(0); }
+    to { transform: scaleX(1); }
+}
+
+.scn-ach-group {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 10px 8px 4px;
+    color: ${MUTED};
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+/* The header already draws the rule; the first row must not double it. */
+.scn-ach-group + .scn-ach-row { border-top: none; }
+
+.scn-ach-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+    padding: 10px 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 6px;
+    transition: background-color 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+.scn-ach-row:hover { background: rgba(255, 255, 255, 0.035); }
+
+.scn-ach-row__title {
+    color: ${HEADING};
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.scn-ach-row__desc {
+    display: -webkit-box;
+    margin-top: 2px;
+    color: ${TEXT};
+    font-size: 12px;
+    line-height: 1.4;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.scn-ach-row__meta {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 4px;
+    color: ${MUTED};
+    font-size: 11px;
+    line-height: 1.4;
+}
+.scn-ach-row__right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    flex: 0 0 auto;
+    max-width: 45%;
+    color: ${MUTED};
+    font-size: 11px;
+    line-height: 1.4;
+    text-align: right;
+    white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .scn-row,
     .scn-thumb,
@@ -203,13 +315,20 @@ export const UI_CSS = `
     .scn-tab,
     .scn-button,
     .scn-toast,
-    .scn-skeleton {
+    .scn-skeleton,
+    .scn-reveal,
+    .scn-panel-enter,
+    .scn-progress__fill,
+    .scn-ach-row {
         transition: none !important;
         animation: none !important;
     }
     .scn-row:hover .scn-thumb,
     .scn-icon-cell--unlocked:hover,
-    .scn-button:hover {
+    .scn-button:hover,
+    .scn-reveal,
+    .scn-panel-enter,
+    .scn-progress__fill {
         transform: none !important;
     }
 }
