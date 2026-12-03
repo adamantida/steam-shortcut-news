@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.19 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.20 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -54,7 +54,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `frontend/index.tsx` | Plugin entry: route, panel, window hooks, the single placement watcher |
 | `frontend/components/page.tsx` | `/shortcut-news` full page: shortcut list, selection, News/Updates/Achievements tabs |
 | `frontend/components/app-card.tsx` | The block inside the game page: inline in the placeholder or floating fallback |
-| `frontend/components/achievements-side-panel.tsx` | Right-column panel (summary, progress, featured unlock, icon rows, overlay/saves actions) |
+| `frontend/components/achievements-side-panel.tsx` | Right-column panel: summary, progress, grouped earned/locked rows with rarity and unlock date-time, overlay/saves actions |
 | `frontend/components/unlock-toast.tsx` | Steam-style client-window toast: queue, slide-in host, settings preview |
 | `frontend/components/settings.tsx` | Settings panel: key, language, toggles, cache and reset actions |
 | `frontend/core/api.ts` | Steam endpoints, payload types, `ApiResult`; the only module that builds URLs |
@@ -62,6 +62,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `frontend/core/resolve.ts` | Shortcut → AppID matching, owned-games cache, achievements loader |
 | `frontend/core/overlay.ts` | Overlay status/install/remove/test, icon sync, save and achievement migration |
 | `frontend/core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, and `achievementsLoadKey` (the panel's primitive dependency key) |
+| `frontend/core/achievement-list.ts` | The achievement list model both surfaces render: rarity threshold, earned/locked groups, filters, concealed-text search and the four sort orders |
 | `frontend/core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated `steam_settings\achievements.json` write |
 | `frontend/core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `frontend/core/dom.ts`, `steam-layout.ts` | Placeholder detection/marking/restore; hashed Steam CSS-module lookup for the right column |
@@ -83,6 +84,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/seen-news.test.mjs` | The unread marker: stored entries, prefix/date comparison, marking and storage refusal |
 | `tests/manual-match.test.mjs` | The manual AppID decision: confirm / not-game / gated / failed |
 | `tests/home-shelf.test.mjs` | Home shelf helpers: route gate, per-shortcut selection and the scrolling-column anchor |
+| `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
 | `tests/sound.test.mjs` | WAV validation and the sound callable answers |

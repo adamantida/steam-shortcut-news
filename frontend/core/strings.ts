@@ -130,6 +130,29 @@ export type UiStrings = {
     readonly progressFromEmulator: (source: string) => string;
     readonly progressReadFromEmulator: (source: string) => string;
 
+    // 0.9.20: achievement list groups, filters, sorting and search
+    readonly achievementsFilterLabel: string;
+    readonly achievementsSortLabel: string;
+    readonly achievementsFilterAll: string;
+    readonly achievementsFilterEarned: string;
+    readonly achievementsFilterLocked: string;
+    readonly achievementsFilterRare: string;
+    readonly achievementsFilterCommon: string;
+    readonly achievementsSortDefault: string;
+    readonly achievementsSortRarity: string;
+    readonly achievementsSortUnlocked: string;
+    readonly achievementsSortName: string;
+    readonly achievementsSearchPlaceholder: string;
+    readonly achievementsSearchLabel: string;
+    readonly achievementsNoMatch: string;
+    readonly achievementsResetFilters: string;
+    readonly achievementsRareBadge: string;
+    readonly achievementsShowLess: string;
+    readonly achievementsGroupEarned: (count: number) => string;
+    readonly achievementsGroupLocked: (count: number) => string;
+    readonly achievementsGroupAll: (count: number) => string;
+    readonly achievementsShowAll: (count: number) => string;
+
     // Emulator schema fix and overlay offers
     readonly fixTitle: string;
     readonly fixBody: string;
@@ -275,6 +298,8 @@ export type UiStrings = {
     readonly sourceLabel: (source: string) => string;
     readonly emulatorBadgeText: (source: string) => string;
     readonly date: (unixSeconds: number) => string;
+    /** Locale date and time without seconds, for achievement unlock rows. */
+    readonly dateTime: (unixSeconds: number) => string;
     readonly plural: (count: number, one: string, few: string, many: string) => string;
     readonly soundFolder: (dir: string) => string;
     readonly soundSelected: (name: string) => string;
@@ -414,6 +439,25 @@ export function localizedDateTime(unixSeconds: number, language: string | null |
     }
     try {
         return new Date(unixSeconds * 1000).toLocaleString(localeFor(language));
+    } catch {
+        return "";
+    }
+}
+
+/**
+ * Locale date and time without seconds, the way Steam's own achievement rows
+ * print an unlock: "20 апр. 2026 г., 23:58" / "Apr 20, 2026, 11:58 PM".
+ * "" for an absent or impossible timestamp.
+ */
+export function localizedUnlockTime(unixSeconds: number, language: string | null | undefined): string {
+    if (!Number.isFinite(unixSeconds) || unixSeconds <= 0) {
+        return "";
+    }
+    try {
+        return new Date(unixSeconds * 1000).toLocaleString(localeFor(language), {
+            dateStyle: "medium",
+            timeStyle: "short",
+        });
     } catch {
         return "";
     }
@@ -763,6 +807,28 @@ const EN: UiStrings = {
     progressReadFromEmulator: (source) =>
         "Progress was read from " + sourceLabelIn(source, "english") + " and is read-only. It is not Steam progress.",
 
+    achievementsFilterLabel: "Filter",
+    achievementsSortLabel: "Sort",
+    achievementsFilterAll: "All achievements",
+    achievementsFilterEarned: "Earned",
+    achievementsFilterLocked: "Not earned",
+    achievementsFilterRare: "Rare",
+    achievementsFilterCommon: "Common",
+    achievementsSortDefault: "Default",
+    achievementsSortRarity: "By rarity",
+    achievementsSortUnlocked: "By unlock date",
+    achievementsSortName: "By name",
+    achievementsSearchPlaceholder: "Search…",
+    achievementsSearchLabel: "Search achievements",
+    achievementsNoMatch: "Nothing matches. Change the filter or the search.",
+    achievementsResetFilters: "Reset filters",
+    achievementsRareBadge: "Rare",
+    achievementsShowLess: "Show less",
+    achievementsGroupEarned: (count) => "Earned achievements (" + String(count) + ")",
+    achievementsGroupLocked: (count) => "Locked achievements (" + String(count) + ")",
+    achievementsGroupAll: (count) => "All achievements (" + String(count) + ")",
+    achievementsShowAll: (count) => "Show all (" + String(count) + ")",
+
     fixTitle: "Achievements are not being recorded",
     fixBody: "The emulator does not know this game's achievement list, so the game cannot unlock them.",
     fixAction: "Fix…",
@@ -911,6 +977,7 @@ const EN: UiStrings = {
     sourceLabel: (source) => sourceLabelIn(source, "english"),
     emulatorBadgeText: (source) => localStoreText(source, "english"),
     date: (unixSeconds) => localizedDate(unixSeconds, "english"),
+    dateTime: (unixSeconds) => localizedUnlockTime(unixSeconds, "english"),
     plural: (count, one, few, many) => plural(count, "english", one, few, many),
     soundFolder: (dir) => "Folder: " + dir,
     soundSelected: (name) => "Selected: " + name,
@@ -1057,6 +1124,28 @@ const RU: UiStrings = {
         "Прогресс пришёл из " + sourceLabelIn(source, "russian") + "; он только для чтения и не является прогрессом Steam.",
     progressReadFromEmulator: (source) =>
         "Прогресс прочитан из " + sourceLabelIn(source, "russian") + "; он только для чтения и не является прогрессом Steam.",
+
+    achievementsFilterLabel: "Фильтр",
+    achievementsSortLabel: "Сортировка",
+    achievementsFilterAll: "Все достижения",
+    achievementsFilterEarned: "Полученные",
+    achievementsFilterLocked: "Не полученные",
+    achievementsFilterRare: "Редкие",
+    achievementsFilterCommon: "Обычные",
+    achievementsSortDefault: "По умолчанию",
+    achievementsSortRarity: "По редкости",
+    achievementsSortUnlocked: "По дате получения",
+    achievementsSortName: "По названию",
+    achievementsSearchPlaceholder: "Поиск…",
+    achievementsSearchLabel: "Поиск по достижениям",
+    achievementsNoMatch: "Ничего не найдено. Измените фильтр или запрос.",
+    achievementsResetFilters: "Сбросить фильтры",
+    achievementsRareBadge: "Редкое",
+    achievementsShowLess: "Свернуть",
+    achievementsGroupEarned: (count) => "Полученные достижения (" + String(count) + ")",
+    achievementsGroupLocked: (count) => "Не полученные достижения (" + String(count) + ")",
+    achievementsGroupAll: (count) => "Все достижения (" + String(count) + ")",
+    achievementsShowAll: (count) => "Показать все (" + String(count) + ")",
 
     fixTitle: "Достижения не записываются",
     fixBody: "Эмулятор не знает список достижений этой игры, поэтому игра не может их разблокировать.",
@@ -1205,6 +1294,7 @@ const RU: UiStrings = {
     sourceLabel: (source) => sourceLabelIn(source, "russian"),
     emulatorBadgeText: (source) => localStoreText(source, "russian"),
     date: (unixSeconds) => localizedDate(unixSeconds, "russian"),
+    dateTime: (unixSeconds) => localizedUnlockTime(unixSeconds, "russian"),
     plural: (count, one, few, many) => plural(count, "russian", one, few, many),
     soundFolder: (dir) => "Папка: " + dir,
     soundSelected: (name) => "Выбран: " + name,

@@ -5,7 +5,20 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.19
+## Current: 0.9.20
+
+0.9.20 brings the achievement surfaces up to Steam's own page. Both the
+game-page right column and the plugin page's Achievements tab split the list
+into earned and locked sections, mark rare achievements (≤ 10 % of players)
+with a gold badge and a "Редких: N" count, sort by rarity, unlock date or name,
+and print the exact unlock date and time on every earned row. The plugin page
+adds a name/description search and a filter; the right-column panel caps each
+section at four rows and expands on demand. Rows and the progress bar animate on
+mount, and `prefers-reduced-motion` turns that off. The shared model lives in
+`frontend/core/achievement-list.ts`; the backend, Lua and the Rust overlay are
+unchanged.
+
+## Previous: 0.9.19
 
 0.9.19 brings the update indicator to the game-page card: it reads the saved
 "your version" record and the newest SteamDB build and shows the same gold

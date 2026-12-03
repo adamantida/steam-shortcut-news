@@ -1,5 +1,15 @@
 import { DialogButton, Focusable, Spinner } from "@steambrew/client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+    achievementTotals,
+    availableFilters,
+    availableSorts,
+    buildAchievementList,
+    isRare,
+    type AchievementFilter,
+    type AchievementGroupKey,
+    type AchievementSort,
+} from "../core/achievement-list";
 import { debugLog, info } from "../core/debug";
 import { EMULATOR_FIXES_EVENT, getEmulatorFixDecision } from "../core/emulator-schema";
 import {
@@ -39,6 +49,7 @@ import {
 import { useConfig, useMapping } from "../core/use-store";
 import {
     ACCENT,
+    BORDER,
     BORDER_ACCENT,
     BORDER_SOFT,
     CARD_BACKGROUND,
@@ -49,26 +60,33 @@ import {
     HIGHLIGHT,
     ICON_PLACEHOLDER,
     MUTED,
-    PROGRESS_GRADIENT,
     RADIUS_CARD,
     RADIUS_CHIP,
     RADIUS_ICON,
+    SHADOW,
     SPACE,
     SUCCESS,
     SUMMARY_GRADIENT,
     SURFACE_GLASS,
+    SURFACE_STRONG,
     TEXT,
-    TRACK_BACKGROUND,
     TYPE,
     createActivationGuard,
 } from "../core/theme";
 
-/** Steam renders right-column achievement icons at 48px (64px in the gamepad UI). */
-const ICON_SIZE = 48;
-const GRID_GAP = 6;
-/** One row of the right column fits eight 48px cells plus the overflow cell. */
-const MAX_ICONS = 8;
-const RARE_PERCENT = 10;
+/** The right column shows this many rows per group before the "show all" action. */
+const PANEL_GROUP_LIMIT = 4;
+/** The row icon size the compact grouped list uses. */
+const ROW_ICON_SIZE = 36;
+/** A visible caption: "По умолчанию" alone does not say what it sorts. */
+const panelToolbarLabelStyle: CSSProperties = {
+    color: MUTED,
+    fontSize: TYPE.caption,
+    fontWeight: 600,
+    letterSpacing: "0.6px",
+    textTransform: "uppercase",
+    marginBottom: 4,
+};
 
 function cn(...values: Array<string | false | null | undefined>): string {
     return values.filter(Boolean).join(" ");
@@ -76,6 +94,45 @@ function cn(...values: Array<string | false | null | undefined>): string {
 
 function isConcealed(achievement: Achievement, showHidden: boolean): boolean {
     return achievement.hidden && !achievement.unlocked && !showHidden;
+}
+
+function filterLabel(filter: AchievementFilter, ui: UiStrings): string {
+    switch (filter) {
+        case "earned":
+            return ui.achievementsFilterEarned;
+        case "locked":
+            return ui.achievementsFilterLocked;
+        case "rare":
+            return ui.achievementsFilterRare;
+        case "common":
+            return ui.achievementsFilterCommon;
+        default:
+            return ui.achievementsFilterAll;
+    }
+}
+
+function sortLabel(sort: AchievementSort, ui: UiStrings): string {
+    switch (sort) {
+        case "rarity":
+            return ui.achievementsSortRarity;
+        case "unlocked":
+            return ui.achievementsSortUnlocked;
+        case "name":
+            return ui.achievementsSortName;
+        default:
+            return ui.achievementsSortDefault;
+    }
+}
+
+function groupLabel(key: AchievementGroupKey, count: number, ui: UiStrings): string {
+    switch (key) {
+        case "earned":
+            return ui.achievementsGroupEarned(count);
+        case "locked":
+            return ui.achievementsGroupLocked(count);
+        default:
+            return ui.achievementsGroupAll(count);
+    }
 }
 
 /**
@@ -126,6 +183,111 @@ function PanelAction(props: {
 }
 
 /**
+ * A compact select for the bare side-panel root. Steam's `Dropdown` needs the
+ * client's CommonUI context, which a separate React root mounted into the
+ * library page does not have (the button rendered empty and never opened), so
+ * the panel grows its own disclosure list: Focusable button + inline options.
+ */
+function PanelSelect<T extends string>(props: {
+    label: string;
+    value: T;
+    options: Array<{ data: T; label: string }>;
+    onChange: (value: T) => void;
+}): JSX.Element {
+    const { label, value, options, onChange } = props;
+    const [open, setOpen] = useState(false);
+    const guard = useRef(createActivationGuard());
+    const current = options.find((option) => option.data === value)?.label ?? "";
+    const toggle = (): void => {
+        if (guard.current()) {
+            setOpen((previous) => !previous);
+        }
+    };
+
+    return (
+        <div style={{ flex: "1 1 130px", minWidth: 0 }}>
+            <div style={panelToolbarLabelStyle}>{label}</div>
+            <Focusable
+                role="button"
+                aria-haspopup="listbox"
+                aria-expanded={open}
+                aria-label={label + ": " + current}
+                className="scn-row scn-button"
+                onActivate={toggle}
+                onClick={toggle}
+                style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: SPACE.xs,
+                    padding: "6px 8px",
+                    border: BORDER,
+                    borderRadius: RADIUS_CHIP,
+                    background: SURFACE_STRONG,
+                    color: TEXT,
+                    fontSize: TYPE.body,
+                    lineHeight: "16px",
+                    cursor: "pointer",
+                }}
+            >
+                <span
+                    style={{
+                        flex: 1,
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                    }}
+                >
+                    {current}
+                </span>
+                <span style={{ color: MUTED, fontSize: TYPE.caption }}>{open ? "▴" : "▾"}</span>
+            </Focusable>
+            {open ? (
+                <div
+                    role="listbox"
+                    aria-label={label}
+                    style={{
+                        marginTop: SPACE.xs,
+                        padding: 4,
+                        border: BORDER,
+                        borderRadius: RADIUS_CHIP,
+                        background: SURFACE_STRONG,
+                        boxShadow: SHADOW,
+                    }}
+                >
+                    {options.map((option) => (
+                        <Focusable
+                            key={option.data}
+                            role="option"
+                            aria-selected={option.data === value}
+                            className="scn-row"
+                            onActivate={() => {
+                                onChange(option.data);
+                                setOpen(false);
+                            }}
+                            onClick={() => {
+                                onChange(option.data);
+                                setOpen(false);
+                            }}
+                            style={{
+                                padding: "5px 8px",
+                                borderRadius: 4,
+                                color: option.data === value ? HEADING : TEXT,
+                                fontSize: TYPE.body,
+                                lineHeight: "16px",
+                                cursor: "pointer",
+                            }}
+                        >
+                            {option.label}
+                        </Focusable>
+                    ))}
+                </div>
+            ) : null}
+        </div>
+    );
+}
+
+/**
  * One Steam achievement icon: the same wrapper, grayscale and rare glow Steam
  * uses, with the icon module's classes when the client exposes them.
  */
@@ -147,9 +309,8 @@ function AchievementIcon(props: {
             : achievement.icongray;
     const concealed = isConcealed(achievement, showHidden);
     const title = concealed ? labels.hidden : achievement.displayName;
-    const rare = achievement.unlocked
-        && achievement.globalPercent !== undefined
-        && achievement.globalPercent <= RARE_PERCENT;
+    // The glow stays on earned icons only, like Steam's own achievement rows.
+    const rare = achievement.unlocked && isRare(achievement);
 
     // #22: a neutral (list-only) cell keeps its normal icon and only fades;
     // a real locked state gets the shared locked treatment.
@@ -194,98 +355,6 @@ function AchievementIcon(props: {
                         <div className={iconStyles.RareAchievementIconGlow} />
                     </div>
                 </div>
-            ) : null}
-        </div>
-    );
-}
-
-/** A Steam icon row: fixed 48px cells with the native "+N" overflow tile. */
-function IconGrid(props: {
-    achievements: Achievement[];
-    state: "locked" | "neutral";
-    showHidden: boolean;
-    labels: AchievementPanelStrings;
-    ui: UiStrings;
-    onOpen: () => void;
-}): JSX.Element | null {
-    const { achievements, state, showHidden, labels, ui, onOpen } = props;
-    if (achievements.length === 0) {
-        return null;
-    }
-
-    const styles = getSteamAchievementStyles().achievement;
-    const visible = achievements.slice(0, MAX_ICONS);
-    const remaining = achievements.length - visible.length;
-
-    return (
-        <div
-            className={styles.IconRow}
-            style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fill, " + ICON_SIZE + "px)",
-                gap: GRID_GAP,
-                justifyContent: "start",
-                marginBottom: 10,
-            }}
-        >
-            {visible.map((achievement) => {
-                const concealed = isConcealed(achievement, showHidden);
-                const name = concealed ? labels.hidden : achievement.displayName;
-                // #24: the name lives in a child title; give the Focusable an accessible name.
-                const stateLabel =
-                    state === "neutral"
-                        ? ui.progressUnavailable
-                        : achievement.unlocked
-                            ? ui.toastUnlocked
-                            : ui.locked;
-                return (
-                    <Focusable
-                        key={achievement.apiname}
-                        role="link"
-                        aria-label={name + " — " + stateLabel}
-                        onActivate={onOpen}
-                        onClick={onOpen}
-                        style={{ width: ICON_SIZE, height: ICON_SIZE }}
-                    >
-                        <AchievementIcon
-                            achievement={achievement}
-                            size={ICON_SIZE}
-                            state={state}
-                            showHidden={showHidden}
-                            labels={labels}
-                        />
-                    </Focusable>
-                );
-            })}
-            {remaining > 0 ? (
-                <Focusable
-                    role="link"
-                    aria-label={ui.remainingAchievements(remaining)}
-                    onActivate={onOpen}
-                    onClick={onOpen}
-                    className="scn-icon-cell scn-button"
-                    style={{ width: ICON_SIZE, height: ICON_SIZE }}
-                >
-                    <div
-                        className={styles.Remainder}
-                        style={{
-                            width: "100%",
-                            height: "100%",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            boxSizing: "border-box",
-                            borderRadius: RADIUS_ICON,
-                            border: BORDER_SOFT,
-                            background: SURFACE_GLASS,
-                            color: MUTED,
-                            fontSize: TYPE.meta,
-                            fontWeight: 600,
-                        }}
-                    >
-                        <div className={styles.RemainderText}>+{remaining}</div>
-                    </div>
-                </Focusable>
             ) : null}
         </div>
     );
@@ -361,8 +430,9 @@ function Section(props: {
 
 /**
  * The right-column achievements panel, shaped like Steam's own section:
- * progress highlight, one or two featured unlocks, icon rows and a link to the
- * full achievements page. It borrows Steam's CSS modules when available.
+ * progress highlight, a filter/sort toolbar, grouped earned/locked rows and a
+ * link to the full achievements page. It borrows Steam's CSS modules when
+ * available.
  */
 export function AchievementsSidePanel(): JSX.Element | null {
     const config = useConfig();
@@ -392,6 +462,13 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const [achievementsBusy, setAchievementsBusy] = useState(false);
     const [achievementsMessage, setAchievementsMessage] = useState("");
     const [achievementsMessageError, setAchievementsMessageError] = useState(false);
+    // 0.9.20: the grouped list's toolbar. Nothing is persisted; the appid effect
+    // below returns a different game to the default view.
+    const [filter, setFilter] = useState<AchievementFilter>("all");
+    const [sort, setSort] = useState<AchievementSort>("default");
+    // The filter/sort pair an expansion belongs to; changing either collapses the
+    // list because the key no longer matches (no effect needed).
+    const [expandedKey, setExpandedKey] = useState("");
     const [fixDismissed, setFixDismissed] = useState(false);
     // #27: the plugin's own copy can be written back to the Goldberg store.
     const [restoreBusy, setRestoreBusy] = useState(false);
@@ -733,6 +810,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
         setAchievementsMessage("");
         setAchievementsMessageError(false);
         setAchievementsBusy(false);
+        setFilter("all");
+        setSort("default");
+        setExpandedKey("");
         setFixDismissed(false);
         setRestoreBusy(false);
         setRestoreMessage("");
@@ -870,9 +950,16 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
     const retry = (): void => setRefresh((value) => value + 1);
     const openAll = (): void => openAchievementsPage(appid);
+    // The panel has no search; a filter can still match nothing.
+    const resetList = (): void => {
+        setFilter("all");
+        setSort("default");
+        setExpandedKey("");
+    };
 
     const message = (text: string, action?: JSX.Element, tone: "muted" | "danger" = "muted"): JSX.Element => (
         <div
+            className="scn-panel-enter"
             style={{
                 display: "flex",
                 alignItems: "center",
@@ -891,7 +978,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
     if (loading && !view) {
         return (
             <Section strings={strings}>
-                <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, color: MUTED, fontSize: TYPE.body }}>
+                <div
+                    className="scn-panel-enter"
+                    style={{ display: "flex", alignItems: "center", gap: SPACE.sm, color: MUTED, fontSize: TYPE.body }}
+                >
                     <Spinner style={{ width: 16, height: 16 }} /> {strings.loading}
                 </div>
             </Section>
@@ -918,8 +1008,34 @@ export function AchievementsSidePanel(): JSX.Element | null {
         return null;
     }
 
-    const unlocked = view.achievements.filter((achievement) => achievement.unlocked);
-    const locked = view.achievements.filter((achievement) => !achievement.unlocked);
+    const progressKnown = view.progressSource !== null;
+    const totals = achievementTotals(view.achievements);
+    // The expansion belongs to one filter/sort pair; changing either resets it
+    // without an effect, because the key no longer matches.
+    const listKey = filter + "|" + sort;
+    const expanded = expandedKey === listKey;
+    const list = buildAchievementList(view.achievements, {
+        filter,
+        sort,
+        query: "",
+        showHidden: config.showHiddenAchievements,
+        hiddenLabel: strings.hidden,
+        progressKnown,
+        language,
+    });
+    // Rows the collapsed list withholds; the action's label is the exact count.
+    const hiddenRows = list.groups.reduce(
+        (sum, group) => sum + Math.max(0, group.items.length - PANEL_GROUP_LIMIT),
+        0,
+    );
+    const filterChoices = availableFilters(progressKnown, totals.rarityKnown > 0).map((value) => ({
+        data: value,
+        label: filterLabel(value, ui),
+    }));
+    const sortChoices = availableSorts(progressKnown).map((value) => ({
+        data: value,
+        label: sortLabel(value, ui),
+    }));
     const source = view.progressSource;
     const listOnly = source === null;
     // #27: progress read from the plugin's own copy instead of the emulator file.
@@ -928,13 +1044,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
     // that emulator: the overlay status knows it, the copy's source is the
     // fallback when the status has not answered yet.
     const restoreEmulator = emulatorLabel(overlayState?.emulator || localSource || "");
-    const percent = Math.max(0, Math.min(100, Math.round((unlocked.length / total) * 100)));
-    const rare = unlocked.filter(
-        (achievement) => achievement.globalPercent !== undefined && achievement.globalPercent <= RARE_PERCENT,
-    ).length;
-    // Steam shows two featured unlocks only when there are exactly two.
-    const featured = unlocked.length === 2 ? unlocked.slice(0, 2) : unlocked.slice(0, 1);
-    const remainingUnlocked = unlocked.slice(featured.length);
+    const percent = Math.max(0, Math.min(100, Math.round((totals.earned / totals.total) * 100)));
 
     // One honest line for an empty progress card: no emulator, RUNE-managed or
     // an emulator whose store the game has not written yet.
@@ -957,7 +1067,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
 
     return (
         <Section strings={strings}>
-            <>
+            <div className="scn-panel-enter">
                 {fixProbe && !fixDismissed ? (
                     <div
                         style={{
@@ -1022,6 +1132,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                             achievementStyles.HighlightDiv,
                             "scn-card",
                             "scn-card--highlight",
+                            "scn-reveal",
                         )}
                         style={{
                             background: SUMMARY_GRADIENT,
@@ -1035,34 +1146,18 @@ export function AchievementsSidePanel(): JSX.Element | null {
                     >
                         <div style={{ display: "flex", alignItems: "baseline", gap: SPACE.sm, flexWrap: "wrap" }}>
                             <span
-                                title={strings.unlocked(unlocked.length, total, percent)}
+                                title={strings.unlocked(totals.earned, totals.total, percent)}
                                 style={{ color: HEADING, fontSize: TYPE.section, fontWeight: 700, lineHeight: 1.2 }}
                             >
-                                {unlocked.length} / {total}
+                                {totals.earned} / {totals.total}
                             </span>
                             <span style={{ color: MUTED, fontSize: TYPE.meta, marginLeft: "auto" }}>{percent}%</span>
-                            {rare > 0 ? <span className="scn-chip scn-chip--gold">{strings.rare(rare)}</span> : null}
+                            {totals.rareEarned > 0 ? (
+                                <span className="scn-chip scn-chip--gold">{strings.rare(totals.rareEarned)}</span>
+                            ) : null}
                         </div>
-                        <div
-                            className={achievementStyles.ProgressRow}
-                            style={{
-                                height: 6,
-                                marginTop: SPACE.sm,
-                                borderRadius: RADIUS_CHIP,
-                                background: TRACK_BACKGROUND,
-                                overflow: "hidden",
-                            }}
-                        >
-                            <div
-                                className={achievementStyles.AchievementProgress}
-                                style={{
-                                    width: percent + "%",
-                                    height: "100%",
-                                    borderRadius: RADIUS_CHIP,
-                                    background: PROGRESS_GRADIENT,
-                                    boxShadow: "0 0 12px rgba(228,167,74,0.35)",
-                                }}
-                            />
+                        <div className="scn-progress" style={{ marginTop: SPACE.sm }}>
+                            <div className="scn-progress__fill" style={{ width: percent + "%" }} />
                         </div>
                         {source === "emulator" && view.localStore ? (
                             <div style={{ color: GOLD, fontSize: TYPE.caption, marginTop: SPACE.xs }}>
@@ -1087,13 +1182,126 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                 ) : null}
                             </div>
                         ) : null}
-                        {unlocked.length === total ? (
+                        {totals.earned === totals.total ? (
                             <div style={{ color: GOLD, fontSize: TYPE.caption, marginTop: SPACE.xs }}>
-                                {strings.allUnlocked(total)}
+                                {strings.allUnlocked(totals.total)}
                             </div>
                         ) : null}
                     </div>
                 )}
+
+                <div
+                    style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        alignItems: "flex-start",
+                        gap: SPACE.sm,
+                        marginBottom: SPACE.sm,
+                    }}
+                >
+                    {filterChoices.length > 1 ? (
+                        <PanelSelect
+                            label={ui.achievementsFilterLabel}
+                            value={filter}
+                            options={filterChoices}
+                            onChange={setFilter}
+                        />
+                    ) : null}
+                    <PanelSelect
+                        label={ui.achievementsSortLabel}
+                        value={sort}
+                        options={sortChoices}
+                        onChange={setSort}
+                    />
+                </div>
+
+                {hiddenRows > 0 ? (
+                    <div style={{ marginBottom: SPACE.sm }}>
+                        <PanelAction
+                            label={expanded ? ui.achievementsShowLess : ui.achievementsShowAll(hiddenRows)}
+                            onActivate={() => setExpandedKey(expanded ? "" : listKey)}
+                        />
+                    </div>
+                ) : null}
+
+                {list.groups.map((group) => {
+                    const rows = expanded ? group.items : group.items.slice(0, PANEL_GROUP_LIMIT);
+                    return (
+                        <div key={group.key}>
+                            <div className="scn-ach-group">{groupLabel(group.key, group.items.length, ui)}</div>
+                            {rows.map((achievement, index) => {
+                                const concealed = isConcealed(achievement, config.showHiddenAchievements);
+                                const name = concealed ? strings.hidden : achievement.displayName;
+                                // A proven source means earned/locked; the icon picks the normal
+                                // art for earned and the gray one for locked.
+                                const iconState =
+                                    progressKnown && achievement.unlocked !== null ? "locked" : "neutral";
+                                return (
+                                    <Focusable
+                                        key={achievement.apiname}
+                                        role="link"
+                                        aria-label={name}
+                                        className="scn-row scn-ach-row scn-reveal"
+                                        onActivate={openAll}
+                                        onClick={openAll}
+                                        style={
+                                            {
+                                                "--scn-index": Math.min(index, 8),
+                                                cursor: "pointer",
+                                            } as CSSProperties
+                                        }
+                                    >
+                                        <AchievementIcon
+                                            achievement={achievement}
+                                            size={ROW_ICON_SIZE}
+                                            state={iconState}
+                                            showHidden={config.showHiddenAchievements}
+                                            labels={strings}
+                                        />
+                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                            <div className="scn-ach-row__title">{name}</div>
+                                            <div className="scn-ach-row__desc">
+                                                {concealed ? "" : achievement.description}
+                                            </div>
+                                            <div className="scn-ach-row__meta">
+                                                {isRare(achievement) ? (
+                                                    <span className="scn-chip scn-chip--gold">
+                                                        {ui.achievementsRareBadge}
+                                                    </span>
+                                                ) : null}
+                                                {achievement.globalPercent !== undefined ? (
+                                                    <span>{ui.ofPlayers(achievement.globalPercent)}</span>
+                                                ) : null}
+                                                {achievement.unlocked === true && achievement.unlockTime ? (
+                                                    <span>{ui.unlockedOn(ui.dateTime(achievement.unlockTime))}</span>
+                                                ) : null}
+                                            </div>
+                                        </div>
+                                    </Focusable>
+                                );
+                            })}
+                        </div>
+                    );
+                })}
+
+                {list.shown === 0 ? (
+                    <div
+                        style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: SPACE.sm,
+                            flexWrap: "wrap",
+                            marginBottom: SPACE.sm,
+                        }}
+                    >
+                        <span style={{ flex: 1, minWidth: 140, color: MUTED, fontSize: TYPE.body }}>
+                            {ui.achievementsNoMatch}
+                        </span>
+                        <PanelAction label={ui.achievementsResetFilters} onActivate={resetList} />
+                    </div>
+                ) : null}
+
+
 
                 {pluginCopy ? (
                     <div
@@ -1372,137 +1580,6 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 ) : null}
 
 
-                {featured.map((achievement) => (
-                    <Focusable
-                        key={achievement.apiname}
-                        role="link"
-                        onActivate={openAll}
-                        onClick={openAll}
-                        className={cn(
-                            achievementStyles.Featured,
-                            achievementStyles.RightAchievementSection,
-                            achievementStyles.Clickable,
-                            "scn-card",
-                        )}
-                        style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: SPACE.md,
-                            padding: SPACE.md,
-                            marginBottom: SPACE.sm,
-                            borderRadius: RADIUS_CARD,
-                            border: BORDER_SOFT,
-                            background: SURFACE_GLASS,
-                            color: TEXT,
-                            cursor: "pointer",
-                        }}
-                    >
-                        <AchievementIcon
-                            achievement={achievement}
-                            size={ICON_SIZE}
-                            state="locked"
-                            showHidden={config.showHiddenAchievements}
-                            labels={strings}
-                        />
-                        <div className={achievementStyles.TextSection} style={{ minWidth: 0, flex: 1 }}>
-                            <div
-                                style={{
-                                    color: HEADING,
-                                    fontSize: TYPE.body,
-                                    fontWeight: 600,
-                                    lineHeight: 1.35,
-                                    whiteSpace: "nowrap",
-                                    overflow: "hidden",
-                                    textOverflow: "ellipsis",
-                                }}
-                            >
-                                {isConcealed(achievement, config.showHiddenAchievements)
-                                    ? strings.hidden
-                                    : achievement.displayName}
-                            </div>
-                            <div
-                                style={{
-                                    color: MUTED,
-                                    fontSize: TYPE.meta,
-                                    lineHeight: 1.4,
-                                    marginTop: 2,
-                                    display: "-webkit-box",
-                                    WebkitLineClamp: 2,
-                                    WebkitBoxOrient: "vertical",
-                                    overflow: "hidden",
-                                }}
-                            >
-                                {isConcealed(achievement, config.showHiddenAchievements)
-                                    ? ""
-                                    : achievement.description}
-                            </div>
-                            {achievement.unlockTime ? (
-                                <div
-                                    className={achievementStyles.Stats}
-                                    style={{ color: MUTED, fontSize: TYPE.caption, marginTop: SPACE.xs }}
-                                >
-                                    {strings.unlockedOn(ui.date(achievement.unlockTime))}
-                                </div>
-                            ) : null}
-                        </div>
-                    </Focusable>
-                ))}
-
-                {remainingUnlocked.length > 0 ? (
-                    <IconGrid
-                        achievements={remainingUnlocked}
-                        state="locked"
-                        showHidden={config.showHiddenAchievements}
-                        labels={strings}
-                        ui={ui}
-                        onOpen={openAll}
-                    />
-                ) : null}
-
-                {!listOnly && locked.length > 0 ? (
-                    <div
-                        className={cn(
-                            achievementStyles.UnachievedSection,
-                            featured.length > 0 && achievementStyles.ShowDivider,
-                        )}
-                    >
-                        {featured.length > 0 && !achievementStyles.ShowDivider ? (
-                            <div className="scn-divider" style={{ marginBottom: SPACE.sm }} />
-                        ) : null}
-                        <div
-                            className={achievementStyles.Label}
-                            style={{
-                                color: MUTED,
-                                fontSize: TYPE.caption,
-                                fontWeight: 600,
-                                letterSpacing: "1.2px",
-                                textTransform: "uppercase",
-                                marginBottom: SPACE.xs,
-                            }}
-                        >
-                            {strings.locked}
-                        </div>
-                        <IconGrid
-                            achievements={locked}
-                            state="locked"
-                            showHidden={config.showHiddenAchievements}
-                            labels={strings}
-                            ui={ui}
-                            onOpen={openAll}
-                        />
-                    </div>
-                ) : null}
-
-                {listOnly ? (
-                    <IconGrid
-                        achievements={view.achievements}
-                        state="neutral"
-                        showHidden={config.showHiddenAchievements}
-                        labels={strings}
-                        ui={ui}
-                        onOpen={openAll}
-                    />
-                ) : null}
 
                 <div
                     className={section.ButtonContainer}
@@ -1510,7 +1587,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 >
                     <PanelAction label={strings.viewAll} onActivate={openAll} />
                 </div>
-            </>
+            </div>
         </Section>
     );
 }

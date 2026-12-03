@@ -1,4 +1,5 @@
 import { DialogButton } from "@steambrew/client";
+import type { CSSProperties } from "react";
 import { API_KEY_URL, openExternal } from "../core/navigation";
 import type { AchievementView } from "../core/resolve";
 import {
@@ -145,7 +146,7 @@ export function AchievementsStrip(props: {
 
             {!loading && view && hasApiKey && total > 0 ? (
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {view.achievements.slice(0, ICON_LIMIT).map((achievement) => {
+                    {view.achievements.slice(0, ICON_LIMIT).map((achievement, index) => {
                         // #22: list-only entries keep their normal icon, muted, never the gray one.
                         const icon =
                             source === null
@@ -161,30 +162,48 @@ export function AchievementsStrip(props: {
                             achievement.globalPercent !== undefined
                                 ? " · " + ui.ofPlayers(achievement.globalPercent)
                                 : "";
-                        const title = concealed ? ui.hiddenAchievement : achievement.displayName + rarity;
+                        // Only a proven unlock has a date; list-only entries stay dateless.
+                        const unlockDate =
+                            achievement.unlocked === true && achievement.unlockTime
+                                ? " · " + ui.unlockedOn(ui.dateTime(achievement.unlockTime))
+                                : "";
+                        const title = concealed ? ui.hiddenAchievement : achievement.displayName + rarity + unlockDate;
                         const cellClass =
                             source === null
                                 ? "scn-icon-cell"
                                 : achievement.unlocked
                                   ? "scn-icon-cell scn-icon-cell--unlocked"
                                   : "scn-icon-cell scn-icon-cell--locked";
+                        // The reveal animation owns opacity and transform, so it runs
+                        // on a wrapper: on the icon itself it would override the
+                        // locked dimming and the unlocked hover lift.
                         return (
-                            <img
+                            <span
                                 key={achievement.apiname}
-                                src={icon}
-                                alt=""
-                                title={title}
-                                className={cellClass}
-                                style={{
-                                    width: ICON_SIZE,
-                                    height: ICON_SIZE,
-                                    boxSizing: "border-box",
-                                    borderRadius: RADIUS_ICON,
-                                    border: BORDER_SOFT,
-                                    background: "rgba(0,0,0,0.30)",
-                                    opacity: source === null ? 0.7 : undefined,
-                                }}
-                            />
+                                className="scn-reveal"
+                                style={
+                                    {
+                                        display: "inline-flex",
+                                        "--scn-index": Math.min(index, 10),
+                                    } as CSSProperties
+                                }
+                            >
+                                <img
+                                    src={icon}
+                                    alt=""
+                                    title={title}
+                                    className={cellClass}
+                                    style={{
+                                        width: ICON_SIZE,
+                                        height: ICON_SIZE,
+                                        boxSizing: "border-box",
+                                        borderRadius: RADIUS_ICON,
+                                        border: BORDER_SOFT,
+                                        background: "rgba(0,0,0,0.30)",
+                                        opacity: source === null ? 0.7 : undefined,
+                                    }}
+                                />
+                            </span>
                         );
                     })}
                 </div>
