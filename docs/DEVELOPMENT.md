@@ -622,11 +622,16 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
    `scripts/capture-window.ps1 -Title "Steam" -Out <file>` plus
    `scripts/ui-click.ps1 -X <x> -Y <y>` to move around the client.
 
-The rare treatment is CSS-only: `.scn-rare-row` draws a 6 s conic border and a
-hover shimmer, `.scn-rare-icon` pulses the aura (2.4 s) and, with
-`.scn-rare-icon--rays`, turns twelve rays (14 s); `.scn-rare-badge` pulses its
-dot. The `prefers-reduced-motion` block replaces the moving border with a static
-gold outline and hides the rays and the shimmer; never add a JS timer for it.
+The rare treatment is CSS-only: `.scn-rare-row` draws a 7 s conic border and a
+hover shimmer that loops while hovered; the shimmer lives in
+`.scn-rare-shimmer` so the row can keep `overflow: visible` and show the
+aura/rays. `.scn-rare-icon` pulses the aura (2.4 s); `.scn-rare-icon--rays`
+turns twelve rays (14 s) with `inset: -16px` and a 63–96 % mask band, so they
+start outside the icon. `.scn-rare-badge` pulses its dot. The
+`prefers-reduced-motion` block replaces the moving border with a static gold
+outline and hides the rays/shimmer; never add a JS timer. When changing any of
+this, follow the project skill `.dsh/skills/svg-css-parity` (parity matrix,
+geometry math, live hover check).
 
 ## CI
 

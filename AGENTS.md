@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.21 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.22 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -99,6 +99,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/lua/backend_test.lua` | Stateful backend tests on stubbed modules (cache, eviction, probe, context, io fallback, callable guards, atomic store write, GSE ini edit) |
 | `tests/lua/emulator_formats_test.lua` | GSE/Goldberg JSON and INI parser tests + fixtures |
 | `docs/` | Architecture, development, roadmap and `releases/` notes; `CONTRACTS-0.2.0.md` is historical |
+| `.dsh/skills/` | Project-local DSH skills: `svg-css-parity` checks SVG → CSS animation parity (geometry, clipping, hover lifetime, reduced motion); `review-animations` is the fetched motion craft reference |
 | `assets/readme/` | README hero and architecture SVGs plus two real proof screenshots |
 | `install.ps1` / `install.cmd` | Dev installer: build, stage in `%TEMP%`, swap with two same-volume renames, backup under `%APPDATA%\shcut-news\backup\<version>`, refuses duplicate plugin folders, `-DryRun`, and `-Uninstall` (keeps the data root by default, prints where it is, `-PurgeData` deletes it) |
 | `.github/workflows/build.yml` | CI: overlay build, AST parse of both PowerShell scripts plus install/uninstall dry runs, tests, version guard (including the README badge text and alt text), package; read-only token, SHA-pinned actions, tag-only release job publishing `docs/releases/<version>.md` via `body_path` |

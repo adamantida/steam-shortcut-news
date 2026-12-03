@@ -199,7 +199,8 @@ function AchievementRow(props: {
             className={rare ? "scn-ach-row scn-rare-row scn-reveal" : "scn-ach-row scn-reveal"}
             style={revealStyle(index)}
         >
-            {rare ? <span className="scn-rare-icon">{iconNode}</span> : iconNode}
+            {rare ? <span className="scn-rare-shimmer" aria-hidden="true" /> : null}
+            {rare ? <span className="scn-rare-icon scn-rare-icon--rays">{iconNode}</span> : iconNode}
             <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={titleRowStyle}>
                     <div className="scn-ach-row__title" style={titleStyle}>

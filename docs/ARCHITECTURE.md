@@ -174,10 +174,14 @@ Motion lives in the same sheet. `.scn-reveal` fades a row in from 6 px with a
 game-page panel in once, `.scn-progress__fill` grows the progress bar from
 `scaleX(0)` on mount, `.scn-hero-enter` / `.scn-page-enter` / `.scn-tab-panel`
 introduce the redesigned page, and the rare treatment adds a rotating gold
-border (`--scn-rare-angle`), a pulsing aura, slowly turning rays on the featured
-icon and a hover shimmer. Durations stay between 160 and 700 ms, a re-render
-does not restart them, and the `prefers-reduced-motion` block disables every one
-while keeping a static gold outline, aura and badge.
+border (`--scn-rare-angle`), a pulsing aura, slowly turning rays that start
+outside the icon, and a hover shimmer that loops while hovered. The rare row
+keeps `overflow: visible` and clips only its shimmer child, so the aura and rays
+are not cut off; the compact panel's featured icon keeps the aura/rays even when
+the newest unlock is common. Durations stay between 160 and 700 ms (the rare
+border is 7 s and the rays 14 s), a re-render does not restart them, and the
+`prefers-reduced-motion` block disables every one while keeping a static gold
+outline, aura and badge.
 
 The achievement list is one model (`core/achievement-list.ts`): rarity at
 Steam's 10 % threshold, the earned/locked split, the filter, the concealed-text
