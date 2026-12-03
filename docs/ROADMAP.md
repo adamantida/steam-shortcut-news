@@ -5,7 +5,21 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.20
+## Current: 0.9.21
+
+0.9.21 redesigns both achievement surfaces after the approved SVG mockups. The
+game-page right column returns to Steam's compact scheme — summary, one featured
+unlock with its date, earned and locked icon rows with `+N`, "Мои достижения" —
+and the overlay, schema-fix and migration offers move into a collapsed
+"Служебное" disclosure. The plugin page gets a searchable sidebar, a hero header
+with the game's Steam art, cover, stats and a progress ring, segmented sticky
+tabs and one content panel. Rare achievements get a gold aura, animated border,
+pulsing badge and hover shimmer; `prefers-reduced-motion` keeps a static gold
+outline. The shared compact-panel model lives in
+`frontend/core/achievement-panel.ts`; the backend, Lua and the Rust overlay are
+unchanged.
+
+## Previous: 0.9.20
 
 0.9.20 brings the achievement surfaces up to Steam's own page. Both the
 game-page right column and the plugin page's Achievements tab split the list

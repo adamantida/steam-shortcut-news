@@ -366,6 +366,10 @@ export const UI_CSS = `
     opacity: 1;
     animation: scn-rare-shimmer 900ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
+/* Same specificity as scn-ach-row:hover, defined later: keep the gold tint. */
+.scn-rare-row:hover {
+    background: linear-gradient(90deg, rgba(228, 167, 74, 0.11) 0%, rgba(228, 167, 74, 0.04) 60%, transparent 100%);
+}
 @keyframes scn-rare-border {
     to { --scn-rare-angle: 360deg; }
 }

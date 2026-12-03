@@ -601,15 +601,18 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
    field, the language dropdown and the buttons ("Save and test", "Use client
    language"). Nothing may be clipped at the panel edge, and the panel must not
    repeat Millennium's own title.
-3. Open the news page from the panel: the content column runs to the right edge
-   of the window and the only scrollbar sits at that edge. Accents are neutral
-   white; achievement progress and unlock dates are gold.
-4. Achievements: on a matched shortcut's game page the right column shows the
-   summary, the earned and locked sections with counts, the rare badge and the
-   unlock date and time; it caps each section at four rows and "Show all"
-   expands it. On the plugin page's Achievements tab the filter, sort and search
-   controls work and the groups carry counts. Rows and the progress bar animate
-   on mount; forcing `prefers-reduced-motion` must leave the list still.
+3. Open the plugin page from the panel: the hero shows the game's Steam art,
+   cover, title, AppID and stats; the tabs are segmented and stick while the
+   panel scrolls; the content panel is the only scroll area; the sidebar search
+   filters the shortcut list. Accents are neutral white; achievement progress
+   and unlock dates are gold.
+4. Achievements: the game-page right column is compact — summary, one featured
+   unlock with its date, earned and locked icon rows with `+N`, "Мои
+   достижения", and a collapsed "Служебное" with a gold dot when an action is
+   available. On the plugin page's Achievements tab the filter, sort and search
+   work and the groups carry counts; rare rows glow, the badge pulses and hover
+   shimmers. Forcing `prefers-reduced-motion` leaves a static gold outline and
+   no animation.
 5. Overlay: `overlay_demo.exe build/demo` (D3D11) and
    `dx12_demo.exe build/demo` (D3D12) each show a test toast after ~12 s and
    both use the same `draw_toasts()`. Compare the card with
@@ -618,6 +621,12 @@ The screenshots in `build/` are ignored artifacts, not committed tests.
 6. Steam captures (the same local-only helpers in `scripts/`, not committed):
    `scripts/capture-window.ps1 -Title "Steam" -Out <file>` plus
    `scripts/ui-click.ps1 -X <x> -Y <y>` to move around the client.
+
+The rare treatment is CSS-only: `.scn-rare-row` draws a 6 s conic border and a
+hover shimmer, `.scn-rare-icon` pulses the aura (2.4 s) and, with
+`.scn-rare-icon--rays`, turns twelve rays (14 s); `.scn-rare-badge` pulses its
+dot. The `prefers-reduced-motion` block replaces the moving border with a static
+gold outline and hides the rays and the shimmer; never add a JS timer for it.
 
 ## CI
 

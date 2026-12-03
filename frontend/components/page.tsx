@@ -1,5 +1,6 @@
 import { DialogButton, Focusable, Spinner, TextField } from "@steambrew/client";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { achievementTotals } from "../core/achievement-list";
 import { clearApiCaches, fetchAppDetails, fetchPatchNotes, fetchStoreNews } from "../core/api";
 import { debugLog, warn } from "../core/debug";
 import type { ApiFailure } from "../core/errors";
@@ -11,7 +12,7 @@ import { patchNoteToNewsItem, type PatchNote } from "../core/rss";
 import { takeSelection, takeTab } from "../core/selection";
 import { buildIdForLabel, formatVersionLabel, latestBuildOf, versionState, type VersionRecord } from "../core/version";
 import { readVersion as readVersionRecord, saveVersion as saveVersionRecord } from "../core/version-watch";
-import { parseAppIdInput, type Mapping, type NewsItem } from "../core/steam";
+import { parseAppIdInput, steamHeaderImage, type Mapping, type NewsItem } from "../core/steam";
 import { loadMapping, saveMapping } from "../core/store";
 import type { UiStrings } from "../core/strings";
 import {
@@ -23,16 +24,20 @@ import {
     DANGER,
     FAINT,
     FONT_FAMILY,
+    GOLD,
     HEADING,
     MUTED,
     RADIUS_ICON,
     SPACE,
     SUCCESS,
     SURFACE,
+    SURFACE_DEEP,
+    SURFACE_PANEL,
     SURFACE_RAISED,
     TEXT,
     TYPE,
     isActivationKey,
+    progressPercent,
 } from "../core/theme";
 import { shouldReloadNews, stillOn } from "../core/ui-guards";
 import { useUiStrings } from "../core/use-language";
@@ -67,35 +72,55 @@ const pageLayout: React.CSSProperties = {
     height: "100%",
     minHeight: 0,
     color: TEXT,
-    padding: SPACE.lg,
+    background: SURFACE_DEEP,
     boxSizing: "border-box",
-    gap: SPACE.lg,
     fontFamily: FONT_FAMILY,
+    textAlign: "left",
 };
 
 const sidebarLayout: React.CSSProperties = {
-    width: 260,
+    width: 280,
     flexShrink: 0,
-    overflowY: "auto",
-    borderRight: BORDER,
-    paddingRight: SPACE.sm,
+    height: "100%",
+    minHeight: 0,
     display: "flex",
     flexDirection: "column",
-    gap: 2,
+    background: SURFACE_PANEL,
+    borderRight: BORDER,
+    boxSizing: "border-box",
+};
+
+/** The shortcut rows scroll on their own; the games count and search stay put. */
+const sidebarListStyle: React.CSSProperties = {
+    flex: 1,
+    minHeight: 0,
+    overflowY: "auto",
+    padding: "0 " + SPACE.lg + "px " + SPACE.xl + "px",
 };
 
 const contentLayout: React.CSSProperties = {
     flex: 1,
     minWidth: 0,
+    minHeight: 0,
     display: "flex",
     flexDirection: "column",
-    gap: SPACE.md,
-    overflowY: "auto",
+    gap: SPACE.lg,
+    padding: 20,
+    boxSizing: "border-box",
+    // Only the panel scrolls; the hero and the tabs stay put.
+    overflow: "hidden",
 };
 
 const emptyPageStyle: React.CSSProperties = {
+    height: "100%",
+    minHeight: 0,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
     padding: SPACE.xl,
+    boxSizing: "border-box",
     color: TEXT,
+    background: SURFACE_DEEP,
     fontFamily: FONT_FAMILY,
 };
 
@@ -121,18 +146,12 @@ function TabButton(props: {
             tabIndex={props.active ? 0 : -1}
             onActivate={activate}
             onClick={activate}
-            className={"scn-tab" + (props.active ? " scn-tab--active" : "")}
+            className={"scn-tab-pill" + (props.active ? " scn-tab-pill--active" : "")}
             onKeyDown={(event: React.KeyboardEvent<HTMLDivElement>) => {
                 if (isActivationKey(event)) {
                     event.preventDefault();
                     activate();
                 }
-            }}
-            style={{
-                padding: SPACE.sm + "px " + SPACE.md + "px",
-                color: props.active ? HEADING : MUTED,
-                fontSize: TYPE.bodyLarge,
-                fontWeight: props.active ? 600 : 400,
             }}
         >
             <span style={{ display: "inline-flex", alignItems: "center", gap: SPACE.xs }}>
@@ -145,7 +164,7 @@ function TabButton(props: {
                             width: 6,
                             height: 6,
                             borderRadius: "50%",
-                            background: ACCENT,
+                            background: GOLD,
                             display: "inline-block",
                         }}
                     />
@@ -173,6 +192,7 @@ function TabPanel(props: { tab: Tab; children: React.ReactNode }): JSX.Element {
             id={tabPanelId(props.tab)}
             aria-labelledby={TAB_IDS[props.tab]}
             tabIndex={0}
+            className="scn-tab-panel"
             style={tabPanelStyle}
         >
             {props.children}
@@ -313,6 +333,7 @@ export function ShortcutNewsPage(): JSX.Element {
     const [tab, setTab] = useState<Tab>(() => pendingTab ?? "news");
     const [actionNotice, setActionNotice] = useState<string | null>(null);
     const [matchNotice, setMatchNotice] = useState<string | null>(null);
+    const [sidebarQuery, setSidebarQuery] = useState("");
 
     const [news, setNews] = useState<NewsItem[]>([]);
     // #25: the AppID the items/error/loading belong to; rendering is keyed on it.
@@ -357,6 +378,23 @@ export function ShortcutNewsPage(): JSX.Element {
         [shortcuts, selected],
     );
     const currentMapping = selected !== null ? mappingTable[String(selected)] ?? null : null;
+    // The sidebar filters on the shortcut name and on the mapped Steam name.
+    // A selection that is filtered out stays selected: the content keeps it.
+    const visibleShortcuts = useMemo(() => {
+        const list = shortcuts ?? [];
+        const query = sidebarQuery.trim().toLowerCase();
+        if (!query) {
+            return list;
+        }
+        return list.filter((shortcut) => {
+            const mapped = mappingTable[String(shortcut.appid)];
+            return (
+                shortcut.name.toLowerCase().includes(query)
+                || (mapped ? mapped.name.toLowerCase().includes(query) : false)
+            );
+        });
+    }, [shortcuts, mappingTable, sidebarQuery]);
+    const visibleCount = visibleShortcuts.length;
     // #26: the news load depends on this AppID, not on the identity of the whole mapping table.
     const selectedSteamAppId = selectedShortcut ? mappingTable[String(selectedShortcut.appid)]?.steamAppId ?? null : null;
     // #94: no stored marker means nothing is new — a fresh install never invents a badge.
@@ -371,6 +409,14 @@ export function ShortcutNewsPage(): JSX.Element {
     // rebuilds every mapping object on any write, including one for another game.
     const currentMappingAppid = currentMapping ? currentMapping.appid : null;
     const currentMappingSteamAppId = currentMapping ? currentMapping.steamAppId : null;
+    // The hero only trusts an achievement view that belongs to this mapping.
+    const heroView = achievementGameId === currentMapping?.steamAppId ? achievementView : null;
+    const heroTotals = heroView ? achievementTotals(heroView.achievements) : null;
+    const heroSource = heroView ? heroView.progressSource : null;
+    const heroLocalStore = heroSource === "emulator" && heroView ? heroView.localStore : null;
+    const heroHasProgress = heroTotals !== null && heroSource !== null && heroTotals.total > 0;
+    const heroPercent = heroHasProgress && heroTotals ? Math.round(progressPercent(heroTotals.earned, heroTotals.total)) : 0;
+    const heroArt = steamHeaderImage(currentMapping?.steamAppId);
 
     // A3-5: the standard tabs keyboard contract — Left/Right move the selection
     // and the focus, Home/End jump to the first and last tab.
@@ -610,7 +656,9 @@ export function ShortcutNewsPage(): JSX.Element {
         setAchievementGameId(null);
         setAchievementsLoading(false);
 
-        if (tab !== "achievements" || currentMappingSteamAppId === null || currentMappingAppid === null) {
+        // The hero shows the stats on every tab, so the view loads eagerly; the
+        // achievements tab then opens on a warm cache instead of a spinner.
+        if (currentMappingSteamAppId === null || currentMappingAppid === null) {
             return (): void => {
                 achievementsToken.current += 1;
             };
@@ -646,7 +694,6 @@ export function ShortcutNewsPage(): JSX.Element {
             achievementsToken.current += 1;
         };
     }, [
-        tab,
         currentMappingSteamAppId,
         currentMappingAppid,
         config.apiKey,
@@ -927,186 +974,311 @@ export function ShortcutNewsPage(): JSX.Element {
 
     return (
         <div style={pageLayout}>
-            <div className="scn-scroll" style={sidebarLayout}>
-                {shortcuts.map((shortcut) => {
-                    const mapped = mappingTable[String(shortcut.appid)];
-                    const active = shortcut.appid === selected;
-                    return (
-                        <Focusable
-                            key={shortcut.appid}
-                            onActivate={() => selectShortcut(shortcut.appid)}
-                            onClick={() => selectShortcut(shortcut.appid)}
-                            className="scn-row"
-                            style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: SPACE.sm,
-                                padding: "6px 8px",
-                                borderLeft: "3px solid " + (active ? ACCENT : "transparent"),
-                                borderRadius: RADIUS_ICON,
-                                // Only the selected row paints a background, so .scn-row:hover still shows.
-                                ...(active ? { background: SURFACE_RAISED } : {}),
-                                color: active ? HEADING : TEXT,
-                                cursor: "pointer",
-                            }}
-                        >
-                            <span
-                                className="scn-icon-cell"
+            <aside style={sidebarLayout}>
+                <div style={{ padding: "24px 20px 12px", display: "flex", flexDirection: "column", gap: SPACE.sm }}>
+                    <div
+                        style={{
+                            color: MUTED,
+                            fontSize: TYPE.caption,
+                            fontWeight: 600,
+                            letterSpacing: "1.2px",
+                            textTransform: "uppercase",
+                        }}
+                    >
+                        {ui.pageGamesCount(visibleCount)}
+                    </div>
+                    <TextField
+                        value={sidebarQuery}
+                        onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                            setSidebarQuery(event.currentTarget.value)
+                        }
+                        placeholder={ui.pageSearchGames}
+                        aria-label={ui.pageSearchGames}
+                    />
+                </div>
+                <div className="scn-scroll" style={sidebarListStyle}>
+                    {visibleShortcuts.map((shortcut) => {
+                        const mapped = mappingTable[String(shortcut.appid)];
+                        const active = shortcut.appid === selected;
+                        return (
+                            <Focusable
+                                key={shortcut.appid}
+                                onActivate={() => selectShortcut(shortcut.appid)}
+                                onClick={() => selectShortcut(shortcut.appid)}
+                                className="scn-row"
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 10,
+                                    padding: "8px",
+                                    borderLeft: "3px solid " + (active ? ACCENT : "transparent"),
+                                    borderRadius: RADIUS_ICON,
+                                    // Only the selected row paints a background, so .scn-row:hover still shows.
+                                    ...(active ? { background: SURFACE_RAISED } : {}),
+                                    color: active ? HEADING : TEXT,
+                                    cursor: "pointer",
+                                }}
+                            >
+                                <span
+                                    className="scn-icon-cell"
+                                    aria-hidden="true"
+                                    style={{
+                                        width: 28,
+                                        height: 28,
+                                        flexShrink: 0,
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        borderRadius: RADIUS_ICON,
+                                        border: active ? BORDER_ACCENT : BORDER_SOFT,
+                                        background: active ? ACCENT_BACKGROUND : SURFACE,
+                                        color: active ? ACCENT : MUTED,
+                                        fontSize: TYPE.body,
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    {gameInitial(shortcut.name)}
+                                </span>
+                                <span style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
+                                    <span
+                                        style={{
+                                            fontSize: TYPE.body,
+                                            fontWeight: active ? 600 : 500,
+                                            overflow: "hidden",
+                                            textOverflow: "ellipsis",
+                                            whiteSpace: "nowrap",
+                                        }}
+                                    >
+                                        {shortcut.name}
+                                    </span>
+                                    <span
+                                        style={{
+                                            fontSize: TYPE.meta,
+                                            color: mapped ? MUTED : FAINT,
+                                            overflow: "hidden",
+                                            textOverflow: "ellipsis",
+                                            whiteSpace: "nowrap",
+                                        }}
+                                    >
+                                        {mapped ? mapped.name : ui.notLinkedToSteam}
+                                    </span>
+                                </span>
+                            </Focusable>
+                        );
+                    })}
+                </div>
+            </aside>
+
+            <div style={contentLayout}>
+                <div className="scn-page-hero scn-hero-enter" style={{ minHeight: 210 }}>
+                    {heroArt ? (
+                        <div
+                            className="scn-page-hero__art"
+                            aria-hidden="true"
+                            style={{ backgroundImage: 'url("' + heroArt + '")' }}
+                        />
+                    ) : null}
+                    <div className="scn-page-hero__shade" />
+                    <div className="scn-page-hero__body" style={{ minHeight: 210, alignItems: "flex-start" }}>
+                        {heroArt ? (
+                            <img className="scn-page-hero__cover" src={heroArt} alt="" />
+                        ) : (
+                            <div
                                 aria-hidden="true"
                                 style={{
-                                    width: 32,
-                                    height: 32,
-                                    flexShrink: 0,
+                                    width: 96,
+                                    height: 96,
+                                    flex: "0 0 auto",
                                     display: "flex",
                                     alignItems: "center",
                                     justifyContent: "center",
-                                    borderRadius: RADIUS_ICON,
-                                    border: active ? BORDER_ACCENT : BORDER_SOFT,
-                                    background: active ? ACCENT_BACKGROUND : SURFACE,
-                                    color: active ? ACCENT : MUTED,
-                                    fontSize: TYPE.bodyLarge,
-                                    fontWeight: 600,
+                                    border: BORDER,
+                                    borderRadius: 10,
+                                    background: SURFACE_RAISED,
+                                    color: MUTED,
+                                    fontSize: 32,
+                                    fontWeight: 700,
                                 }}
                             >
-                                {gameInitial(shortcut.name)}
-                            </span>
-                            <span style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 1 }}>
-                                <span
-                                    style={{
-                                        fontSize: TYPE.body,
-                                        fontWeight: 500,
-                                        overflow: "hidden",
-                                        textOverflow: "ellipsis",
-                                        whiteSpace: "nowrap",
-                                    }}
-                                >
-                                    {shortcut.name}
+                                {gameInitial(selectedShortcut ? selectedShortcut.name : ui.pluginTitle)}
+                            </div>
+                        )}
+                        <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                <span className="scn-page-hero__title">
+                                    {selectedShortcut ? selectedShortcut.name : ui.pluginTitle}
                                 </span>
-                                <span
-                                    style={{
-                                        fontSize: TYPE.meta,
-                                        color: mapped ? MUTED : FAINT,
-                                        overflow: "hidden",
-                                        textOverflow: "ellipsis",
-                                        whiteSpace: "nowrap",
-                                    }}
-                                >
-                                    {mapped ? mapped.name : ui.notLinkedToSteam}
-                                </span>
-                            </span>
-                        </Focusable>
-                    );
-                })}
-            </div>
-
-            <div className="scn-scroll" style={contentLayout}>
-                <div style={{ display: "flex", alignItems: "center", gap: SPACE.md, flexWrap: "wrap" }}>
-                    <div style={{ flex: 1, minWidth: 200, display: "flex", flexDirection: "column", gap: 2 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
-                            <span style={{ color: HEADING, fontSize: TYPE.page, fontWeight: 700, lineHeight: 1.15 }}>
-                                {selectedShortcut ? selectedShortcut.name : ui.pluginTitle}
-                            </span>
-                            {currentMapping ? (
-                                <span className="scn-chip scn-chip--accent">{currentMapping.steamAppId}</span>
+                                {currentMapping ? (
+                                    <span className="scn-chip scn-chip--accent">{currentMapping.steamAppId}</span>
+                                ) : null}
+                            </div>
+                            <div style={{ color: MUTED, fontSize: TYPE.body, lineHeight: 1.45 }}>
+                                {mappingDescription(currentMapping, config.autoResolve, ui)}
+                            </div>
+                            {heroTotals && heroTotals.total > 0 && heroSource !== null ? (
+                                <div className="scn-page-hero__stats" style={{ marginTop: 4 }}>
+                                    <span style={{ color: HEADING, fontSize: TYPE.section, fontWeight: 700 }}>
+                                        {heroTotals.earned} / {heroTotals.total}
+                                    </span>
+                                    <span style={{ color: GOLD, fontSize: TYPE.bodyLarge, fontWeight: 600 }}>
+                                        {heroPercent}%
+                                    </span>
+                                    {heroTotals.rareEarned > 0 ? (
+                                        <span className="scn-chip scn-chip--gold">
+                                            {ui.rare(heroTotals.rareEarned)}
+                                        </span>
+                                    ) : null}
+                                    {heroSource === "emulator" && heroLocalStore ? (
+                                        <span className="scn-chip scn-chip--gold">
+                                            {ui.local(ui.sourceLabel(heroLocalStore.source))}
+                                        </span>
+                                    ) : null}
+                                    {heroSource === "plugin" ? (
+                                        <span className="scn-chip scn-chip--gold">{ui.pluginCopyBadge}</span>
+                                    ) : null}
+                                </div>
                             ) : null}
+                            {heroTotals && heroTotals.total > 0 && heroSource === null ? (
+                                <div className="scn-page-hero__stats" style={{ marginTop: 4 }}>
+                                    <span className="scn-chip scn-chip--accent" title={ui.listOnly}>
+                                        {ui.listOnlyBadge}
+                                    </span>
+                                </div>
+                            ) : null}
+                            <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap", marginTop: 4 }}>
+                                <div style={{ flex: "0 0 auto" }}>
+                                    <DialogButton
+                                        className="scn-button"
+                                        onClick={() => void refreshAll()}
+                                        disabled={newsLoading}
+                                    >
+                                        {ui.refresh}
+                                    </DialogButton>
+                                </div>
+                                <div style={{ flex: "0 0 auto" }}>
+                                    <DialogButton className="scn-button" onClick={toggleEditor}>
+                                        {ui.setAppId}
+                                    </DialogButton>
+                                </div>
+                                <div style={{ flex: "0 0 auto" }}>
+                                    <DialogButton className="scn-button" onClick={rescan}>
+                                        {ui.rescan}
+                                    </DialogButton>
+                                </div>
+                            </div>
                         </div>
-                        <div style={{ fontSize: TYPE.body, color: MUTED }}>
-                            {mappingDescription(currentMapping, config.autoResolve, ui)}
-                        </div>
-                    </div>
-                    <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap" }}>
-                        <DialogButton className="scn-button" onClick={() => void refreshAll()} disabled={newsLoading}>
-                            {ui.refresh}
-                        </DialogButton>
-                        <DialogButton className="scn-button" onClick={toggleEditor}>
-                            {ui.setAppId}
-                        </DialogButton>
-                        <DialogButton className="scn-button" onClick={rescan}>
-                            {ui.rescan}
-                        </DialogButton>
+                        {heroHasProgress ? (
+                            <div
+                                className="scn-page-hero__ring-wrap"
+                                style={{ alignSelf: "flex-start", marginTop: 25, marginRight: 20 }}
+                            >
+                                <div
+                                    className="scn-page-hero__ring"
+                                    style={{ "--scn-ring": heroPercent + "%" } as React.CSSProperties}
+                                />
+                                <div className="scn-page-hero__ring-text">{heroPercent}%</div>
+                            </div>
+                        ) : null}
                     </div>
                 </div>
 
-                {editorOpen ? (
-                    <>
-                        <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
-                            <div style={{ width: 260 }}>
-                                <TextField
-                                    value={manualValue}
-                                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => setManualValue(event.currentTarget.value)}
-                                />
-                            </div>
-                            <DialogButton className="scn-button" onClick={() => void applyManual()} disabled={manualBusy}>
-                                {manualBusy ? ui.checking : ui.apply}
-                            </DialogButton>
-                            <DialogButton className="scn-button" onClick={clearMapping} disabled={!currentMapping}>
-                                {ui.clearMatch}
-                            </DialogButton>
-                            <span style={{ fontSize: TYPE.meta, color: MUTED }}>{ui.setAppIdHint}</span>
-                        </div>
-                        {manualCheck && manualCheck.kind === "confirm" ? (
-                            <div
-                                className="scn-card"
-                                style={{
-                                    display: "flex",
-                                    gap: SPACE.md,
-                                    alignItems: "center",
-                                    flexWrap: "wrap",
-                                    padding: SPACE.md,
-                                    maxWidth: 640,
-                                }}
-                            >
-                                {manualCheck.headerImage ? (
-                                    <img
-                                        src={manualCheck.headerImage}
-                                        alt=""
-                                        style={{
-                                            width: 200,
-                                            height: 94,
-                                            objectFit: "cover",
-                                            borderRadius: RADIUS_ICON,
-                                            border: BORDER_SOFT,
-                                            flexShrink: 0,
-                                        }}
-                                    />
-                                ) : null}
-                                <div
-                                    style={{
-                                        minWidth: 0,
-                                        flex: "1 1 220px",
-                                        display: "flex",
-                                        flexDirection: "column",
-                                        gap: 2,
-                                    }}
-                                >
-                                    <div style={{ color: HEADING, fontSize: TYPE.title, fontWeight: 600 }}>
-                                        {ui.manualConfirmTitle}
-                                    </div>
-                                    <div style={{ color: TEXT, fontSize: TYPE.body }}>
-                                        {ui.manualConfirmBody(manualCheck.name, manualCheck.steamAppId)}
-                                    </div>
-                                    <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
-                                        {ui.manualConfirmHint}
-                                    </div>
-                                </div>
-                                <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap" }}>
-                                    <DialogButton className="scn-button" onClick={confirmManual}>
-                                        {ui.manualConfirmYes}
-                                    </DialogButton>
-                                    <DialogButton className="scn-button" onClick={rejectManual}>
-                                        {ui.manualConfirmNo}
-                                    </DialogButton>
-                                </div>
+                {actionNotice || matchNotice || editorOpen ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: SPACE.sm }}>
+                        {actionNotice || matchNotice ? (
+                            <div style={{ color: MUTED, fontSize: TYPE.body, lineHeight: 1.45 }}>
+                                {actionNotice ?? matchNotice}
                             </div>
                         ) : null}
-                    </>
+
+                        {editorOpen ? (
+                            <>
+                                <div style={{ display: "flex", gap: SPACE.sm, alignItems: "center", flexWrap: "wrap" }}>
+                                    <div style={{ width: 260 }}>
+                                        <TextField
+                                            value={manualValue}
+                                            onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                                setManualValue(event.currentTarget.value)
+                                            }
+                                        />
+                                    </div>
+                                    <DialogButton
+                                        className="scn-button"
+                                        onClick={() => void applyManual()}
+                                        disabled={manualBusy}
+                                    >
+                                        {manualBusy ? ui.checking : ui.apply}
+                                    </DialogButton>
+                                    <DialogButton className="scn-button" onClick={clearMapping} disabled={!currentMapping}>
+                                        {ui.clearMatch}
+                                    </DialogButton>
+                                    <span style={{ fontSize: TYPE.meta, color: MUTED }}>{ui.setAppIdHint}</span>
+                                </div>
+                                {manualCheck && manualCheck.kind === "confirm" ? (
+                                    <div
+                                        className="scn-card"
+                                        style={{
+                                            display: "flex",
+                                            gap: SPACE.md,
+                                            alignItems: "center",
+                                            flexWrap: "wrap",
+                                            padding: SPACE.md,
+                                            maxWidth: 640,
+                                        }}
+                                    >
+                                        {manualCheck.headerImage ? (
+                                            <img
+                                                src={manualCheck.headerImage}
+                                                alt=""
+                                                style={{
+                                                    width: 200,
+                                                    height: 94,
+                                                    objectFit: "cover",
+                                                    borderRadius: RADIUS_ICON,
+                                                    border: BORDER_SOFT,
+                                                    flexShrink: 0,
+                                                }}
+                                            />
+                                        ) : null}
+                                        <div
+                                            style={{
+                                                minWidth: 0,
+                                                flex: "1 1 220px",
+                                                display: "flex",
+                                                flexDirection: "column",
+                                                gap: 2,
+                                            }}
+                                        >
+                                            <div style={{ color: HEADING, fontSize: TYPE.title, fontWeight: 600 }}>
+                                                {ui.manualConfirmTitle}
+                                            </div>
+                                            <div style={{ color: TEXT, fontSize: TYPE.body }}>
+                                                {ui.manualConfirmBody(manualCheck.name, manualCheck.steamAppId)}
+                                            </div>
+                                            <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
+                                                {ui.manualConfirmHint}
+                                            </div>
+                                        </div>
+                                        <div style={{ display: "flex", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                            <DialogButton className="scn-button" onClick={confirmManual}>
+                                                {ui.manualConfirmYes}
+                                            </DialogButton>
+                                            <DialogButton className="scn-button" onClick={rejectManual}>
+                                                {ui.manualConfirmNo}
+                                            </DialogButton>
+                                        </div>
+                                    </div>
+                                ) : null}
+                            </>
+                        ) : null}
+                    </div>
                 ) : null}
 
                 <div
+                    className="scn-tabs"
                     role="tablist"
                     aria-label={ui.pluginTitle}
                     onKeyDown={handleTabKeyDown}
-                    style={{ display: "flex", gap: SPACE.xs, borderBottom: BORDER }}
+                    style={{ display: "flex", alignSelf: "stretch" }}
                 >
                     <TabButton
                         id={TAB_IDS.news}
@@ -1138,128 +1310,20 @@ export function ShortcutNewsPage(): JSX.Element {
                     </TabButton>
                 </div>
 
-                {actionNotice || matchNotice ? (
-                    <div style={{ color: MUTED, fontSize: TYPE.body, lineHeight: 1.45 }}>{actionNotice ?? matchNotice}</div>
-                ) : null}
-
-                {tab === "news" ? (
-                    <TabPanel tab="news">
-                        {!currentMapping ? (
-                            <MutedCard text={ui.noMatchNewsEmpty} />
-                        ) : newsOwner !== currentMapping.steamAppId ? (
-                            // #25: the owner does not match yet: never show another game's news.
-                            <LoadingLine text={ui.loadingNews} />
-                        ) : (
-                            <>
-                                {newsLoading ? <LoadingLine text={ui.loadingNews} /> : null}
-                                {!newsLoading && newsError ? (
-                                    <FailureCard
-                                        text={ui.failureText(newsError)}
-                                        retryLabel={ui.retry}
-                                        onRetry={() => void refreshAll()}
-                                    />
-                                ) : null}
-                                {!newsLoading && !newsError ? (
-                                    <NewsList
-                                        items={news}
-                                        big
-                                        kind="news"
-                                        emptyText={ui.noNews}
-                                        unreadGids={unread}
-                                    />
-                                ) : null}
-                            </>
-                        )}
-                    </TabPanel>
-                ) : null}
-
-                {tab === "updates" ? (
-                    <TabPanel tab="updates">
-                        <div style={{ display: "flex", flexDirection: "column", gap: SPACE.sm }}>
-                            <div style={{ display: "flex", flexDirection: "column", gap: SPACE.xs }}>
-                                <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
-                                    {currentMapping ? (
-                                        <span className="scn-chip scn-chip--accent">
-                                            {steamDbFailed ? ui.updatesSourceSteam : ui.updatesSourceSteamDb}
-                                        </span>
-                                    ) : null}
-                                    <span style={{ color: MUTED, fontSize: TYPE.meta }}>
-                                        {latestBuild
-                                            ? ui.versionLatest(
-                                                latestBuild.buildId,
-                                                latestBuild.date ? ui.date(latestBuild.date) : "",
-                                            )
-                                            : ui.versionLatestUnknown}
-                                    </span>
-                                </div>
-                                <div
-                                    style={{
-                                        display: "flex",
-                                        alignItems: "center",
-                                        gap: SPACE.sm,
-                                        flexWrap: "wrap",
-                                        color: TEXT,
-                                        fontSize: TYPE.body,
-                                    }}
-                                >
-                                    <span>
-                                        {ui.versionLabel}: {versionText}
-                                    </span>
-                                    <DialogButton
-                                        className="scn-button"
-                                        onClick={openVersionEditor}
-                                        disabled={!selectedShortcut || versionBusy}
-                                    >
-                                        {ui.versionEdit}
-                                    </DialogButton>
-                                </div>
-                                {versionEditorOpen ? (
-                                    <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
-                                        <div style={{ flex: "1 1 180px", minWidth: 0 }}>
-                                            <TextField
-                                                value={versionDraft}
-                                                onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
-                                                    setVersionDraft(event.currentTarget.value)
-                                                }
-                                            />
-                                        </div>
-                                        <DialogButton
-                                            className="scn-button"
-                                            onClick={() => void commitVersion()}
-                                            disabled={versionBusy}
-                                        >
-                                            {versionBusy ? ui.checking : ui.versionSave}
-                                        </DialogButton>
-                                        <DialogButton className="scn-button" onClick={() => setVersionEditorOpen(false)}>
-                                            {ui.cancel}
-                                        </DialogButton>
-                                    </div>
-                                ) : null}
-                                {hasUpdate && latestBuild ? (
-                                    <div className="scn-chip scn-chip--gold" style={{ alignSelf: "flex-start" }}>
-                                        {ui.versionUpdateBanner(latestBuild.buildId)}
-                                    </div>
-                                ) : null}
-                                {versionStatus === "current" ? (
-                                    <div style={{ color: MUTED, fontSize: TYPE.meta }}>{ui.versionCurrent}</div>
-                                ) : null}
-                                {versionNotice ? (
-                                    <div style={{ color: versionNoticeError ? DANGER : SUCCESS, fontSize: TYPE.meta }}>
-                                        {versionNotice}
-                                    </div>
-                                ) : null}
-                            </div>
-
+                <div
+                    className="scn-page-panel scn-scroll scn-page-enter"
+                    style={{ display: "flex", flexDirection: "column", padding: SPACE.xl }}
+                >
+                    {tab === "news" ? (
+                        <TabPanel tab="news">
                             {!currentMapping ? (
-                                <MutedCard text={ui.versionManualNote} />
-                            ) : patchNotesLoading || patchNotesOwner !== currentMapping.steamAppId ? (
-                                <LoadingLine text={ui.loadingUpdates} />
-                            ) : steamDbFailed ? (
+                                <MutedCard text={ui.noMatchNewsEmpty} />
+                            ) : newsOwner !== currentMapping.steamAppId ? (
+                                // #25: the owner does not match yet: never show another game's news.
+                                <LoadingLine text={ui.loadingNews} />
+                            ) : (
                                 <>
-                                    <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
-                                        {patchNotesError ? ui.versionNoData : ui.patchNotesEmpty}
-                                    </div>
-                                    {newsLoading ? <LoadingLine text={ui.loadingUpdates} /> : null}
+                                    {newsLoading ? <LoadingLine text={ui.loadingNews} /> : null}
                                     {!newsLoading && newsError ? (
                                         <FailureCard
                                             text={ui.failureText(newsError)}
@@ -1267,49 +1331,159 @@ export function ShortcutNewsPage(): JSX.Element {
                                             onRetry={() => void refreshAll()}
                                         />
                                     ) : null}
-                                    {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={ui.noUpdates} /> : null}
+                                    {!newsLoading && !newsError ? (
+                                        <NewsList
+                                            items={news}
+                                            big
+                                            kind="news"
+                                            emptyText={ui.noNews}
+                                            unreadGids={unread}
+                                        />
+                                    ) : null}
                                 </>
+                            )}
+                        </TabPanel>
+                    ) : null}
+
+                    {tab === "updates" ? (
+                        <TabPanel tab="updates">
+                            <div style={{ display: "flex", flexDirection: "column", gap: SPACE.sm }}>
+                                <div style={{ display: "flex", flexDirection: "column", gap: SPACE.xs }}>
+                                    <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                        {currentMapping ? (
+                                            <span className="scn-chip scn-chip--accent">
+                                                {steamDbFailed ? ui.updatesSourceSteam : ui.updatesSourceSteamDb}
+                                            </span>
+                                        ) : null}
+                                        <span style={{ color: MUTED, fontSize: TYPE.meta }}>
+                                            {latestBuild
+                                                ? ui.versionLatest(
+                                                    latestBuild.buildId,
+                                                    latestBuild.date ? ui.date(latestBuild.date) : "",
+                                                )
+                                                : ui.versionLatestUnknown}
+                                        </span>
+                                    </div>
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: SPACE.sm,
+                                            flexWrap: "wrap",
+                                            color: TEXT,
+                                            fontSize: TYPE.body,
+                                        }}
+                                    >
+                                        <span>
+                                            {ui.versionLabel}: {versionText}
+                                        </span>
+                                        <DialogButton
+                                            className="scn-button"
+                                            onClick={openVersionEditor}
+                                            disabled={!selectedShortcut || versionBusy}
+                                        >
+                                            {ui.versionEdit}
+                                        </DialogButton>
+                                    </div>
+                                    {versionEditorOpen ? (
+                                        <div style={{ display: "flex", alignItems: "center", gap: SPACE.sm, flexWrap: "wrap" }}>
+                                            <div style={{ flex: "1 1 180px", minWidth: 0 }}>
+                                                <TextField
+                                                    value={versionDraft}
+                                                    onChange={(event: React.ChangeEvent<HTMLInputElement>) =>
+                                                        setVersionDraft(event.currentTarget.value)
+                                                    }
+                                                />
+                                            </div>
+                                            <DialogButton
+                                                className="scn-button"
+                                                onClick={() => void commitVersion()}
+                                                disabled={versionBusy}
+                                            >
+                                                {versionBusy ? ui.checking : ui.versionSave}
+                                            </DialogButton>
+                                            <DialogButton className="scn-button" onClick={() => setVersionEditorOpen(false)}>
+                                                {ui.cancel}
+                                            </DialogButton>
+                                        </div>
+                                    ) : null}
+                                    {hasUpdate && latestBuild ? (
+                                        <div className="scn-chip scn-chip--gold" style={{ alignSelf: "flex-start" }}>
+                                            {ui.versionUpdateBanner(latestBuild.buildId)}
+                                        </div>
+                                    ) : null}
+                                    {versionStatus === "current" ? (
+                                        <div style={{ color: MUTED, fontSize: TYPE.meta }}>{ui.versionCurrent}</div>
+                                    ) : null}
+                                    {versionNotice ? (
+                                        <div style={{ color: versionNoticeError ? DANGER : SUCCESS, fontSize: TYPE.meta }}>
+                                            {versionNotice}
+                                        </div>
+                                    ) : null}
+                                </div>
+
+                                {!currentMapping ? (
+                                    <MutedCard text={ui.versionManualNote} />
+                                ) : patchNotesLoading || patchNotesOwner !== currentMapping.steamAppId ? (
+                                    <LoadingLine text={ui.loadingUpdates} />
+                                ) : steamDbFailed ? (
+                                    <>
+                                        <div style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: 1.45 }}>
+                                            {patchNotesError ? ui.versionNoData : ui.patchNotesEmpty}
+                                        </div>
+                                        {newsLoading ? <LoadingLine text={ui.loadingUpdates} /> : null}
+                                        {!newsLoading && newsError ? (
+                                            <FailureCard
+                                                text={ui.failureText(newsError)}
+                                                retryLabel={ui.retry}
+                                                onRetry={() => void refreshAll()}
+                                            />
+                                        ) : null}
+                                        {!newsLoading && !newsError ? <UpdatesList items={news} emptyText={ui.noUpdates} /> : null}
+                                    </>
+                                ) : (
+                                    <NewsList
+                                        items={patchNotes.map(patchNoteToNewsItem)}
+                                        big
+                                        kind="update"
+                                        emptyText={ui.patchNotesEmpty}
+                                    />
+                                )}
+                            </div>
+                        </TabPanel>
+                    ) : null}
+
+                    {tab === "achievements" ? (
+                        <TabPanel tab="achievements">
+                            {!currentMapping ? (
+                                <MutedCard text={ui.achievementsNeedMatch} />
                             ) : (
-                                <NewsList
-                                    items={patchNotes.map(patchNoteToNewsItem)}
-                                    big
-                                    kind="update"
-                                    emptyText={ui.patchNotesEmpty}
+                                <AchievementsView
+                                    view={achievementGameId === currentMapping.steamAppId ? achievementView : null}
+                                    loading={
+                                        achievementsLoading
+                                        || achievementGameId !== currentMapping.steamAppId
+                                    }
+                                    showHidden={config.showHiddenAchievements}
+                                    onRefresh={refreshAll}
                                 />
                             )}
-                        </div>
-                    </TabPanel>
-                ) : null}
+                        </TabPanel>
+                    ) : null}
 
-                {tab === "achievements" ? (
-                    <TabPanel tab="achievements">
-                        {!currentMapping ? (
-                            <MutedCard text={ui.achievementsNeedMatch} />
-                        ) : (
-                            <AchievementsView
-                                view={achievementGameId === currentMapping.steamAppId ? achievementView : null}
-                                loading={
-                                    achievementsLoading
-                                    || achievementGameId !== currentMapping.steamAppId
-                                }
-                                showHidden={config.showHiddenAchievements}
-                                onRefresh={refreshAll}
-                            />
-                        )}
-                    </TabPanel>
-                ) : null}
-
-                <div
-                    style={{
-                        color: FAINT,
-                        fontSize: TYPE.meta,
-                        lineHeight: 1.4,
-                        marginTop: "auto",
-                        paddingTop: SPACE.sm,
-                        borderTop: BORDER,
-                    }}
-                >
-                    {ui.footer}
+                    <div
+                        style={{
+                            color: FAINT,
+                            fontSize: TYPE.meta,
+                            lineHeight: 1.4,
+                            marginTop: "auto",
+                            paddingTop: SPACE.sm,
+                            borderTop: BORDER,
+                            flexShrink: 0,
+                        }}
+                    >
+                        {ui.footer}
+                    </div>
                 </div>
             </div>
         </div>

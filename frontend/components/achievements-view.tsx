@@ -24,7 +24,6 @@ import {
     TEXT,
     TYPE,
     errorStyle,
-    noteStyle,
     panelStyle,
     progressPercent,
 } from "../core/theme";
@@ -53,6 +52,17 @@ const toolbarLabelStyle: CSSProperties = {
 
 const summaryCardStyle: CSSProperties = {
     padding: SPACE.md,
+};
+
+/**
+ * The explanations under the summary are muted prose: the page shell already
+ * draws the panel, so a second bordered note box would read as nested cards.
+ */
+const noteTextStyle: CSSProperties = {
+    marginTop: SPACE.sm,
+    color: MUTED,
+    fontSize: TYPE.meta,
+    lineHeight: 1.45,
 };
 
 const iconStyle: CSSProperties = {
@@ -174,21 +184,29 @@ function AchievementRow(props: {
     const unlockTime = achievement.unlocked === true ? achievement.unlockTime : undefined;
     const unlockLabel = unlockTime ? ui.unlockedOn(ui.dateTime(unlockTime)) : "";
     const iconCellStyle = progressKnown ? iconStyle : neutralIconStyle;
+    // A rare row gets the aura, the animated border and the pulsing chip. The
+    // wrapper deliberately skips the spinning rays: the list is long and would
+    // animate too much, so the aura alone marks the row.
+    const rare = isRare(achievement);
+    const iconNode = icon ? (
+        <img src={icon} alt="" className={cellClass} style={iconCellStyle} />
+    ) : (
+        <div className={cellClass} style={iconCellStyle} />
+    );
 
     return (
-        <div className="scn-ach-row scn-reveal" style={revealStyle(index)}>
-            {icon ? (
-                <img src={icon} alt="" className={cellClass} style={iconCellStyle} />
-            ) : (
-                <div className={cellClass} style={iconCellStyle} />
-            )}
+        <div
+            className={rare ? "scn-ach-row scn-rare-row scn-reveal" : "scn-ach-row scn-reveal"}
+            style={revealStyle(index)}
+        >
+            {rare ? <span className="scn-rare-icon">{iconNode}</span> : iconNode}
             <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={titleRowStyle}>
                     <div className="scn-ach-row__title" style={titleStyle}>
                         {concealed ? ui.hiddenAchievement : achievement.displayName}
                     </div>
-                    {isRare(achievement) ? (
-                        <span className="scn-chip scn-chip--gold">{ui.achievementsRareBadge}</span>
+                    {rare ? (
+                        <span className="scn-chip scn-chip--gold scn-rare-badge">{ui.achievementsRareBadge}</span>
                     ) : null}
                 </div>
                 {/* A concealed entry never prints its real description. */}
@@ -296,14 +314,16 @@ export function AchievementsView(props: {
         setSort("default");
         setQuery("");
     };
+    // The summary card glows gold only when the player actually earned a rare one.
+    const summaryClass =
+        totals.rareEarned > 0
+            ? "scn-card scn-card--highlight scn-summary-rare scn-reveal"
+            : "scn-card scn-card--highlight scn-reveal";
 
     return (
         <div style={{ color: TEXT, fontSize: TYPE.bodyLarge, lineHeight: 1.5 }}>
             {total > 0 ? (
-                <div
-                    className="scn-card scn-card--highlight scn-reveal"
-                    style={{ ...summaryCardStyle, ...revealStyle(0) }}
-                >
+                <div className={summaryClass} style={{ ...summaryCardStyle, ...revealStyle(0) }}>
                     <div style={{ display: "flex", alignItems: "baseline", gap: SPACE.sm, flexWrap: "wrap" }}>
                         <span style={{ color: HEADING, fontSize: TYPE.page, fontWeight: 700, lineHeight: 1.15 }}>
                             {/* Unknown progress is not "0 earned"; it is unknown. */}
@@ -316,7 +336,7 @@ export function AchievementsView(props: {
                             </span>
                         ) : null}
                         {totals.rareEarned > 0 ? (
-                            <span className="scn-chip scn-chip--gold" style={{ marginLeft: "auto" }}>
+                            <span className="scn-chip scn-chip--gold scn-rare-badge" style={{ marginLeft: "auto" }}>
                                 {ui.rare(totals.rareEarned)}
                             </span>
                         ) : null}
@@ -352,17 +372,17 @@ export function AchievementsView(props: {
                 </div>
             ) : null}
 
-            {total > 0 && ownedNote ? <div style={{ ...noteStyle, marginTop: SPACE.sm }}>{ownedNote}</div> : null}
+            {total > 0 && ownedNote ? <div style={noteTextStyle}>{ownedNote}</div> : null}
 
             {total > 0 && source === "emulator" && localStore ? (
-                <div style={{ ...noteStyle, marginTop: SPACE.sm }}>
+                <div style={noteTextStyle}>
                     {ui.progressFromEmulator(localStore.source)}
                     {otherStores.length > 0 ? " " + ui.otherStores(otherStores) : ""}
                 </div>
             ) : null}
 
             {total > 0 && source === null ? (
-                <div style={{ ...noteStyle, marginTop: SPACE.sm }}>
+                <div style={noteTextStyle}>
                     {view.progressError ? ui.failureText(view.progressError) : ui.progressUnavailable}
                 </div>
             ) : null}
