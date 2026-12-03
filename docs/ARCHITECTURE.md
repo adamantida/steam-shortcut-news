@@ -32,11 +32,11 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | Module | Responsibility |
 |---|---|
 | `index.tsx` | Entry point: route, panel, window hooks, placement timer, error boundary |
-| `components/page.tsx` | Full page: shortcut list, selection, News / Updates / Achievements tabs |
-| `components/app-card.tsx` | Block inside the game page: News/Updates tabs and the same fetch cycle and empty/loading/error states as the page |
-| `components/achievements-side-panel.tsx` | Right-column panel: summary, progress, grouped earned/locked rows with rarity and unlock date-time, overlay and migration actions |
+| `components/page.tsx` | Full page: searchable shortcut sidebar, hero header with the game art and stats, segmented tabs, one content panel for News / Updates / Achievements |
+| `components/app-card.tsx` | The block inside the game page: inline in the placeholder or floating fallback |
+| `components/achievements-side-panel.tsx` | Right-column panel: compact summary, featured unlock, earned/locked icon rows with `+N` and tooltips, collapsed service disclosure |
 | `components/achievements-strip.tsx` | Compact achievements strip inside the news block: icons with rarity and unlock-time tooltips |
-| `components/achievements-view.tsx` | Full achievements tab: summary, filter/sort/search toolbar, grouped rows with unlock date-time |
+| `components/achievements-view.tsx` | Full achievements tab: summary, filter/sort/search toolbar, grouped rows with unlock date-time and the rare treatment |
 | `components/news-list.tsx`, `news-row.tsx` | Store-style news list: date groups, per-post picture, NEWS label, unread dot; the update row with a wrench and a build line |
 | `components/home-shelf.tsx` | Library home shelf: the newest post of every mapped shortcut, hidden when nothing has news |
 | `components/unlock-toast.tsx` | Client toast: card, queue, slide-in host, settings preview |
@@ -56,6 +56,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/home.ts` | Home shelf selection and the geometry-based scrolling-column anchor |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
 | `core/achievement-list.ts` | The list model both achievement surfaces render: rarity threshold, earned/locked groups, filters, concealed-text search and the four sort orders |
+| `core/achievement-panel.ts` | The compact game-page panel model: the featured unlock, the earned/locked icon rows and their overflow |
 | `core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
 | `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, `achievementsLoadKey` |
 | `core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated schema write |
@@ -170,14 +171,19 @@ past the panel edge.
 
 Motion lives in the same sheet. `.scn-reveal` fades a row in from 6 px with a
 36 ms stagger (`--scn-index`, capped at 8), `.scn-panel-enter` brings the
-game-page panel in once, and `.scn-progress__fill` grows the progress bar from
-`scaleX(0)` on mount. Durations stay between 160 and 700 ms, a re-render does
-not restart them, and the `prefers-reduced-motion` block disables every one.
-The achievement list itself is one model (`core/achievement-list.ts`): rarity at
+game-page panel in once, `.scn-progress__fill` grows the progress bar from
+`scaleX(0)` on mount, `.scn-hero-enter` / `.scn-page-enter` / `.scn-tab-panel`
+introduce the redesigned page, and the rare treatment adds a rotating gold
+border (`--scn-rare-angle`), a pulsing aura, slowly turning rays on the featured
+icon and a hover shimmer. Durations stay between 160 and 700 ms, a re-render
+does not restart them, and the `prefers-reduced-motion` block disables every one
+while keeping a static gold outline, aura and badge.
+
+The achievement list is one model (`core/achievement-list.ts`): rarity at
 Steam's 10 % threshold, the earned/locked split, the filter, the concealed-text
-search and four sort orders. Both the plugin page and the game-page panel render
-it; the panel caps each group at four rows so the right column stays a summary,
-and the plugin page carries the full list.
+search and four sort orders; the plugin page renders it. The compact game-page
+panel uses `core/achievement-panel.ts` for the featured unlock and the 8/6 icon
+rows with overflow, and the full page carries the grouped list.
 
 `LAYER` in `core/theme.ts` fixes the two plugin-wide fixed layers: the floating
 news card is `2147482000` and the toast host and its card are `2147483647`. The

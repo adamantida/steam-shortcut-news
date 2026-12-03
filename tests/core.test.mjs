@@ -2547,6 +2547,29 @@ test("UI_CSS is self-contained and respects reduced motion", () => {
         /prefers-reduced-motion[\s\S]*\.scn-reveal[\s\S]*animation: none/,
         "reduced motion must switch the achievement reveal off",
     );
+    // 0.9.21: the rare treatment, the page hero and the redesigned shell.
+    for (const selector of [
+        ".scn-rare-row",
+        ".scn-rare-icon",
+        ".scn-rare-badge",
+        ".scn-summary-rare",
+        ".scn-page-hero",
+        ".scn-tabs",
+        ".scn-page-panel",
+        ".scn-service",
+    ]) {
+        assert.ok(uiCss.UI_CSS.includes(selector), "UI_CSS must define " + selector);
+    }
+    for (const keyframe of ["scn-rare-border", "scn-rare-pulse", "scn-rare-spin", "scn-rare-shimmer"]) {
+        assert.ok(uiCss.UI_CSS.includes("@keyframes " + keyframe), "UI_CSS must define " + keyframe);
+    }
+    assert.match(uiCss.UI_CSS, /@property --scn-rare-angle/);
+    assert.match(
+        uiCss.UI_CSS,
+        /prefers-reduced-motion[\s\S]*\.scn-rare-row::before[\s\S]*box-shadow: inset/,
+        "reduced motion must keep a static gold outline instead of the moving border",
+    );
+    assert.match(uiCss.UI_CSS, /prefers-reduced-motion[\s\S]*\.scn-rare-icon--rays::after[\s\S]*display: none/);
 });
 
 /** "#rrggbb" -> [r, g, b]. The palette rule is "the surfaces carry no hue". */

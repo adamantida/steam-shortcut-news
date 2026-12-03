@@ -39,6 +39,8 @@ export const SURFACE_DEEP = "#0a0a0a";
 export const SURFACE = "#141414";
 /** One step lighter, for inset rows and icon cells. */
 export const SURFACE_RAISED = "#1d1d1d";
+/** The content panel of the redesigned plugin page (0.9.21). */
+export const SURFACE_PANEL = "#101010";
 /** Translucent glass for the inline card over Steam's own page. */
 export const SURFACE_GLASS = "rgba(20,20,20,0.72)";
 /** The floating card and the toast: nearly opaque so text stays readable. */

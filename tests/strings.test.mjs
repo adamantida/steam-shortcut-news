@@ -64,6 +64,7 @@ const SAMPLES = {
     achievementsGroupLocked: [119],
     achievementsGroupAll: [144],
     achievementsShowAll: [7],
+    pageGamesCount: [12],
     plural: [3, "one", "few", "many"],
     soundFolder: ["C:/Users/x/AppData/Roaming/shcut-news/sounds"],
     soundSelected: ["default.wav"],
