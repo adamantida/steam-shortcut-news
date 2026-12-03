@@ -3095,18 +3095,22 @@ local function test_overlay_icons(report)
                 {
                     name = "class_0_unlocked",
                     icon = "https://shared.fastly.steamstatic.com/community_assets/images/apps/3204330/a.jpg",
+                    displayName = "First Steps",
+                    description = "Finish the tutorial.",
                 },
                 {
                     name = "class_1_unlocked",
                     icongray = "http://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/3204330/b.jpg",
                 },
+                { name = "name_only", displayName = "Name Only" },
+                { name = "text_control", displayName = "Line\nBreak", description = "Tab\there" },
                 { name = "bad name", icon = "https://shared.fastly.steamstatic.com/a.jpg" },
                 { name = "evil_host", icon = "https://evil.example.com/a.jpg" },
                 { name = "not_a_url", icon = "steam_settings\\img\\x.jpg" },
             },
         })
         report("overlay_icons writes the manifest", contains(result, '"ok":true'), result)
-        report("overlay_icons counts the usable URLs", contains(result, '"count":2'), result)
+        report("overlay_icons counts the usable URLs", contains(result, '"count":4'), result)
 
         local written = files[manifest] or ""
         report(
@@ -3122,6 +3126,24 @@ local function test_overlay_icons(report)
         report("manifest drops a bad name", not contains(written, "bad name"), written)
         report("manifest drops a foreign host", not contains(written, "evil.example.com"), written)
         report("manifest drops a relative path", not contains(written, "steam_settings"), written)
+        report(
+            "manifest keeps the human title and description",
+            contains(written, '"displayName":"First Steps"')
+                and contains(written, '"description":"Finish the tutorial."'),
+            written
+        )
+        report(
+            "manifest keeps a name-only entry",
+            contains(written, '"displayName":"Name Only"'),
+            written
+        )
+        report(
+            "manifest turns control characters into spaces",
+            contains(written, '"displayName":"Line Break"')
+                and contains(written, '"description":"Tab here"')
+                and not contains(written, "Line\\nBreak"),
+            written
+        )
 
         -- Rarity: an optional Steam global percent rides along with the entry.
         -- Only a finite number in 0..100 is written; anything else is omitted.

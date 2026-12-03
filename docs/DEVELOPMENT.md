@@ -62,6 +62,7 @@ imported too. Current files:
 | `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
 | `tests/achievement-panel.test.mjs` | The compact panel model: the featured unlock, the 8/6 row limits, overflow and the list-only mode |
 | `tests/emulator-hint.test.mjs` | The service hint: RUNE/CODEX `Count=0` means "never recorded", not "wait for the first unlock"; `declaredCount` normalization |
+| `tests/unlock-sound.test.mjs` | The client toast vs overlay sound, and the icon manifest's `displayName`/`description` fallback |
 | `tests/local-schema.test.mjs` | The local schema fallback: icon-hash mapping, the backend answer, no-key lists and emulator progress next to them |
 | `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation, and `achievementsLoadKey` ignores display-only settings while every field the load reads changes it |
 | `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text, the key-storage notice and the refused-save notice |
@@ -537,7 +538,12 @@ and disables GSE's experimental overlay in the DLL's `configs.overlay.ini`.
 delisted game): it returns the array from `steam_settings\achievements.json`,
 read-only, and never treats it as progress.
 
-A RUNE/CODEX store declares its achievement list in
+The overlay's toast title comes from `steam_settings\achievements.json`. A
+SteamAutoCrack/GSE install does not always write that file, so the panel's
+`icons.json` entry now carries `displayName`/`description` and the overlay falls
+back to it (`state::schema_entry`). The client toast skips its sound when the
+in-game overlay is installed: the overlay plays the same file, and two copies at
+once sound like a bug.
 `[SteamAchievements] Count`. `emulator_probe` reports it as `declaredCount`;
 zero means the emulator found no list and will never record an achievement, so
 the panel suggests another crack (Goldberg/GSE) or SteamAutoCrack instead of

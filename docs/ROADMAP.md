@@ -5,7 +5,20 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.24
+## Current: 0.9.25
+
+0.9.25 fixes the in-game toast after a SteamAutoCrack/GSE install: such a setup
+does not always write `steam_settings\achievements.json`, so the overlay had no
+title and showed the raw API name. The panel's `icons.json` now carries
+`displayName`/`description` for every achievement, and the overlay falls back to
+it when the emulator schema is missing.
+
+The same change stops the notification sound from playing twice: the client
+toast in the Steam window skips it when the in-game overlay is installed, because
+the overlay already plays the same file. The toast itself still appears in the
+Steam window.
+
+## Previous: 0.9.24
 
 0.9.24 fixes the advice a RUNE/CODEX game gets when its store is empty. RUNE
 declares its achievement list in `[SteamAchievements] Count`; a zero count means

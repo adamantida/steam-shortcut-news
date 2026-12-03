@@ -25,7 +25,7 @@ import {
     isActivationKey,
 } from "../core/theme";
 import { playNotificationSound } from "../core/sound";
-import { subscribeToUnlocks, subscribeToUpdates, type UnlockEvent, type UpdateEvent } from "../core/unlocks";
+import { subscribeToUnlocks, subscribeToUpdates, shouldPlayClientSound, type UnlockEvent, type UpdateEvent } from "../core/unlocks";
 import { useAchievementPanelStrings, useUiStrings } from "../core/use-language";
 import { useConfig } from "../core/use-store";
 
@@ -372,8 +372,12 @@ export function UnlockToastHost(): JSX.Element | null {
         if (!current) {
             return (): void => undefined;
         }
-        // #28: the same sound the overlay plays, unless the player turned it off.
-        if (config.toastSound) {
+        // #28: the same sound the overlay plays, unless the player turned it off
+        // or the in-game overlay already played it for this unlock.
+        const playSound = current.kind === "unlock"
+            ? shouldPlayClientSound(current.event, config.toastSound)
+            : config.toastSound;
+        if (playSound) {
             void playNotificationSound();
         }
         setExiting(false);

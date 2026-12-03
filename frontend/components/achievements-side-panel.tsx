@@ -868,6 +868,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
         gameName: appid !== null ? getAppName(appid) : "",
         view,
         enabled: Boolean(config.readEmulatorStores) && Boolean(config.showUnlockToasts),
+        overlayInstalled: Boolean(overlayState?.installed),
         onRefresh: () => setRefresh((value) => value + 1),
     });
 

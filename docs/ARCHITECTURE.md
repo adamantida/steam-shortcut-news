@@ -609,7 +609,10 @@ trap — is in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 With an API key the panel calls `overlay_icons`, which writes
 `load_dlls\icons.json` with Steam CDN URLs (https, Steam hosts only, up to 500
-entries). At startup the overlay downloads missing images through WinINet into
+entries). Each entry also carries the achievement's `displayName` and
+`description`; when the game has no `steam_settings\achievements.json`,
+`state::schema_entry` falls back to them, so the toast never shows the raw API
+name. At startup the overlay downloads missing images through WinINet into
 `load_dlls\icons\<apiname>.<ext>` with a signature check, a 1 MB cap and 8 s
 timeouts. `state::icon_for` tries the schema first and then the cache. Schema
 icon paths are untrusted: only a plain relative path that canonicalises inside
@@ -617,7 +620,9 @@ icon paths are untrusted: only a plain relative path that canonicalises inside
 and UNC paths are refused and logged once per distinct value (at most eight
 lines); the CDN cache is then the fallback. The watcher re-checks the manifest
 every ~5 s, so a sync during play is picked up without a restart. Without a key
-or offline the gray placeholder stays.
+or offline the gray placeholder stays. The client toast skips its sound when the
+overlay is installed (`UnlockEvent.overlay`): the overlay plays the same file,
+so an unlock is heard once.
 
 ## 8. Where the plugin hooks into Steam
 

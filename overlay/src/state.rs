@@ -82,6 +82,9 @@ static LANGUAGE: OnceLock<RwLock<String>> = OnceLock::new();
 static MODULE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 static TOASTS: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
 static SCHEMA: OnceLock<RwLock<HashMap<String, SchemaEntry>>> = OnceLock::new();
+/// Titles/descriptions from `icons.json`, used when the emulator schema file is
+/// missing (a SteamAutoCrack/GSE install does not always write one).
+static MANIFEST_SCHEMA: OnceLock<RwLock<HashMap<String, SchemaEntry>>> = OnceLock::new();
 static PERCENTAGES: OnceLock<RwLock<HashMap<String, f32>>> = OnceLock::new();
 
 pub fn load_config(module_dir: Option<&Path>) {
@@ -217,13 +220,34 @@ fn load_schema(module_dir: &Path) {
 }
 
 pub fn schema_entry(name: &str) -> Option<SchemaEntry> {
-    SCHEMA
+    let from_file = SCHEMA
         .get()
-        .and_then(|lock| lock.read().ok().and_then(|guard| guard.get(name).cloned()))
+        .and_then(|lock| lock.read().ok().and_then(|guard| guard.get(name).cloned()));
+    let from_manifest = MANIFEST_SCHEMA
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|guard| guard.get(name).cloned()));
+    match (from_file, from_manifest) {
+        (Some(mut entry), Some(fallback)) => {
+            // The emulator schema owns the icon; the manifest fills a title the
+            // file left empty.
+            if entry.display_name.is_empty() {
+                entry.display_name = fallback.display_name;
+            }
+            if entry.description.is_empty() {
+                entry.description = fallback.description;
+            }
+            Some(entry)
+        }
+        (Some(entry), None) => Some(entry),
+        (None, Some(fallback)) => Some(fallback),
+        (None, None) => None,
+    }
 }
 
-/// Load the achievement rarity map from `icons.json`. The watcher calls this
-/// again when the manifest changes during play, so a sync needs no restart.
+/// Load the achievement rarity map and the human titles from `icons.json`. The
+/// watcher calls this again when the manifest changes during play, so a sync
+/// needs no restart. The titles are the fallback for a game without
+/// `steam_settings\achievements.json`.
 pub fn load_percentages(module_dir: &Path) {
     let path = crate::icons::manifest_path_in(module_dir);
     let Ok(text) = std::fs::read_to_string(path) else { return };
@@ -237,6 +261,27 @@ pub fn load_percentages(module_dir: &Path) {
     let lock = PERCENTAGES.get_or_init(|| RwLock::new(HashMap::new()));
     if let Ok(mut guard) = lock.write() {
         *guard = map;
+    }
+
+    // The same manifest carries the titles/descriptions the panel already knows.
+    let names = crate::icons::names_from_manifest(&text);
+    let schema_lock = MANIFEST_SCHEMA.get_or_init(|| RwLock::new(HashMap::new()));
+    if let Ok(mut guard) = schema_lock.write() {
+        *guard = names
+            .into_iter()
+            .map(|(name, (display_name, description))| {
+                (
+                    name.clone(),
+                    SchemaEntry {
+                        name,
+                        display_name,
+                        description,
+                        icon: String::new(),
+                        icon_gray: String::new(),
+                    },
+                )
+            })
+            .collect();
     }
 }
 

@@ -354,6 +354,9 @@ export type OverlayIconSource = {
     icongray: string;
     /** Global unlock percentage when the client knows it; the toast shows rarity. */
     globalPercent?: number;
+    /** Human title and description, so the toast never falls back to the API name. */
+    displayName?: string;
+    description?: string;
 };
 
 export type OverlayIconSyncResult = {
@@ -369,11 +372,13 @@ export async function syncOverlayIcons(
     achievements: OverlayIconSource[],
 ): Promise<OverlayIconSyncResult> {
     const icons = achievements
-        .filter((achievement) => achievement.icon || achievement.icongray)
+        .filter((achievement) => achievement.icon || achievement.icongray || achievement.displayName)
         .map((achievement) => ({
             name: achievement.apiname,
             icon: achievement.icon,
             icongray: achievement.icongray,
+            displayName: achievement.displayName,
+            description: achievement.description,
             percent: typeof achievement.globalPercent === "number" ? achievement.globalPercent : null,
         }));
     if (!exePath || icons.length === 0) {

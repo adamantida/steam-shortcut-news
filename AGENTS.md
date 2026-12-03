@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.24 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.25 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -90,6 +90,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
 | `tests/achievement-panel.test.mjs` | The compact panel model: featured selection, the 8/6 row limits, overflow and the list-only mode |
 | `tests/emulator-hint.test.mjs` | The service hint: RUNE/CODEX `Count=0` means "never recorded", not "wait for the first unlock"; `declaredCount` normalization |
+| `tests/unlock-sound.test.mjs` | The client toast vs overlay sound, and the icon manifest's `displayName`/`description` fallback |
 | `tests/local-schema.test.mjs` | The local schema fallback: icon-hash mapping, the backend answer, no-key lists and emulator progress next to them |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
@@ -379,6 +380,13 @@ When reviewing (yours or a subagent's) diff:
 - The notification sound lives only in `%APPDATA%\shcut-news\sounds`; the
   overlay reads `sound.json` on every toast. Never copy a WAV into `load_dlls`:
   a stale copy keeps playing after the player changes the sound.
+- Only one surface plays the sound. The client toast skips it when the in-game
+  overlay is installed (`UnlockEvent.overlay`), because the overlay plays the
+  same file. The toast itself still appears in the Steam window.
+- The overlay's toast title comes from `steam_settings\achievements.json`; when
+  that file is missing (a SteamAutoCrack/GSE install does not always write one),
+  the `icons.json` entry's `displayName`/`description` is the fallback, so the
+  title is never the raw API name.
 
 **Millennium / Steam**
 

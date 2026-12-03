@@ -22,6 +22,8 @@ export type UnlockWatcherOptions = {
     enabled: boolean;
     /** Reload the achievement view after a toast so the panel catches up. */
     onRefresh: () => void;
+    /** True when the in-game overlay is installed: it shows the toast and plays the sound. */
+    overlayInstalled?: boolean;
 };
 
 /**
@@ -38,6 +40,10 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
     gameNameRef.current = options.gameName;
     const onRefreshRef = useRef(options.onRefresh);
     onRefreshRef.current = options.onRefresh;
+    // The overlay state resolves after the watcher starts; a ref keeps the
+    // event honest without restarting the poll when it arrives.
+    const overlayRef = useRef(options.overlayInstalled === true);
+    overlayRef.current = options.overlayInstalled === true;
 
     /** Null until the first snapshot; an empty set is a legitimate baseline. */
     const baselineRef = useRef<Set<string> | null>(null);
@@ -125,6 +131,7 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
                         gameName: gameNameRef.current,
                         achievement: { ...achievement, unlocked: true },
                         source: progress.source,
+                        overlay: overlayRef.current,
                     });
                     emitted = true;
                 }

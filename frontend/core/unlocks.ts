@@ -10,6 +10,8 @@ export type UnlockEvent = {
     achievement: Achievement;
     /** Emulator store the unlock came from (gse, rune, codex, ...). */
     source: string;
+    /** True when the in-game overlay is installed and shows this unlock itself. */
+    overlay?: boolean;
 };
 
 /** One newly detected build, ready for the neutral update toast. */
@@ -67,8 +69,7 @@ export function emitUnlock(event: UnlockEvent): void {
     }
 }
 
-/** API names marked as earned in one emulator snapshot. */
-export function earnedNames(progress: EmulatorProgress | null | undefined): Set<string> {
+/** API names marked as earned in one emulator snapshot. */export function earnedNames(progress: EmulatorProgress | null | undefined): Set<string> {
     const result = new Set<string>();
     const entries = progress?.earned;
     if (!entries) {
@@ -91,6 +92,15 @@ export function newEarnedNames(previous: Set<string>, next: Set<string>): string
         }
     }
     return fresh;
+}
+
+/**
+ * The client toast keeps its sound only when the in-game overlay is not
+ * installed: the overlay plays the same file, and two copies at once sound
+ * like a bug. The toast itself still appears in the Steam window.
+ */
+export function shouldPlayClientSound(event: UnlockEvent, enabled: boolean): boolean {
+    return enabled && event.overlay !== true;
 }
 
 /** Subscribe to newly detected builds. Returns the unsubscribe function. */

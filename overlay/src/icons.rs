@@ -45,6 +45,12 @@ struct Entry {
     /// manifests have no field; a malformed value only drops that entry.
     #[serde(default, deserialize_with = "loose_percent")]
     percent: Option<f32>,
+    /// Human title/description the panel already knows from the Steam schema.
+    /// Older manifests have neither, so a missing one is not an error.
+    #[serde(default, alias = "displayName")]
+    display_name: String,
+    #[serde(default)]
+    description: String,
 }
 
 /// Read a percentage leniently: a string, NaN, an out-of-range number or any
@@ -79,10 +85,29 @@ pub fn percentages_from_manifest(text: &str) -> HashMap<String, f32> {
         .collect()
 }
 
+/// Human title/description per achievement from the same manifest. The overlay
+/// prefers the emulator schema and falls back to this, so a game without
+/// `steam_settings\achievements.json` still gets a real toast title.
+pub fn names_from_manifest(text: &str) -> HashMap<String, (String, String)> {
+    let Ok(manifest) = serde_json::from_str::<Manifest>(text) else {
+        return HashMap::new();
+    };
+    manifest
+        .icons
+        .into_iter()
+        .filter_map(|(name, entry)| {
+            if entry.display_name.is_empty() && entry.description.is_empty() {
+                None
+            } else {
+                Some((name, (entry.display_name, entry.description)))
+            }
+        })
+        .collect()
+}
+
 pub fn manifest_path_in(dir: &Path) -> PathBuf {
     dir.join(MANIFEST)
 }
-
 pub fn manifest_path() -> Option<PathBuf> {
     crate::state::module_dir().map(|dir| manifest_path_in(&dir))
 }
@@ -351,8 +376,8 @@ fn download(url: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        extension_from_url, host_allowed, magic_extension, magic_ok, percentages_from_manifest,
-        safe_name, EXTENSIONS,
+        extension_from_url, host_allowed, magic_extension, magic_ok, names_from_manifest,
+        percentages_from_manifest, safe_name, EXTENSIONS,
     };
 
     #[test]
@@ -393,6 +418,28 @@ mod tests {
         assert!(!magic_ok(b"<html>error</html>"));
         assert_eq!(magic_extension(&[0xFF, 0xD8, 0xFF]), Some(".jpg"));
         assert_eq!(magic_extension(b"<html>"), None);
+    }
+
+    #[test]
+    fn manifest_names_fill_the_toast_title() {
+        let json = r#"{
+            "appid": "3625660887",
+            "icons": {
+                "ACH_TUTORIAL": {
+                    "icon": "https://shared.fastly.steamstatic.com/a.jpg",
+                    "displayName": "First Steps",
+                    "description": "Finish the tutorial."
+                },
+                "NO_NAME": { "icon": "https://shared.fastly.steamstatic.com/b.jpg" }
+            }
+        }"#;
+        let names = names_from_manifest(json);
+        assert_eq!(
+            names.get("ACH_TUTORIAL"),
+            Some(&("First Steps".to_string(), "Finish the tutorial.".to_string()))
+        );
+        assert!(!names.contains_key("NO_NAME"));
+        assert!(names_from_manifest("not json").is_empty());
     }
 
     #[test]

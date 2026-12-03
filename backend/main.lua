@@ -1929,6 +1929,23 @@ local function remember_overlay_install(appid, exe_path, load_dir, config, steam
     })
 end
 
+---Trim one manifest string and drop control characters; the overlay draws it
+---with DirectWrite and must never receive a line break or a NUL.
+---@param value any
+---@param limit number
+---@return string
+local function manifest_text(value, limit)
+    if type(value) ~= "string" then
+        return ""
+    end
+    local text = string.gsub(value, "%c", " ")
+    text = string.gsub(text, "^%s*(.-)%s*$", "%1")
+    if #text > limit then
+        text = string.sub(text, 1, limit)
+    end
+    return text
+end
+
 ---Save the achievement icon URLs for the overlay. The overlay downloads and
 ---caches the images itself (binary-safe); this only writes the manifest.
 ---@param payload string JSON { exePath, steamAppId, appid?, icons = [{ name, icon, icongray, percent }] }
@@ -1957,8 +1974,16 @@ function overlay_icons(payload)
             if #name > 0 and #name <= 96 and string.match(name, "^[%w_%-%.]+$") then
                 local icon = normalize_icon_url(item.icon)
                 local gray = normalize_icon_url(item.icongray)
-                if icon ~= "" or gray ~= "" then
+                local display = manifest_text(item.displayName, 200)
+                local description = manifest_text(item.description, 400)
+                if icon ~= "" or gray ~= "" or display ~= "" then
                     local entry = { icon = icon, gray = gray }
+                    if display ~= "" then
+                        entry.displayName = display
+                    end
+                    if description ~= "" then
+                        entry.description = description
+                    end
                     local percent = normalize_percent(item.percent)
                     if percent ~= nil then
                         entry.percent = percent
