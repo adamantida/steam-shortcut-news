@@ -4,7 +4,7 @@ import { achievementTotals } from "../core/achievement-list";
 import { clearApiCaches, fetchAppDetails, fetchPatchNotes, fetchStoreNews } from "../core/api";
 import { debugLog, warn } from "../core/debug";
 import type { ApiFailure } from "../core/errors";
-import { getShortcuts, type ShortcutInfo } from "../core/library";
+import { getShortcutExe, getShortcuts, type ShortcutInfo } from "../core/library";
 import { describeManualCheck, type ManualCheck } from "../core/manual-match";
 import { loadSeen, markSeen, newestEntry, unreadGids, type SeenEntry } from "../core/news-seen";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
@@ -674,6 +674,7 @@ export function ShortcutNewsPage(): JSX.Element {
                     currentMappingSteamAppId,
                     configRef.current,
                     currentMappingAppid,
+                    getShortcutExe(currentMappingAppid),
                 );
                 if (token !== achievementsToken.current) {
                     return;

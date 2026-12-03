@@ -5,7 +5,25 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.22
+## Current: 0.9.23
+
+0.9.23 reads the emulator's own `steam_settings\achievements.json` when Steam
+has no schema: the panel shows the full list (names, descriptions, icons mapped
+onto the CDN by hash) with no API key, offline, or for a delisted game, and
+marks it "Local schema" so it never looks like Steam data. Progress still comes
+from the store; the list-only badge stays until a store proves it.
+
+The same change fixes the nested GSE layout a Unity repack uses
+(`<Game>_Data\Plugins\x86_64`): the emulator identity now resolves the DLL's
+folder, so the schema repair, the local schema reader and `data_restore` use
+`GSE Saves` instead of guessing `Goldberg SteamEmu Saves`, and the install
+disables GSE's experimental overlay in the DLL's `configs.overlay.ini`. The
+restore target follows `steam_appid.txt`, so a game that passes the real AppID
+gets its store there. The overlay still installs through `dxgi.dll` for nested
+emulators; `load_dlls` stays next to the exe because the loader reads its own
+folder.
+
+## Previous: 0.9.22
 
 0.9.22 fixes the rare-achievement motion after 0.9.21. The ray band now starts
 outside the icon (63–96 % of a `-16px` wrapper instead of 54–72 % of a `-14px`

@@ -283,7 +283,7 @@ export function AchievementsView(props: {
         );
     }
 
-    if (!view.hasApiKey) {
+    if (!view.hasApiKey && view.achievements.length === 0) {
         return (
             <div style={panelStyle}>
                 <div style={{ color: HEADING, marginBottom: SPACE.xs }}>{ui.noKeyTitle}</div>
@@ -368,12 +368,18 @@ export function AchievementsView(props: {
                             <span className="scn-chip scn-chip--accent" title={ui.listOnly}>
                                 {ui.listOnlyBadge}
                             </span>
+                            {view.localSchema ? (
+                                <span className="scn-chip scn-chip--accent" style={{ marginLeft: SPACE.xs }} title={ui.localSchemaNote}>
+                                    {ui.localSchemaBadge}
+                                </span>
+                            ) : null}
                         </div>
                     ) : null}
                 </div>
             ) : null}
 
             {total > 0 && ownedNote ? <div style={noteTextStyle}>{ownedNote}</div> : null}
+            {total > 0 && view.localSchema ? <div style={noteTextStyle}>{ui.localSchemaNote}</div> : null}
 
             {total > 0 && source === "emulator" && localStore ? (
                 <div style={noteTextStyle}>

@@ -96,6 +96,12 @@ export const emulator_write_schema = bounded(
     callable<[{ payload: string }], string>("emulator_write_schema"),
     CALL_WRITE_TIMEOUT_MS,
 );
+/** 0.9.23: the emulator's own steam_settings\achievements.json, read-only. */
+export const read_local_schema = bounded(
+    "read_local_schema",
+    callable<[{ payload: string }], string>("read_local_schema"),
+    CALL_NETWORK_TIMEOUT_MS,
+);
 
 /** 0.7.0: install, remove, check and test the Rust in-process overlay. */
 export const overlay_status = bounded(

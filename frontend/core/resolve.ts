@@ -12,6 +12,7 @@ import {
 import { buildAchievements } from "./achievements-model";
 import { getContext } from "./context";
 import { classifyPlayerPayload, noContextFailure, ok, type ApiFailure, type ApiResult } from "./errors";
+import { fetchLocalSchema, localSchemaPayload, type LocalSchema } from "./local-schema";
 import {
     normalizeName,
     scoreName,
@@ -42,6 +43,8 @@ export type AchievementView = {
     progressError: ApiFailure | null;
     listError: ApiFailure | null;
     localStore: EmulatorProgress | null;
+    /** True when the list came from the emulator's steam_settings schema, not Steam. */
+    localSchema: boolean;
 };
 
 const OWNED_TTL_MS = 60 * 60 * 1000;
@@ -264,6 +267,7 @@ function achievementsKey(
     config: Config,
     shortcutAppId: number | null | undefined,
     steamid: string,
+    exePath: string,
 ): string {
     return [
         steamAppId,
@@ -272,6 +276,7 @@ function achievementsKey(
         config.readEmulatorStores === false ? "0" : "1",
         shortcutAppId ?? 0,
         steamid,
+        exePath,
     ].join("|");
 }
 
@@ -286,18 +291,33 @@ export async function loadAchievementsFor(
     steamAppId: number,
     config: Config,
     shortcutAppId?: number | null,
+    exePath?: string | null,
 ): Promise<AchievementView> {
     const hasApiKey = (config.apiKey || "").trim().length > 0;
+    const localExe = (exePath || "").trim();
 
     if (!hasApiKey) {
+        // Without a key Steam cannot answer; the emulator's own schema still
+        // lists every achievement, and its store still holds the progress.
+        const [local, emulatorResult] = await Promise.all([
+            localExe ? fetchLocalSchema(localExe) : Promise.resolve(null),
+            config.readEmulatorStores === false
+                ? Promise.resolve(ok(null))
+                : fetchEmulatorProgress(steamAppId, shortcutAppId),
+        ]);
+        const emulator = emulatorResult.error ? null : emulatorResult.data;
+        const model = local
+            ? buildAchievements(localSchemaPayload(local, steamAppId), null, null, emulator)
+            : null;
         return {
-            achievements: [],
+            achievements: model ? model.achievements : [],
             owned: null,
             hasApiKey: false,
-            progressSource: null,
+            progressSource: model ? model.progressSource : null,
             progressError: null,
             listError: null,
-            localStore: null,
+            localStore: emulator,
+            localSchema: local !== null,
         };
     }
 
@@ -317,6 +337,7 @@ export async function loadAchievementsFor(
         config,
         shortcutAppId,
         context && context.steamidKnown ? context.steamid64 : "",
+        localExe,
     );
     const existing = achievementsInFlight.get(key);
     if (existing) {
@@ -331,21 +352,33 @@ export async function loadAchievementsFor(
         const playerTask: Promise<ApiResult<PlayerPayload> | null> = askPlayer
             ? fetchPlayerStats(config.apiKey, steamAppId, context ? context.steamid64 : "", config.language)
             : Promise.resolve(null);
+        const localTask: Promise<LocalSchema | null> = localExe
+            ? fetchLocalSchema(localExe)
+            : Promise.resolve(null);
 
-        const [schemaResult, globalResult, emulatorResult, playerResult] = await Promise.all([
+        const [schemaResult, globalResult, emulatorResult, playerResult, local] = await Promise.all([
             fetchSchema(config.apiKey, steamAppId, config.language),
             fetchGlobalPercentages(steamAppId),
             emulatorTask,
             playerTask,
+            localTask,
         ]);
 
         const emulator = emulatorResult.error ? null : emulatorResult.data;
-        const model = buildAchievements(
+        const player = playerResult && !playerResult.error ? playerResult.data : null;
+        const global = globalResult.error ? null : globalResult.data;
+        const steamModel = buildAchievements(
             schemaResult.error ? null : schemaResult.data,
-            playerResult && !playerResult.error ? playerResult.data : null,
-            globalResult.error ? null : globalResult.data,
+            player,
+            global,
             emulator,
         );
+        // A missing or empty Steam schema is exactly where the local one helps:
+        // the game still has a list, it just cannot come from the API today.
+        const useLocal = steamModel.achievements.length === 0 && local !== null;
+        const model = useLocal
+            ? buildAchievements(localSchemaPayload(local, steamAppId), player, global, emulator)
+            : steamModel;
 
         let progressError: ApiFailure | null = null;
         if (playerResult) {
@@ -376,8 +409,9 @@ export async function loadAchievementsFor(
             hasApiKey,
             progressSource: model.progressSource,
             progressError,
-            listError: schemaResult.error,
+            listError: useLocal ? null : schemaResult.error,
             localStore: emulator,
+            localSchema: useLocal,
         };
     })();
 

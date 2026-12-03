@@ -778,6 +778,72 @@ local function find_emulator_dll(exe_dir)
     return nil
 end
 
+---The steam_settings folder the emulator itself reads. A Unity build keeps
+---steam_api64.dll under <Game>_Data\Plugins\x86_64, so the exe folder is not
+---where the emulator looks; the DLL's folder is. Returns the settings folder,
+---the DLL's folder and the DLL path (nil when no emulator DLL was found).
+---@param exe_dir string
+---@return string, string, string|nil
+local function emulator_settings_dir(exe_dir)
+    local dll_path = find_emulator_dll(exe_dir)
+    local dll_dir = dll_path and path_dirname(dll_path) or exe_dir
+    return path_join(dll_dir, "steam_settings"), dll_dir, dll_path
+end
+
+---Which achievement store the player already has for this AppID. A GSE 08.x
+---DLL is packed and carries no plain "GSE Saves" string, so an existing
+---%APPDATA%\GSE Saves\<appid> folder is the strongest identity signal.
+---@param appid any
+---@param steam_appid any
+---@return string|nil "gse", "goldberg" or nil
+local function store_evidence(appid, steam_appid)
+    local ids = {}
+    if appid then
+        ids[#ids + 1] = appid
+    end
+    if steam_appid and tostring(steam_appid) ~= tostring(appid) then
+        ids[#ids + 1] = steam_appid
+    end
+    local gse, goldberg = false, false
+    for _, id in ipairs(ids) do
+        local called, stores = pcall(emulators.paths, id)
+        if called and type(stores) == "table" then
+            for _, store in ipairs(stores) do
+                if store.key == "gse" and store.exists then
+                    gse = true
+                elseif store.key == "goldberg" and store.exists then
+                    goldberg = true
+                end
+            end
+        end
+    end
+    if gse and not goldberg then
+        return "gse"
+    end
+    if goldberg and not gse then
+        return "goldberg"
+    end
+    return nil
+end
+
+---The AppID written in the emulator's steam_appid.txt, if any. GSE/Goldberg
+---key their stores by the AppID the game passes to SteamAPI, and the file is
+---how a repack tells the game which one that is.
+---@param exe_dir string
+---@return string|nil
+local function declared_store_appid(exe_dir)
+    local settings_dir = emulator_settings_dir(exe_dir)
+    local contents = read_text(path_join(settings_dir, "steam_appid.txt"))
+    if not contents then
+        return nil
+    end
+    local text = string.gsub(contents, "%s+", "")
+    if text == "" or not string.match(text, "^%d+$") then
+        return nil
+    end
+    return text
+end
+
 ---Which emulator proves it owns this folder: the steam_emu.ini banner (rune,
 ---codex), its steam_settings store (settings) or a GOG Galaxy build (gog). The
 ---GOG flag is returned separately because the probe reports a settings folder
@@ -1103,6 +1169,101 @@ function emulator_write_schema(payload)
     })
 end
 
+---Read the emulator's own achievement schema (steam_settings/achievements.json)
+---so the panel can show the list without a Steam API key or network. Read-only:
+---the file is never created or changed here. The emulator DLL may sit next to
+---the exe or in a Unity/Unreal plugin folder; find_emulator_dll resolves both.
+---@param payload string JSON { exePath: string }
+---@return string JSON
+function read_local_schema(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local exe_path = request_path(request.exePath)
+    if not exe_path then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    if not path_exists(exe_path) then
+        return json.encode({ ok = false, reason = "exe-missing" })
+    end
+    local exe_dir = path_dirname(exe_path)
+    if not exe_dir then
+        return json.encode({ ok = false, reason = "exe-dir-missing" })
+    end
+
+    local dll_path = find_emulator_dll(exe_dir)
+    if not dll_path then
+        return json.encode({ ok = false, reason = "no-emulator" })
+    end
+    local dll_dir = path_dirname(dll_path) or exe_dir
+    local settings_dir = path_join(dll_dir, "steam_settings")
+    local schema_path = path_join(settings_dir, "achievements.json")
+    if not path_exists(schema_path) then
+        return json.encode({
+            ok = false,
+            reason = "no-schema",
+            dllPath = dll_path,
+            settingsDir = settings_dir,
+        })
+    end
+
+    local contents = read_text(schema_path)
+    if not contents or contents == "" then
+        return json.encode({ ok = false, reason = "read-failed", path = schema_path })
+    end
+    -- Notepad and some emulator versions save a UTF-8 BOM.
+    if string.sub(contents, 1, 3) == "\239\187\191" then
+        contents = string.sub(contents, 4)
+    end
+    local decoded_ok, decoded = pcall(json.decode, contents)
+    if not decoded_ok or type(decoded) ~= "table" or #decoded < 1 then
+        return json.encode({ ok = false, reason = "parse-failed", path = schema_path })
+    end
+    if #decoded > 500 then
+        return json.encode({ ok = false, reason = "too-many", path = schema_path })
+    end
+
+    local achievements = {}
+    for index = 1, #decoded do
+        local item = decoded[index]
+        if type(item) ~= "table" then
+            return json.encode({ ok = false, reason = "invalid-schema", path = schema_path })
+        end
+        local name = type(item.name) == "string" and string.gsub(item.name, "^%s*(.-)%s*$", "%1") or ""
+        if name == "" or #name > 256 then
+            return json.encode({ ok = false, reason = "invalid-schema", path = schema_path })
+        end
+        achievements[#achievements + 1] = {
+            name = name,
+            displayName = type(item.displayName) == "string" and item.displayName or name,
+            description = type(item.description) == "string" and item.description or "",
+            hidden = item.hidden == true or item.hidden == 1 or item.hidden == "1",
+            icon = type(item.icon) == "string" and item.icon or "",
+            icongray = type(item.icongray) == "string" and item.icongray or "",
+        }
+    end
+
+    local mtime = 0
+    if type(fs.last_write_time) == "function" then
+        local called, value = pcall(fs.last_write_time, schema_path)
+        local number = called and tonumber(value) or nil
+        if number and number > 0 then
+            mtime = number
+        end
+    end
+
+    return json.encode({
+        ok = true,
+        path = schema_path,
+        settingsDir = settings_dir,
+        dllPath = dll_path,
+        count = #achievements,
+        mtime = mtime,
+        achievements = achievements,
+    })
+end
+
 ---Create a directory and every missing parent. Returns true when it exists.
 local function ensure_directory(path)
     if type(path) ~= "string" or path == "" then
@@ -1186,6 +1347,76 @@ local function file_contains(path, needle)
     end
     pcall(handle.close, handle)
     return found
+end
+
+---Session cache for the two markers read from the emulator DLL. The DLL does
+---not change while Steam runs, and a 22 MB GSE build must not be re-read on
+---every 15 s poll.
+local dll_markers = {}
+
+---@param dll_path string
+---@return table { load_dlls = boolean, gse_saves = boolean }
+local function read_dll_markers(dll_path)
+    local cached = dll_markers[dll_path]
+    if cached then
+        return cached
+    end
+    local markers = { load_dlls = false, gse_saves = false }
+    local opened, handle = pcall(io.open, dll_path, "rb")
+    if opened and handle then
+        local tail = ""
+        local overlap = 16
+        while true do
+            local read_ok, chunk = pcall(handle.read, handle, 65536)
+            if not read_ok or type(chunk) ~= "string" or chunk == "" then
+                break
+            end
+            local haystack = tail .. chunk
+            if not markers.load_dlls and string.find(haystack, "load_dlls", 1, true) then
+                markers.load_dlls = true
+            end
+            if not markers.gse_saves and string.find(haystack, "GSE Saves", 1, true) then
+                markers.gse_saves = true
+            end
+            if markers.load_dlls and markers.gse_saves then
+                break
+            end
+            tail = string.sub(haystack, -overlap)
+        end
+        pcall(handle.close, handle)
+    end
+    dll_markers[dll_path] = markers
+    return markers
+end
+
+---The emulator DLL only when it sits in a plugin folder, not next to the exe.
+---The exe-dir answer is already covered by gse_has_load_dlls, and re-reading
+---the same DLL for the same install would be wasteful.
+---@param exe_dir string
+---@return string|nil
+local function nested_emulator_dll(exe_dir)
+    local dll_path = find_emulator_dll(exe_dir)
+    if not dll_path then
+        return nil
+    end
+    local dll_dir = path_dirname(dll_path) or exe_dir
+    if dll_dir == exe_dir then
+        return nil
+    end
+    return dll_path
+end
+
+---The emulator DLL carrying GSE's load_dlls marker, wherever it sits. The
+---loader choice still uses the exe-dir answer (our dxgi proxy installs
+---load_dlls next to itself); identity and the GSE overlay edit use this.
+---@param exe_dir string
+---@return string|nil
+local function gse_emulator_dll(exe_dir)
+    local dll_path = nested_emulator_dll(exe_dir)
+    if dll_path and read_dll_markers(dll_path).load_dlls then
+        return dll_path
+    end
+    return nil
 end
 
 ---Byte size without loading the file.
@@ -1330,16 +1561,14 @@ end
 ---builds have no `load_dlls` marker, so the loader check alone reports them as
 ---Goldberg and a restore would write into the wrong store.
 local function dll_says_gse(exe_dir)
-    for _, name in ipairs({ "steam_api64.dll", "steam_api.dll" }) do
-        local dll = path_join(exe_dir, name)
-        if path_exists(dll) and file_contains(dll, "GSE Saves") then
-            return true
-        end
+    local dll_path = find_emulator_dll(exe_dir)
+    if dll_path and read_dll_markers(dll_path).gse_saves then
+        return true
     end
     return false
 end
 
-local function emulator_info(exe_dir, gse)
+local function emulator_info(exe_dir, gse, appid, steam_appid)
     local info = { kind = "none", appid = "", user = "" }
     if type(exe_dir) ~= "string" or exe_dir == "" then
         return info
@@ -1366,8 +1595,26 @@ local function emulator_info(exe_dir, gse)
         info.kind = "gse"
         return info
     end
-    if path_exists(path_join(exe_dir, "steam_settings")) then
-        info.kind = dll_says_gse(exe_dir) and "gse" or "goldberg"
+    -- Unity keeps the emulator DLL in <Game>_Data\Plugins\x86_64; the marker is
+    -- on that DLL, not next to the exe.
+    if gse_emulator_dll(exe_dir) then
+        info.kind = "gse"
+        return info
+    end
+    if dll_says_gse(exe_dir) then
+        info.kind = "gse"
+        return info
+    end
+    -- A packed GSE DLL carries no plain "GSE Saves" string; the store the game
+    -- already wrote is the strongest identity signal.
+    local evidence = store_evidence(appid, steam_appid)
+    if evidence then
+        info.kind = evidence
+        return info
+    end
+    local settings_dir = emulator_settings_dir(exe_dir)
+    if path_exists(settings_dir) or path_exists(path_join(exe_dir, "steam_settings")) then
+        info.kind = "goldberg"
     end
     return info
 end
@@ -1381,7 +1628,7 @@ preferred_store_kind = function(appid)
     if type(install) ~= "table" or type(install.exePath) ~= "string" then
         return nil
     end
-    local info = emulator_info(path_dirname(install.exePath))
+    local info = emulator_info(path_dirname(install.exePath), nil, appid)
     if info.kind == "gse" or info.kind == "goldberg" then
         return info.kind
     end
@@ -1836,11 +2083,15 @@ function overlay_install(payload)
 
     -- The old GSE overlay must not appear next to the new one. Only GSE reads
     -- this file: a RUNE or Goldberg folder that happens to carry it stays
-    -- untouched. Skip the write when the value already disables the old
-    -- overlay, and report a failed edit instead of claiming success.
+    -- untouched. Its steam_settings sits next to its DLL (Unity keeps that in
+    -- <Game>_Data\Plugins\x86_64), not always next to the exe. Skip the write
+    -- when the value already disables the old overlay, and report a failed edit
+    -- instead of claiming success.
     local gse_overlay_disabled = false
-    if gse then
-        local old_ini = path_join(path_join(exe_dir, "steam_settings"), "configs.overlay.ini")
+    local gse_owned = gse or gse_emulator_dll(exe_dir) ~= nil
+    if gse_owned then
+        local emu_settings = emulator_settings_dir(exe_dir)
+        local old_ini = path_join(emu_settings, "configs.overlay.ini")
         if path_exists(old_ini) then
             local original = read_text(old_ini)
             if not original then
@@ -2242,19 +2493,25 @@ local function data_restore_body(payload)
     local install = installs[appid] or installs[key]
     local exe_path = type(install) == "table" and install.exePath or nil
     local exe_dir = type(exe_path) == "string" and path_dirname(exe_path) or nil
-    local emulator = emulator_info(exe_dir)
+    local emulator = emulator_info(exe_dir, nil, appid, steam_appid)
     if emulator.kind ~= "gse" and emulator.kind ~= "goldberg" then
         return json.encode({ ok = false, reason = "not-goldberg", emulator = emulator.kind })
     end
 
-    -- The game process saw the shortcut AppID; an existing real-AppID store is
-    -- still preferred when that is where the progress lives.
-    local target_path = nil
-    local candidates = { key }
+    -- The store is keyed by the AppID the game passes to SteamAPI: the value in
+    -- steam_appid.txt when the repack writes one, otherwise the shortcut AppID.
+    -- An existing store still wins, but the fallback must not create the other.
+    local declared = declared_store_appid(exe_dir)
+    local ordered = { key }
     if steam_appid and steam_appid ~= key then
-        candidates[#candidates + 1] = steam_appid
+        if declared and declared == tostring(steam_appid) then
+            table.insert(ordered, 1, steam_appid)
+        else
+            ordered[#ordered + 1] = steam_appid
+        end
     end
-    for _, candidate in ipairs(candidates) do
+    local target_path = nil
+    for _, candidate in ipairs(ordered) do
         local path = emulators.achievements_path(emulator.kind, candidate)
         if path and path_exists(path) then
             target_path = path
@@ -2262,7 +2519,7 @@ local function data_restore_body(payload)
         end
     end
     if not target_path then
-        target_path = emulators.achievements_path(emulator.kind, key)
+        target_path = emulators.achievements_path(emulator.kind, ordered[1])
     end
     if not target_path then
         return json.encode({ ok = false, reason = "write-failed" })
@@ -2662,6 +2919,7 @@ return {
     emulator_stamp = wrap_callable("emulator_stamp", emulator_stamp),
     emulator_probe = wrap_callable("emulator_probe", emulator_probe),
     emulator_write_schema = wrap_callable("emulator_write_schema", emulator_write_schema),
+    read_local_schema = wrap_callable("read_local_schema", read_local_schema),
     overlay_status = wrap_callable("overlay_status", overlay_status),
     overlay_install = wrap_callable("overlay_install", overlay_install),
     overlay_remove = wrap_callable("overlay_remove", overlay_remove),

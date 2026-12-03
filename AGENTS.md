@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.22 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.23 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -45,7 +45,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 
 | Path | What lives there |
 | --- | --- |
-| `backend/main.lua` | Plugin lifecycle, every frontend callable (28 entries in the returned table), file helpers, SteamID lookup |
+| `backend/main.lua` | Plugin lifecycle, every frontend callable (29 entries in the returned table), file helpers, SteamID lookup |
 | `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
 | `backend/emulators.lua` | Five fixed store paths, newest-file choice, 20 s cache (longer than the panel's 15 s probe poll), `stamp` (file times only) |
 | `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
@@ -66,6 +66,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `frontend/core/achievement-list.ts` | The achievement list model both surfaces render: rarity threshold, earned/locked groups, filters, concealed-text search and the four sort orders |
 | `frontend/core/achievement-panel.ts` | The compact game-page panel model: the featured unlock, the earned/locked icon rows and their overflow |
 | `frontend/core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated `steam_settings\achievements.json` write |
+| `frontend/core/local-schema.ts` | Reads the emulator's own `steam_settings\achievements.json` as the definitions fallback when Steam has no schema; maps icon hashes onto the CDN |
 | `frontend/core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
 | `frontend/core/dom.ts`, `steam-layout.ts` | Placeholder detection/marking/restore; hashed Steam CSS-module lookup for the right column |
 | `frontend/core/strings.ts` | EN + RU UI tables; every key must exist in both |
@@ -88,6 +89,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/home-shelf.test.mjs` | Home shelf helpers: route gate, per-shortcut selection and the scrolling-column anchor |
 | `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
 | `tests/achievement-panel.test.mjs` | The compact panel model: featured selection, the 8/6 row limits, overflow and the list-only mode |
+| `tests/local-schema.test.mjs` | The local schema fallback: icon-hash mapping, the backend answer, no-key lists and emulator progress next to them |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
 | `tests/sound.test.mjs` | WAV validation and the sound callable answers |
@@ -117,6 +119,7 @@ exports:
 ```text
 log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
+read_local_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
 sound_list  sound_select  sound_get
@@ -125,7 +128,7 @@ version_get  version_set  version_list
 on_frontend_loaded  on_load  on_unload   (Millennium lifecycle, not frontend callables)
 ```
 
-`frontend/core/backend.ts` mirrors the first twenty-five; `overlay.ts`,
+`frontend/core/backend.ts` mirrors the first twenty-six; `overlay.ts`,
 `emulator-fix.ts`, `context.ts`, `api.ts` and `resolve.ts` are their only
 callers. Adding a callable means: Lua function → table entry → `backend.ts`
 binding → caller → test. The returned table wraps every frontend callable so a
@@ -324,6 +327,12 @@ When reviewing (yours or a subagent's) diff:
 - GSE/Goldberg key stores by the AppID the game process saw, which for a
   shortcut is the shortcut AppID; the panel reads both the real and shortcut
   AppID. Read-only, always.
+- A Unity repack keeps `steam_api64.dll` and `steam_settings` under
+  `<Game>_Data\Plugins\x86_64`; the emulator reads that folder, not the exe's.
+  `find_emulator_dll` resolves it for the repair, the local schema reader and
+  the GSE identity; `overlay_install` keeps `load_dlls` next to the exe for the
+  `dxgi.dll` loader and disables GSE's experimental overlay in the DLL's
+  `steam_settings\configs.overlay.ini`.
 - The repair writes `steam_settings\achievements.json` and, only while creating
   it, a missing `steam_settings\steam_appid.txt`; it never overwrites an
   existing file and records the decision per shortcut.

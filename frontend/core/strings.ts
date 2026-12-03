@@ -74,6 +74,8 @@ export type UiStrings = {
     readonly progressUnavailable: string;
     readonly listOnly: string;
     readonly listOnlyBadge: string;
+    readonly localSchemaBadge: string;
+    readonly localSchemaNote: string;
 
     // Library, matching and notices
     readonly noShortcutsTitle: string;
@@ -751,6 +753,8 @@ const EN: UiStrings = {
     progressUnavailable: "Steam did not return personal progress for this game.",
     listOnly: "Achievement list only — personal progress is unavailable.",
     listOnlyBadge: "List only",
+    localSchemaBadge: "Local schema",
+    localSchemaNote: "The list comes from steam_settings\\achievements.json; progress appears after the first unlock.",
 
     noShortcutsTitle: "No non-Steam shortcuts yet",
     noShortcutsBody: "Add a game through Steam (Games → Add a Non-Steam Game), then come back and rescan the library.",
@@ -1078,6 +1082,8 @@ const RU: UiStrings = {
     progressUnavailable: "Steam не вернул личный прогресс для этой игры.",
     listOnly: "Только список достижений; личный прогресс недоступен.",
     listOnlyBadge: "Только список",
+    localSchemaBadge: "Локальная схема",
+    localSchemaNote: "Список взят из steam_settings\\achievements.json; прогресс появится после первого достижения.",
 
     noShortcutsTitle: "Не-Steam ярлыков пока нет",
     noShortcutsBody: "Добавьте игру в Steam (Игры → Добавить игру, не из Steam), затем вернитесь и обновите список ярлыков.",

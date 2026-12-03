@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.22-e4a74a?style=flat-square" alt="Release 0.9.22"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.23-e4a74a?style=flat-square" alt="Release 0.9.23"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -123,7 +123,8 @@ The sound library is a plain folder: `%APPDATA%\shcut-news\sounds`. The plugin s
 <details>
 <summary>What does not work, and what the plugin will not touch</summary>
 
-- Achievements need the Web API key. Steam progress additionally needs the game in the Steam library; local emulator progress does not.
+- Achievements need the Web API key for Steam data. Without it the panel can still list the emulator's own `steam_settings\achievements.json`; Steam progress additionally needs the game in the Steam library, local emulator progress does not.
+- The emulator's own `steam_settings\achievements.json` supplies the list, not progress: the "List only" badge stays until a store proves progress. Its icon hashes are shown from the Steam CDN, so offline the art stays gray. A Unity repack keeps that folder under `<Game>_Data\Plugins\x86_64`, and the plugin reads it there.
 - Local emulator progress only exists when the copy actually uses an emulator. Retail, GOG and Epic builds of the same game do not write those files.
 - The shortcut's AppID has to match the store copy the emulator wrote for; the plugin does not guess from file names.
 - Automatic matching treats a lone `X`, `V` or `I` as part of the title, not as a sequel number: "Mega Man X" will not auto-match "Mega Man 10".
