@@ -5,6 +5,8 @@ export const NEWS_ROUTE = "/shortcut-news";
 export const API_KEY_URL = "https://steamcommunity.com/dev/apikey";
 /** The official Goldberg page; its Latest Build archive contains the experimental DLL. */
 export const GOLDBERG_URL = "https://mr_goldberg.gitlab.io/goldberg_emulator/";
+/** Rebuilds a crack config from clean game files; the panel points to it when RUNE has no list. */
+export const STEAMAUTOCRACK_URL = "https://github.com/SteamAutoCracks/Steam-auto-crack";
 
 /** Steam keeps links inside the client, so the system browser is the sane target. */
 export function openExternal(url: string): void {

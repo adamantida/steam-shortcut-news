@@ -1174,16 +1174,21 @@ local function test_emulator_probe(report)
 
     local state = {
         exists = { [EXE] = true, [DLL] = true },
+        dirs = {},
         files = {},
         reads = {},
         read_calls = {},
         store_paths = {},
+        store_files = {},
     }
     local logs = {}
     local saved = world({
         fs = fs_stub({
             exists = function(path)
                 return state.exists[path] == true
+            end,
+            list = function(dir)
+                return state.dirs[dir] or {}
             end,
         }),
         json = json_stub({
@@ -1221,6 +1226,9 @@ local function test_emulator_probe(report)
             end,
             paths = function(appid)
                 return state.store_paths[tostring(appid)] or {}
+            end,
+            store_path = function(store_key, appid)
+                return state.store_files[store_key .. ":" .. tostring(appid)]
             end,
             stamp = function()
                 return { mtime = 0, source = "", sources = {} }
@@ -1358,6 +1366,74 @@ local function test_emulator_probe(report)
     report("the probe still refuses the same AppID", contains(same, '"reason":"same-appid"'), same)
     local missing = probe(SHORTCUT_ID, STEAM_ID, "C:/Games/Missing/game.exe")
     report("the probe still refuses a missing exe", contains(missing, '"reason":"exe-missing"'), missing)
+
+    -- A RUNE game whose store declares Count=0 will never record an achievement.
+    local RUNE_INI = "C:/Games/Game\\steam_emu.ini"
+    local RUNE_STORE = "C:/Pub/Documents/Steam/RUNE/" .. STEAM_ID .. "\\achievements.ini"
+    state.exists[RUNE_INI] = true
+    state.files[RUNE_INI] = "### -RUNE-\n[Settings]\nAppId=" .. STEAM_ID .. "\n"
+    state.exists[RUNE_STORE] = true
+    state.files[RUNE_STORE] = "[SteamAchievements]\nCount=0\n"
+    state.store_files["rune:" .. STEAM_ID] = RUNE_STORE
+    state.reads = {}
+    state.store_paths = {}
+    local rune_empty = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report(
+        "the probe reports a RUNE store that declares zero achievements",
+        contains(rune_empty, '"emulatorType":"rune"') and contains(rune_empty, '"declaredCount":0'),
+        rune_empty
+    )
+    state.files[RUNE_STORE] = "[SteamAchievements]\nCount=3\n"
+    local rune_counted = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report(
+        "the probe reports the RUNE declared count",
+        contains(rune_counted, '"declaredCount":3'),
+        rune_counted
+    )
+    state.files[RUNE_STORE] = nil
+    state.exists[RUNE_STORE] = nil
+    local rune_missing = probe(SHORTCUT_ID, STEAM_ID, EXE)
+    report(
+        "a missing RUNE store declares nothing",
+        not contains(rune_missing, "declaredCount"),
+        rune_missing
+    )
+    state.exists[RUNE_INI] = nil
+    state.store_files = {}
+
+    -- A game root's parent is the library: a sibling game's DLL must not be adopted.
+    local LIB = "C:/Library"
+    local GAME = LIB .. "\\MyGame"
+    local GAME_EXE = GAME .. "\\MyGame.exe"
+    local OTHER = LIB .. "\\OtherGame"
+    state.exists = { [GAME_EXE] = true }
+    state.dirs = {
+        [LIB] = { { path = OTHER, is_directory = true } },
+        [GAME] = {},
+    }
+    state.exists[OTHER .. "\\steam_api64.dll"] = true
+    state.exists[OTHER .. "\\steam_settings"] = true
+    state.reads = {}
+    state.store_paths = {}
+    local stolen = probe(SHORTCUT_ID, STEAM_ID, GAME_EXE)
+    report(
+        "a sibling game's emulator DLL is never adopted",
+        contains(stolen, '"dllExists":false'),
+        stolen
+    )
+    -- The game's own Unity plugin folder is found instead.
+    local DATA = GAME .. "\\MyGame_Data"
+    local PLUGINS = DATA .. "\\Plugins\\x86_64"
+    state.dirs[GAME] = { { path = DATA, is_directory = true } }
+    state.exists[PLUGINS .. "\\steam_api64.dll"] = true
+    state.exists[PLUGINS .. "\\steam_settings"] = true
+    local own = probe(SHORTCUT_ID, STEAM_ID, GAME_EXE)
+    report(
+        "the game's own nested emulator DLL is found",
+        contains(own, '"dllExists":true') and contains(own, "MyGame_Data"),
+        own
+    )
+    state.dirs = {}
 
     -- A1-18: a raising store read logs the pcall error text, with secrets redacted.
     local saved_read = emulators.read
@@ -1612,14 +1688,17 @@ end
 
 -- 9. A bare steam_api64.dll in a sibling library folder does not prove that
 -- the emulator owns it: returning it would write the schema into another game.
--- A sibling that carries steam_settings still wins.
+-- A sibling that carries steam_settings still wins when the exe sits in an
+-- engine bin folder (KCD2's Bin\Win64Shared); a sibling at the library level
+-- never wins, because that is another game.
 local function test_emulator_dll_ownership(report)
     local STEAM_ID = "1771300"
     local SHORTCUT_ID = "999002"
     local LIBRARY = "C:\\Library"
-    local GAME_DIR = LIBRARY .. "\\MyGame"
+    local GAME_BIN = LIBRARY .. "\\MyGame\\Bin"
+    local GAME_DIR = GAME_BIN .. "\\Win64MasterMasterSteamPGO"
     local EXE = GAME_DIR .. "\\Game.exe"
-    local SIBLING = LIBRARY .. "\\OtherGame"
+    local SIBLING = GAME_BIN .. "\\Win64Shared"
     local SIBLING_DLL = SIBLING .. "\\steam_api64.dll"
     local SIBLING_SETTINGS = SIBLING .. "\\steam_settings"
     local SIBLING_SCHEMA = SIBLING_SETTINGS .. "\\achievements.json"
@@ -1636,7 +1715,7 @@ local function test_emulator_dll_ownership(report)
                 return state.exists[path] == true
             end,
             list = function(dir)
-                if dir == LIBRARY then
+                if dir == GAME_BIN then
                     return {
                         { path = GAME_DIR, is_directory = true },
                         { path = SIBLING, is_directory = true },
@@ -1708,7 +1787,7 @@ local function test_emulator_dll_ownership(report)
     })
     report(
         "a bare DLL in a sibling game folder is not the emulator",
-        contains(bare, '"dllExists":false') and not contains(bare, "OtherGame"),
+        contains(bare, '"dllExists":false') and not contains(bare, "Win64Shared"),
         bare
     )
 
@@ -1731,7 +1810,7 @@ local function test_emulator_dll_ownership(report)
     })
     report(
         "a sibling folder with steam_settings is still found",
-        contains(owned, '"dllExists":true') and contains(owned, "OtherGame"),
+        contains(owned, '"dllExists":true') and contains(owned, "Win64Shared"),
         owned
     )
 

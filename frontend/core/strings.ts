@@ -176,6 +176,8 @@ export type UiStrings = {
     readonly fixFailed: string;
     readonly fixStalePath: string;
     readonly fixRuneManaged: (emulator: string) => string;
+    readonly fixRuneEmpty: (emulator: string) => string;
+    readonly fixRuneTry: string;
     readonly fixNoEmulator: string;
     readonly fixStoreEmpty: string;
     readonly overlayTitle: string;
@@ -862,6 +864,8 @@ const EN: UiStrings = {
     fixFailed: "Could not create the achievement file.",
     fixStalePath: "The game path changed — check it again.",
     fixRuneManaged: (emulator) => emulator + " records achievements itself — the panel reads them once the game unlocks one.",
+    fixRuneEmpty: (emulator) => emulator + " found no achievements for this game (Count=0), so they will not be recorded. Try a different crack — Goldberg/GSE — or build the config with SteamAutoCrack.",
+    fixRuneTry: "Open SteamAutoCrack",
     fixNoEmulator: "This copy has no Steam emulator, so achievements cannot be recorded.",
     fixStoreEmpty: "The emulator is set up, but its store is still empty — start the game and unlock something.",
     overlayTitle: "In-game notifications",
@@ -1188,6 +1192,8 @@ const RU: UiStrings = {
     fixFailed: "Не удалось создать файл достижений.",
     fixStalePath: "Путь к игре изменился — проверьте его ещё раз.",
     fixRuneManaged: (emulator) => emulator + " записывает достижения сам — панель прочитает их, когда игра выдаст первое.",
+    fixRuneEmpty: (emulator) => emulator + " не нашёл достижения этой игры (Count=0), поэтому они не будут записываться. Попробуйте другой кряк — Goldberg/GSE — или соберите конфиг через SteamAutoCrack.",
+    fixRuneTry: "Открыть SteamAutoCrack",
     fixNoEmulator: "В этой сборке нет Steam-эмулятора, поэтому достижения не записываются.",
     fixStoreEmpty: "Эмулятор настроен, но его хранилище пока пустое — запустите игру и получите достижение.",
     overlayTitle: "Уведомления в игре",
@@ -1405,6 +1411,8 @@ export type AchievementPanelStrings = {
     fixFailed: string;
     fixStalePath: string;
     fixRuneManaged: (emulator: string) => string;
+    fixRuneEmpty: (emulator: string) => string;
+    fixRuneTry: string;
     fixNoEmulator: string;
     fixStoreEmpty: string;
 };
@@ -1439,6 +1447,8 @@ function panelStrings(table: UiStrings): AchievementPanelStrings {
         fixFailed: table.fixFailed,
         fixStalePath: table.fixStalePath,
         fixRuneManaged: table.fixRuneManaged,
+        fixRuneEmpty: table.fixRuneEmpty,
+        fixRuneTry: table.fixRuneTry,
         fixNoEmulator: table.fixNoEmulator,
         fixStoreEmpty: table.fixStoreEmpty,
     };

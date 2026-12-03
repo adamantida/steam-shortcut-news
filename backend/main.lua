@@ -492,7 +492,10 @@ local function ini_get(contents, section, key)
             if name then
                 name = string.gsub(name, "%s+$", "")
                 if string.lower(name) == string.lower(key) then
-                    return string.gsub(value, "^%s*(.-)%s*$", "%1")
+                    -- Parentheses drop string.gsub's second return (the count):
+                    -- a caller like tonumber(ini_get(...)) would otherwise pass
+                    -- the count as a numeric base.
+                    return (string.gsub(value, "^%s*(.-)%s*$", "%1"))
                 end
             end
         end
@@ -689,6 +692,22 @@ local function find_nested_emulator(exe_dir)
     return nil
 end
 
+---A folder that holds an engine binary rather than the game root: Win64,
+---Bin, Binaries, x64, _storage_, Win64MasterMasterSteamPGO. Only such a folder
+---may scan its parent for a sibling emulator DLL; at a game root the parent is
+---the library, and adopting a sibling game's steam_api64.dll would point the
+---repair and the local schema at that other game.
+---@param dir string
+---@return boolean
+local function looks_like_bin_dir(dir)
+    local base = string.match(dir, "([^\\\\/]+)$") or ""
+    return base == "Bin" or base == "bin"
+        or base == "Binaries" or base == "binaries"
+        or base == "x64" or base == "X64"
+        or base == "_storage_"
+        or string.match(base, "^[Ww]in%d%d") ~= nil
+end
+
 ---The emulator's steam_api64.dll (or steam_api.dll). It normally sits next to
 ---the executable, but some builds keep it in a sibling folder: KCD2's RUNE
 ---release puts steam_api64.dll in Bin\Win64Shared while the game runs from
@@ -717,9 +736,9 @@ local function find_emulator_dll(exe_dir)
         end
     end
 
-    -- Sibling folders, checked without recursing: the game's parent directory
-    -- can hold a whole library, so only a handful of candidate folders are
-    -- probed. fs.list is used when the client exposes it; the fixed names cover
+    -- Sibling folders, checked without recursing, and only from an engine bin
+    -- folder: at a game root the parent is the library. A handful of candidate
+    -- folders are probed. fs.list is used when the client exposes it; the fixed names cover
     -- the known layouts (Unreal Bin\Win64Shared, _storage_, plain bin folders).
     -- Only a folder that proves ownership (steam_emu.ini or steam_settings) may
     -- answer; a bare DLL can belong to a sibling game.
@@ -728,22 +747,27 @@ local function find_emulator_dll(exe_dir)
         return nil
     end
 
-    local candidates = { parent }
-    for _, name in ipairs({ "Win64Shared", "Win64", "x64", "Bin", "bin", "_storage_" }) do
-        candidates[#candidates + 1] = path_join(parent, name)
-    end
-    if type(fs.list) == "function" then
-        local called, entries = pcall(fs.list, parent)
-        if called and type(entries) == "table" then
-            local seen = 0
-            for _, entry in ipairs(entries) do
-                seen = seen + 1
-                if seen > 200 then
-                    break
-                end
-                local path = type(entry) == "table" and entry.path or entry
-                if type(path) == "string" and path ~= "" then
-                    candidates[#candidates + 1] = path
+    -- Only an engine bin directory may scan its parent: a game root's parent is
+    -- the library, and a sibling game's DLL must never be adopted.
+    local candidates = {}
+    if looks_like_bin_dir(exe_dir) then
+        candidates[#candidates + 1] = parent
+        for _, name in ipairs({ "Win64Shared", "Win64", "x64", "Bin", "bin", "_storage_" }) do
+            candidates[#candidates + 1] = path_join(parent, name)
+        end
+        if type(fs.list) == "function" then
+            local called, entries = pcall(fs.list, parent)
+            if called and type(entries) == "table" then
+                local seen = 0
+                for _, entry in ipairs(entries) do
+                    seen = seen + 1
+                    if seen > 200 then
+                        break
+                    end
+                    local path = type(entry) == "table" and entry.path or entry
+                    if type(path) == "string" and path ~= "" then
+                        candidates[#candidates + 1] = path
+                    end
                 end
             end
         end
@@ -974,6 +998,29 @@ function emulator_probe(payload)
         dll_kind = detect_emulator_kind(path_dirname(dll_path) or exe_dir)
     end
 
+    -- RUNE/CODEX declare how many achievements they know in their own store. A
+    -- zero count means the emulator found no achievement list for this game and
+    -- will never record one; the panel must say that instead of "wait for the
+    -- first unlock".
+    local declared_count = nil
+    if dll_kind == "rune" or dll_kind == "codex" then
+        local store_key = dll_kind == "rune" and "rune" or "codex"
+        local store_file = nil
+        if type(emulators.store_path) == "function" then
+            store_file = emulators.store_path(store_key, steam_appid)
+            if not (store_file and path_exists(store_file)) then
+                store_file = emulators.store_path(store_key, shortcut_appid)
+            end
+        end
+        local contents = store_file and read_text(store_file) or nil
+        if contents then
+            local count = tonumber(ini_get(contents, "SteamAchievements", "Count"))
+            if count and count >= 0 then
+                declared_count = count
+            end
+        end
+    end
+
     -- Evidence that this folder belongs to an emulator setup: real progress, a
     -- steam_settings folder or a steam_appid.txt. A store that merely exists is
     -- not evidence. Without it the offer stays hidden: a legit Steam game can
@@ -1004,6 +1051,7 @@ function emulator_probe(payload)
         emulatorType = dll_kind,
         storeKind = progress.source,
         storeEntries = progress.entries,
+        declaredCount = declared_count,
         suggested = dll_exists
             and not schema_exists
             and evidence

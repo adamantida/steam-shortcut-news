@@ -430,11 +430,13 @@ GSE/Goldberg need a schema to answer `GetAchievement`: with an empty defined
 list the call returns false and the game refuses to unlock anything. The schema
 is the array in `steam_settings\achievements.json` next to the emulator's
 `steam_api64.dll`. That DLL is looked up next to the executable first, then in
-`_storage_`, then in a sibling folder. A sibling folder is accepted only when it
-proves it owns the DLL (`steam_emu.ini` or `steam_settings`); a bare
-`steam_api64.dll` in another library folder is ignored, so the probe answers
-`dllExists: false`, the repair refuses with `no-emulator` and nothing is
-written. KCD2's RUNE build keeps `steam_api64.dll` and `steam_emu.ini` in
+`_storage_`, then in a sibling folder. A sibling folder is accepted only when
+the exe sits in an engine bin folder (`Win64*`, `Bin`, `Binaries`, `x64`,
+`_storage_`) and that folder proves ownership (`steam_emu.ini` or
+`steam_settings`); a bare `steam_api64.dll` in another library folder is
+ignored, so the probe answers `dllExists: false`, the repair refuses with
+`no-emulator` and nothing is written. A game root's parent is the library, so a
+sibling game's DLL is never adopted. KCD2's RUNE build keeps `steam_api64.dll` and `steam_emu.ini` in
 `Bin\Win64Shared` while the game runs from `Bin\Win64MasterMasterSteamPGO`, and
 the emulator reads its settings from the DLL's folder, not the exe's; the
 `steam_emu.ini` is the ownership proof, so that layout still resolves. The
@@ -445,6 +447,12 @@ The panel probes this read-only: the launch path from
 GSE/Goldberg, which store folders exist for either AppID, and whether a schema
 file is already present. Only when the emulator has store data but no schema does
 the panel offer a fix.
+
+The probe also reports `declaredCount` from a RUNE/CODEX
+`[SteamAchievements] Count`. A zero count is not "nothing unlocked yet": the
+emulator found no achievement list and will never record one, so the panel says
+so and points at another crack (Goldberg/GSE) or SteamAutoCrack. A non-zero
+count keeps the normal "the panel reads them once the game unlocks one" line.
 
 Nothing is written before a confirmation that names the target file and what
 stays untouched. The write creates `steam_settings\achievements.json` from the

@@ -41,6 +41,11 @@ export type EmulatorProbe = {
     /** Store the progress came from, and how many entries it had. */
     storeKind?: string;
     storeEntries?: number;
+    /**
+     * What a RUNE/CODEX store declares in its `[SteamAchievements] Count`.
+     * 0 means the emulator knows no achievement list and will never record one.
+     */
+    declaredCount?: number;
     /** Extra diagnostics from the backend when the probe refused the request. */
     detail?: string;
 };
@@ -101,9 +106,37 @@ function normalizeProbe(value: unknown): EmulatorProbe | null {
         storeEntries: typeof raw.storeEntries === "number" && Number.isFinite(raw.storeEntries)
             ? raw.storeEntries
             : 0,
+        declaredCount: typeof raw.declaredCount === "number" && Number.isFinite(raw.declaredCount)
+            ? raw.declaredCount
+            : undefined,
         suggested: asBool(raw.suggested),
         detail: asText(raw.detail),
     };
+}
+
+/** The honest service line a probe supports; "" when there is nothing to say. */
+export type EmulatorHint = "rune-empty" | "rune-managed" | "no-emulator" | "store-empty" | "";
+
+/**
+ * Which service line fits this probe. A RUNE/CODEX store that declares
+ * `Count=0` is not "nothing unlocked yet": the emulator found no achievement
+ * list and will never record one, so the panel must suggest a different crack.
+ */
+export function emulatorHint(probe: EmulatorProbe | null): EmulatorHint {
+    if (!probe || !probe.ok) {
+        return "";
+    }
+    if ((probe.storeEntries ?? 0) > 0) {
+        return "";
+    }
+    const kind = (probe.emulatorType || "").toLowerCase();
+    if (kind === "rune" || kind === "codex") {
+        return probe.declaredCount === 0 ? "rune-empty" : "rune-managed";
+    }
+    if (!probe.dllExists || kind === "gog") {
+        return "no-emulator";
+    }
+    return "store-empty";
 }
 
 /** Ask the backend what the game folder and emulator stores look like. Never throws. */

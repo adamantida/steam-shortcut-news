@@ -5,7 +5,23 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.23
+## Current: 0.9.24
+
+0.9.24 fixes the advice a RUNE/CODEX game gets when its store is empty. RUNE
+declares its achievement list in `[SteamAchievements] Count`; a zero count means
+it found no list for the game and will never record one. The probe now reports
+that `declaredCount`, and the right-column panel shows a visible note with a
+SteamAutoCrack button instead of the old "wait for the first unlock" line. A
+non-zero count keeps the old line.
+
+The same change fixes a latent `ini_get` bug: it returned `string.gsub`'s second
+value (the substitution count), so a caller that passed its answer to `tonumber`
+got the count as a numeric base and raised. The sibling-DLL scan is now limited
+to engine bin folders: at a game root the parent is the library, so another
+game's `steam_api64.dll` + `steam_settings` could be adopted (Probably Stolen
+was reading Dragon's Dogma 2's folder).
+
+## Previous: 0.9.23
 
 0.9.23 reads the emulator's own `steam_settings\achievements.json` when Steam
 has no schema: the panel shows the full list (names, descriptions, icons mapped

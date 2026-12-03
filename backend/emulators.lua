@@ -762,6 +762,24 @@ end
 
 ---Path of the achievements file for one writable store (gse or goldberg).
 ---The INI stores are read-only, so they answer nil.
+---Fixed path of one store, whatever its format. Read-only helper for callers
+---that parse the file themselves (the RUNE/CODEX achievement count).
+---@param store_key string
+---@param appid any
+---@return string|nil
+function M.store_path(store_key, appid)
+    local identifier = normalize_appid(appid)
+    if not identifier then
+        return nil
+    end
+    for _, store in ipairs(STORES) do
+        if store.key == store_key then
+            return store_path(store, identifier)
+        end
+    end
+    return nil
+end
+
 ---@param store_key string
 ---@param appid any
 ---@return string|nil

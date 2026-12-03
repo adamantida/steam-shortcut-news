@@ -36,6 +36,7 @@ const SAMPLES = {
     progressReadFromEmulator: ["GSE"],
     fixConfirmBody: ["C:/tmp/schema.json", 12],
     fixRuneManaged: ["RUNE"],
+    fixRuneEmpty: ["RUNE"],
     fixDone: [12],
     overlaySavesFound: ["RUNE", 4],
     overlaySavesCopied: [4],

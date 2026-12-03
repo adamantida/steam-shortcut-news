@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.23 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.24 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -89,6 +89,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/home-shelf.test.mjs` | Home shelf helpers: route gate, per-shortcut selection and the scrolling-column anchor |
 | `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
 | `tests/achievement-panel.test.mjs` | The compact panel model: featured selection, the 8/6 row limits, overflow and the list-only mode |
+| `tests/emulator-hint.test.mjs` | The service hint: RUNE/CODEX `Count=0` means "never recorded", not "wait for the first unlock"; `declaredCount` normalization |
 | `tests/local-schema.test.mjs` | The local schema fallback: icon-hash mapping, the backend answer, no-key lists and emulator progress next to them |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
@@ -336,9 +337,16 @@ When reviewing (yours or a subagent's) diff:
 - The repair writes `steam_settings\achievements.json` and, only while creating
   it, a missing `steam_settings\steam_appid.txt`; it never overwrites an
   existing file and records the decision per shortcut.
+- A RUNE/CODEX store that declares `[SteamAchievements] Count=0` will never
+  record an achievement for that game. The probe reports `declaredCount`, and
+  the panel says so and points at another crack / SteamAutoCrack instead of
+  "wait for the first unlock".
 - A sibling emulator folder must prove ownership (`steam_emu.ini` or
-  `steam_settings`); a bare `steam_api64.dll` in another library folder is not
-  the emulator, and the repair refuses with `no-emulator`.
+  `steam_settings`), and is only considered when the exe sits in an engine bin
+  folder (`Win64*`, `Bin`, `Binaries`, `x64`, `_storage_`). At a game root the
+  parent is the library, so a sibling game's DLL is never adopted; a bare
+  `steam_api64.dll` in another library folder is not the emulator, and the
+  repair refuses with `no-emulator`.
 - RUNE saves are tied to the emulator/account that wrote them; copying them into
   the Goldberg store does not work (verified on DD2). The migration buttons are
   only offered when Goldberg/GSE is the running emulator.

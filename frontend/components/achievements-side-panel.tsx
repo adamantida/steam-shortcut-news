@@ -5,13 +5,14 @@ import { panelView } from "../core/achievement-panel";
 import { debugLog, info } from "../core/debug";
 import { EMULATOR_FIXES_EVENT, getEmulatorFixDecision } from "../core/emulator-schema";
 import {
+    emulatorHint,
     probeEmulatorFix,
     rememberEmulatorFix,
     writeEmulatorSchema,
     type EmulatorProbe,
 } from "../core/emulator-fix";
 import { getAppName, getShortcutExe, isShortcut } from "../core/library";
-import { GOLDBERG_URL, openAchievementsPage, openExternal } from "../core/navigation";
+import { GOLDBERG_URL, STEAMAUTOCRACK_URL, openAchievementsPage, openExternal } from "../core/navigation";
 import { restoreToGoldberg } from "../core/plugin-data";
 import { loadAchievementsFor, resolveShortcut } from "../core/resolve";
 import type { AchievementView } from "../core/resolve";
@@ -1104,24 +1105,23 @@ export function AchievementsSidePanel(): JSX.Element | null {
     // A declined offer is no longer an action, so it does not light the dot.
     const serviceAction = (fixProbe !== null && !fixDismissed) || pluginCopy !== null;
 
+    const probeKind = (probeInfo?.emulatorType || "").toUpperCase();
+    const probeHint = emulatorHint(probeInfo);
+    // A RUNE/CODEX store that declares Count=0 will never record an achievement;
+    // that needs a visible call to action, not a line inside the disclosure.
+    const runeEmpty = probeHint === "rune-empty";
+
     // One honest line for an empty progress card: no emulator, RUNE-managed or
-    // an emulator whose store the game has not written yet.
-    const fixHint = ((): string => {
-        if (!probeInfo || !probeInfo.ok) {
-            return "";
-        }
-        if ((probeInfo.storeEntries ?? 0) > 0) {
-            return "";
-        }
-        const kind = (probeInfo.emulatorType || "").toLowerCase();
-        if (kind === "rune" || kind === "codex") {
-            return strings.fixRuneManaged(kind.toUpperCase());
-        }
-        if (!probeInfo.dllExists || kind === "gog") {
-            return strings.fixNoEmulator;
-        }
-        return strings.fixStoreEmpty;
-    })();
+    // an emulator whose store the game has not written yet. The RUNE-empty case
+    // is shown above the icon rows instead, because it needs a call to action.
+    const fixHint =
+        probeHint === "rune-managed"
+            ? strings.fixRuneManaged(probeKind)
+            : probeHint === "no-emulator"
+              ? strings.fixNoEmulator
+              : probeHint === "store-empty"
+                ? strings.fixStoreEmpty
+                : "";
 
     return (
         <Section strings={strings}>
@@ -1175,6 +1175,21 @@ export function AchievementsSidePanel(): JSX.Element | null {
                         ) : null}
                     </div>
                 )}
+
+                {runeEmpty ? (
+                    <div
+                        className="scn-reveal"
+                        style={{ color: MUTED, fontSize: TYPE.meta, lineHeight: "15px", marginBottom: SPACE.sm }}
+                    >
+                        <div>{strings.fixRuneEmpty(probeKind)}</div>
+                        <div style={{ marginTop: SPACE.xs }}>
+                            <PanelAction
+                                label={strings.fixRuneTry}
+                                onActivate={() => openExternal(STEAMAUTOCRACK_URL)}
+                            />
+                        </div>
+                    </div>
+                ) : null}
 
                 {panel.featured ? (
                     <FeaturedUnlock
