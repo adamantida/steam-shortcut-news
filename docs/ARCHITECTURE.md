@@ -56,6 +56,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/home.ts` | Home shelf selection and the geometry-based scrolling-column anchor |
 | `core/achievements-model.ts` | Merges schema, player progress, rarity and local progress into one list |
 | `core/achievement-list.ts` | The list model both achievement surfaces render: rarity threshold, earned/locked groups, filters, concealed-text search and the four sort orders |
+| `core/achievement-panel.ts` | The compact game-page panel model: the featured unlock, the earned/locked icon rows and their overflow |
 | `core/overlay.ts` | Overlay status/install/remove/test, icon sync, migration calls |
 | `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, `achievementsLoadKey` |
 | `core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated schema write |

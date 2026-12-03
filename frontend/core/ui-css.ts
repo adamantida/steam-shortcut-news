@@ -1,18 +1,22 @@
 import {
     ACCENT,
     ACCENT_BACKGROUND,
+    BORDER,
     BORDER_ACCENT,
     GOLD,
     GOLD_BACKGROUND,
     HEADING,
     MUTED,
     PROGRESS_GRADIENT,
+    SPACE,
     SUMMARY_GRADIENT,
     SURFACE,
     SURFACE_GLASS,
+    SURFACE_PANEL,
     SURFACE_STRONG,
     TEXT,
     TRACK_BACKGROUND,
+    TYPE,
 } from "./theme";
 
 /**
@@ -308,18 +312,354 @@ export const UI_CSS = `
     white-space: nowrap;
 }
 
+/* ------------------------------------------------------------------ */
+/* 0.9.21: rare achievements, the page hero and the redesigned shell. */
+/* Gold stays the only hue; everything below is CSS-only (no particles). */
+/* ------------------------------------------------------------------ */
+
+@property --scn-rare-angle {
+    syntax: "<angle>";
+    initial-value: 0deg;
+    inherits: false;
+}
+
+.scn-rare-row {
+    position: relative;
+    isolation: isolate;
+    border-radius: 8px;
+    background: linear-gradient(90deg, rgba(228, 167, 74, 0.07) 0%, rgba(228, 167, 74, 0.02) 60%, transparent 100%);
+    box-shadow: 0 0 18px rgba(228, 167, 74, 0.10), inset 0 0 0 1px rgba(228, 167, 74, 0.16);
+    overflow: hidden;
+}
+.scn-rare-row::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    padding: 1px;
+    border-radius: inherit;
+    background: conic-gradient(
+        from var(--scn-rare-angle),
+        transparent 0deg,
+        ${GOLD} 55deg,
+        transparent 130deg,
+        transparent 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    animation: scn-rare-border 6s linear infinite;
+    pointer-events: none;
+}
+.scn-rare-row::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.10) 50%, transparent 65%);
+    transform: translateX(-130%);
+    opacity: 0;
+    pointer-events: none;
+}
+.scn-rare-row:hover::after {
+    opacity: 1;
+    animation: scn-rare-shimmer 900ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+@keyframes scn-rare-border {
+    to { --scn-rare-angle: 360deg; }
+}
+@keyframes scn-rare-shimmer {
+    from { transform: translateX(-130%); }
+    to { transform: translateX(130%); }
+}
+
+.scn-rare-icon {
+    position: relative;
+    display: inline-flex;
+    isolation: isolate;
+    border-radius: 8px;
+}
+.scn-rare-icon::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+    z-index: -1;
+    border-radius: 50%;
+    background: radial-gradient(
+        circle,
+        rgba(228, 167, 74, 0.40) 0%,
+        rgba(228, 167, 74, 0.12) 45%,
+        transparent 70%
+    );
+    animation: scn-rare-pulse 2.4s ease-in-out infinite;
+    pointer-events: none;
+}
+.scn-rare-icon--rays::after {
+    content: "";
+    position: absolute;
+    inset: -14px;
+    z-index: -2;
+    border-radius: 50%;
+    background: repeating-conic-gradient(
+        from 0deg,
+        rgba(228, 167, 74, 0.55) 0deg 2.5deg,
+        transparent 2.5deg 30deg
+    );
+    -webkit-mask: radial-gradient(circle, transparent 54%, #000 55%, #000 72%, transparent 73%);
+    mask: radial-gradient(circle, transparent 54%, #000 55%, #000 72%, transparent 73%);
+    animation: scn-rare-spin 14s linear infinite;
+    opacity: 0.7;
+    pointer-events: none;
+}
+@keyframes scn-rare-pulse {
+    0%, 100% { opacity: 0.55; transform: scale(0.96); }
+    50% { opacity: 1; transform: scale(1.04); }
+}
+@keyframes scn-rare-spin {
+    to { transform: rotate(360deg); }
+}
+
+.scn-rare-badge {
+    position: relative;
+    padding-left: 15px;
+}
+.scn-rare-badge::before {
+    content: "";
+    position: absolute;
+    left: 5px;
+    top: 50%;
+    width: 4px;
+    height: 4px;
+    margin-top: -2px;
+    border-radius: 50%;
+    background: ${GOLD};
+    box-shadow: 0 0 6px ${GOLD};
+    animation: scn-rare-pulse 2.4s ease-in-out infinite;
+}
+
+.scn-summary-rare {
+    background:
+        radial-gradient(circle at 88% 18%, rgba(228, 167, 74, 0.14), transparent 55%),
+        ${SUMMARY_GRADIENT};
+}
+.scn-rare-featured {
+    background: linear-gradient(135deg, rgba(228, 167, 74, 0.10) 0%, rgba(20, 20, 20, 0.6) 100%);
+    box-shadow: 0 0 20px rgba(228, 167, 74, 0.12), inset 0 0 0 1px rgba(228, 167, 74, 0.18);
+}
+
+.scn-progress__fill {
+    position: relative;
+    overflow: hidden;
+}
+.scn-progress__fill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+    transform: translateX(-100%);
+    animation: scn-progress-shimmer 3.2s linear infinite;
+    pointer-events: none;
+}
+@keyframes scn-progress-shimmer {
+    to { transform: translateX(100%); }
+}
+
+.scn-page-hero {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    border: ${BORDER};
+    border-radius: 14px;
+    background: ${SURFACE};
+    min-height: 190px;
+}
+.scn-page-hero__art {
+    position: absolute;
+    inset: 0;
+    z-index: -2;
+    background-size: cover;
+    background-position: center;
+    filter: saturate(0.85) brightness(0.5);
+    transform: scale(1.03);
+}
+.scn-page-hero__shade {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background:
+        linear-gradient(90deg, rgba(10, 10, 10, 0.96) 0%, rgba(10, 10, 10, 0.72) 48%, rgba(10, 10, 10, 0.22) 100%),
+        linear-gradient(0deg, rgba(10, 10, 10, 0.92) 0%, transparent 55%);
+}
+.scn-page-hero__body {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: ${SPACE.lg}px;
+    min-height: 190px;
+    padding: ${SPACE.xl}px;
+    box-sizing: border-box;
+}
+.scn-page-hero__cover {
+    width: 96px;
+    height: 96px;
+    flex: 0 0 auto;
+    border: ${BORDER};
+    border-radius: 10px;
+    object-fit: cover;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+.scn-page-hero__title {
+    color: ${HEADING};
+    font-size: ${TYPE.page}px;
+    font-weight: 700;
+    line-height: 1.1;
+}
+.scn-page-hero__stats {
+    display: flex;
+    align-items: center;
+    gap: ${SPACE.sm}px;
+    flex-wrap: wrap;
+}
+.scn-page-hero__ring-wrap {
+    position: relative;
+    width: 76px;
+    height: 76px;
+    flex: 0 0 auto;
+}
+.scn-page-hero__ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(${GOLD} var(--scn-ring, 0%), rgba(255, 255, 255, 0.10) 0);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5px));
+}
+.scn-page-hero__ring-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: ${HEADING};
+    font-size: ${TYPE.body}px;
+    font-weight: 600;
+}
+
+.scn-tabs {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    border: ${BORDER};
+    border-radius: 10px;
+    background: rgba(20, 20, 20, 0.92);
+    backdrop-filter: blur(10px);
+}
+.scn-tab-pill {
+    padding: 7px 14px;
+    border-radius: 7px;
+    color: ${MUTED};
+    font-size: ${TYPE.bodyLarge}px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 160ms cubic-bezier(0.2, 0.7, 0.3, 1),
+        color 160ms cubic-bezier(0.2, 0.7, 0.3, 1);
+}
+.scn-tab-pill:hover {
+    color: ${HEADING};
+    background: rgba(255, 255, 255, 0.04);
+}
+.scn-tab-pill--active {
+    color: ${HEADING};
+    background: rgba(255, 255, 255, 0.10);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.scn-page-panel {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: ${SPACE.lg}px;
+    border: ${BORDER};
+    border-radius: 14px;
+    background: ${SURFACE_PANEL};
+    box-sizing: border-box;
+}
+
+.scn-service {
+    margin-top: ${SPACE.sm}px;
+    padding-top: ${SPACE.sm}px;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.scn-service__toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: ${MUTED};
+    font-size: ${TYPE.meta}px;
+    cursor: pointer;
+}
+.scn-service__dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: ${GOLD};
+    box-shadow: 0 0 6px ${GOLD};
+    animation: scn-rare-pulse 2.4s ease-in-out infinite;
+}
+.scn-service__body {
+    margin-top: ${SPACE.sm}px;
+    animation: scn-reveal 220ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+
+.scn-hero-enter {
+    animation: scn-hero-enter 420ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes scn-hero-enter {
+    from { opacity: 0; transform: translateY(10px) scale(0.995); }
+    to { opacity: 1; transform: none; }
+}
+.scn-page-enter {
+    animation: scn-page-enter 300ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes scn-page-enter {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: none; }
+}
+.scn-tab-panel {
+    animation: scn-tab-panel 240ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes scn-tab-panel {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .scn-row,
     .scn-thumb,
     .scn-icon-cell,
     .scn-tab,
+    .scn-tab-pill,
     .scn-button,
     .scn-toast,
     .scn-skeleton,
     .scn-reveal,
     .scn-panel-enter,
     .scn-progress__fill,
-    .scn-ach-row {
+    .scn-ach-row,
+    .scn-rare-row::before,
+    .scn-rare-row::after,
+    .scn-rare-icon::before,
+    .scn-rare-icon::after,
+    .scn-rare-badge::before,
+    .scn-progress__fill::after,
+    .scn-service__dot,
+    .scn-hero-enter,
+    .scn-page-enter,
+    .scn-tab-panel {
         transition: none !important;
         animation: none !important;
     }
@@ -330,6 +670,27 @@ export const UI_CSS = `
     .scn-panel-enter,
     .scn-progress__fill {
         transform: none !important;
+    }
+    /* The moving border becomes a quiet static gold outline. */
+    .scn-rare-row::before {
+        background: none;
+        -webkit-mask: none;
+        mask: none;
+        box-shadow: inset 0 0 0 1px rgba(228, 167, 74, 0.35);
+    }
+    .scn-rare-row::after,
+    .scn-rare-icon--rays::after,
+    .scn-progress__fill::after {
+        display: none;
+    }
+    .scn-rare-icon::before {
+        opacity: 0.8;
+        transform: none;
+    }
+    .scn-rare-badge::before,
+    .scn-service__dot {
+        opacity: 1;
+        transform: none;
     }
 }
 `;

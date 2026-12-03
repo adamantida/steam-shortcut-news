@@ -60,6 +60,7 @@ imported too. Current files:
 | `tests/manual-match.test.mjs` | The manual AppID decision: confirm, not-game, gated, failed and the empty-name fallback |
 | `tests/home-shelf.test.mjs` | The home shelf: route gate, one entry per shortcut, newest-first order and the geometry-based column anchor |
 | `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
+| `tests/achievement-panel.test.mjs` | The compact panel model: the featured unlock, the 8/6 row limits, overflow and the list-only mode |
 | `tests/ui-guards.test.mjs` | The pure click/async guards: a same-row click keeps the news owner, a late answer is dropped after navigation, and `achievementsLoadKey` ignores display-only settings while every field the load reads changes it |
 | `tests/strings.test.mjs` | EN/RU parity, every formatter's `SAMPLES`, failure text, the key-storage notice and the refused-save notice |
 | `tests/sound.test.mjs` | WAV validation (`looksLikeWav`, size, read errors) and the sound callable answers |

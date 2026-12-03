@@ -85,6 +85,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `tests/manual-match.test.mjs` | The manual AppID decision: confirm / not-game / gated / failed |
 | `tests/home-shelf.test.mjs` | Home shelf helpers: route gate, per-shortcut selection and the scrolling-column anchor |
 | `tests/achievement-list.test.mjs` | The achievement list model: rarity threshold, earned/locked split, filters, concealed-text search and the four sort orders |
+| `tests/achievement-panel.test.mjs` | The compact panel model: featured selection, the 8/6 row limits, overflow and the list-only mode |
 | `tests/ui-guards.test.mjs` | The pure click/async guards (`shouldReloadNews`, `stillOn`, `achievementsLoadKey`) |
 | `tests/strings.test.mjs` | EN/RU completeness, formatter `SAMPLES`, failure text |
 | `tests/sound.test.mjs` | WAV validation and the sound callable answers |

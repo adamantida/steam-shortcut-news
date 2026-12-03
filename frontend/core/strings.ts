@@ -153,6 +153,14 @@ export type UiStrings = {
     readonly achievementsGroupAll: (count: number) => string;
     readonly achievementsShowAll: (count: number) => string;
 
+    // 0.9.21: compact panel service block and the redesigned page shell
+    readonly serviceTitle: string;
+    readonly serviceExpand: string;
+    readonly serviceCollapse: string;
+    readonly serviceActionNeeded: string;
+    readonly pageGamesCount: (count: number) => string;
+    readonly pageSearchGames: string;
+
     // Emulator schema fix and overlay offers
     readonly fixTitle: string;
     readonly fixBody: string;
@@ -829,6 +837,13 @@ const EN: UiStrings = {
     achievementsGroupAll: (count) => "All achievements (" + String(count) + ")",
     achievementsShowAll: (count) => "Show all (" + String(count) + ")",
 
+    serviceTitle: "Service",
+    serviceExpand: "Show service",
+    serviceCollapse: "Hide service",
+    serviceActionNeeded: "Action needed",
+    pageGamesCount: (count) => "Games (" + String(count) + ")",
+    pageSearchGames: "Search games",
+
     fixTitle: "Achievements are not being recorded",
     fixBody: "The emulator does not know this game's achievement list, so the game cannot unlock them.",
     fixAction: "Fix…",
@@ -1146,6 +1161,13 @@ const RU: UiStrings = {
     achievementsGroupLocked: (count) => "Не полученные достижения (" + String(count) + ")",
     achievementsGroupAll: (count) => "Все достижения (" + String(count) + ")",
     achievementsShowAll: (count) => "Показать все (" + String(count) + ")",
+
+    serviceTitle: "Служебное",
+    serviceExpand: "Показать служебное",
+    serviceCollapse: "Скрыть служебное",
+    serviceActionNeeded: "Есть действие",
+    pageGamesCount: (count) => "Игры (" + String(count) + ")",
+    pageSearchGames: "Поиск по играм",
 
     fixTitle: "Достижения не записываются",
     fixBody: "Эмулятор не знает список достижений этой игры, поэтому игра не может их разблокировать.",
