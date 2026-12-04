@@ -5,7 +5,16 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.28
+## Current: 0.9.29
+
+0.9.29 fixes the 0.9.28 prefetch helper: the command given to `io.popen` was
+quoted for a POSIX shell, so cmd.exe rejected it ("The filename, directory name,
+or volume label syntax is incorrect") and the helper never ran from the plugin.
+The whole command is now wrapped in the extra quote pair cmd.exe needs, and the
+helper's answer is logged. The rest of 0.9.28 (manifest at install, signature
+re-sync, helper download, overlay retry) is unchanged.
+
+## Previous: 0.9.28
 
 0.9.28 makes the toast icons exist before the game starts. `overlay_install`
 seeds `icons.json` from the emulator's own schema (hash → Steam CDN) and writes

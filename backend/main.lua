@@ -2181,7 +2181,9 @@ function overlay_prefetch_icons(payload)
         return json.encode({ ok = false, reason = "no-manifest" })
     end
 
-    local command = '"' .. helper .. '" --module-dir "' .. load_dir .. '"'
+    -- cmd.exe strips one layer of quotes when the command starts with a quoted
+    -- path; the extra outer pair keeps "Program Files (x86)" intact.
+    local command = '""' .. helper .. '" --module-dir "' .. load_dir .. '""'
     local output = ""
     local ran = false
     if type(io.popen) == "function" then
@@ -2202,6 +2204,7 @@ function overlay_prefetch_icons(payload)
 
     local downloaded = tonumber(string.match(output, "downloaded=(%d+)")) or 0
     local failed = tonumber(string.match(output, "failed=(%d+)")) or 0
+    logger:info("[shortcut-news] icons prefetch ran=" .. tostring(ran) .. " output=" .. tostring(output))
     return json.encode({
         ok = ran,
         downloaded = downloaded,
