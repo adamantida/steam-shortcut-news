@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.33 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.34 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -415,6 +415,11 @@ When reviewing (yours or a subagent's) diff:
   be created before the schema/icon cache is ready, and the toast must gain its
   art later. Logs: `watch: toast <name> icon=<path|none>`, `watch: test
   icon=<path|none>`.
+- `cached_icon(name)` takes the **module directory** (`load_dlls`), not
+  `cache_dir()`; `cached_icon_in` appends `icons` once. A double `icons`
+  segment silently disables every real toast icon while the test toast
+  (`first_cached_icon`) still works. The module directory is a `RwLock` so a
+  test can set it; the tests that publish a config take a shared test lock.
 
 **Millennium / Steam**
 

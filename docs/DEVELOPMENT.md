@@ -448,6 +448,12 @@ achievement API name (`icon_name`) and `state::active_toasts` retries
 its art as soon as the cache is ready; the test toast and later unlocks keep
 their icon. Logs: `watch: toast <name> icon=<path|none>`.
 
+The cache lookup is `cached_icon(name)`, which takes the **module directory**
+and calls `cached_icon_in`, which appends `icons` once. Passing `cache_dir()`
+into the helper (the 0.9.28 refactor did) looks in `icons/icons/...` and makes
+every real toast fall back to the gray placeholder while the test toast still
+works.
+
 Verify on the demo binaries, not in a game: copy the built DLL into `build/demo`,
 start `overlay_demo.exe build/demo` (D3D11) or `dx12_demo.exe build/demo`
 (D3D12), and capture a burst around the test toast (12 s / 8 s after start, then

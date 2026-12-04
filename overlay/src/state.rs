@@ -88,7 +88,12 @@ static CONFIG: OnceLock<RwLock<Config>> = OnceLock::new();
 /// The config language, lowercased once when the config is published, so the
 /// present path never clones the whole config to pick a caption.
 static LANGUAGE: OnceLock<RwLock<String>> = OnceLock::new();
-static MODULE_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+static MODULE_DIR: std::sync::RwLock<Option<PathBuf>> = std::sync::RwLock::new(None);
+/// Tests that publish a config (and therefore set the module directory) must
+/// hold this lock; the module directory is process-wide and the test harness
+/// runs tests in parallel.
+#[cfg(test)]
+pub(crate) static MODULE_DIR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static TOASTS: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
 static SCHEMA: OnceLock<RwLock<HashMap<String, SchemaEntry>>> = OnceLock::new();
 /// Titles/descriptions from `icons.json`, used when the emulator schema file is
@@ -97,7 +102,9 @@ static MANIFEST_SCHEMA: OnceLock<RwLock<HashMap<String, SchemaEntry>>> = OnceLoc
 static PERCENTAGES: OnceLock<RwLock<HashMap<String, f32>>> = OnceLock::new();
 
 pub fn load_config(module_dir: Option<&Path>) {
-    let _ = MODULE_DIR.set(module_dir.map(|p| p.to_path_buf()));
+    if let Ok(mut guard) = MODULE_DIR.write() {
+        *guard = module_dir.map(|path| path.to_path_buf());
+    }
     let mut config = Config::default();
     if let Some(dir) = module_dir {
         let path = dir.join("overlay.json");
@@ -116,7 +123,7 @@ pub fn load_config(module_dir: Option<&Path>) {
 }
 
 pub fn reload_config() {
-    let Some(Some(dir)) = MODULE_DIR.get() else { return };
+    let Some(dir) = module_dir() else { return };
     let path = dir.join("overlay.json");
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     let Ok(config) = serde_json::from_str::<Config>(&text) else { return };
@@ -182,7 +189,7 @@ pub fn dx12_enabled() -> bool {
 }
 
 pub fn module_dir() -> Option<PathBuf> {
-    MODULE_DIR.get().and_then(|value| value.clone())
+    MODULE_DIR.read().ok().and_then(|value| value.clone())
 }
 
 /// Record which renderer actually drew a frame. The panel reads the file so it
@@ -638,6 +645,7 @@ mod tests {
     fn the_language_is_cached_lowercased_when_the_config_is_published() {
         use super::{load_config, reload_config, with_language};
 
+        let _guard = super::MODULE_DIR_TEST_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!(
             "shcut-news-language-{}",
             std::process::id()

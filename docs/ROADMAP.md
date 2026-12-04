@@ -5,7 +5,18 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.33
+## Current: 0.9.34
+
+0.9.34 fixes every real toast showing the gray placeholder while the test toast
+had its icon. The 0.9.28 refactor made `cached_icon` pass `cache_dir()` (already
+`<load_dlls>\icons`) into `cached_icon_in`, which appends `icons` again, so the
+lookup went to `icons/icons/<name>.jpg`; the test toast uses
+`first_cached_icon()` and the prefetch uses `cached_icon_in(module_dir, ...)`,
+so the cache was full and only the real lookup was wrong. The wrapper now passes
+the module directory; a new test creates `<module>\icons\ACH_1.jpg` and asserts
+the lookup. Rust 69/0, Node 319/319, Lua 453/0.
+
+## Previous: 0.9.33
 
 0.9.33 fixes the first in-game toast missing its achievement icon. The toast
 resolved the icon once at creation; the first unlock can beat the schema/icon

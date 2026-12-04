@@ -117,9 +117,12 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 /// A cached icon for one achievement API name, if the download already ran.
+/// The helper appends `icons` once, so it takes the module directory, not
+/// `cache_dir()` (passing the cache dir here looked in `icons/icons/...` and
+/// silently disabled every real toast icon while the test toast still worked).
 pub fn cached_icon(name: &str) -> Option<PathBuf> {
-    let dir = cache_dir()?;
-    cached_icon_in(&dir, name)
+    let module_dir = crate::state::module_dir()?;
+    cached_icon_in(&module_dir, name)
 }
 
 /// The same lookup against an explicit module directory, for the standalone
@@ -413,7 +416,7 @@ fn download(url: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        extension_from_url, host_allowed, magic_extension, magic_ok, names_from_manifest,
+        cached_icon, extension_from_url, host_allowed, magic_extension, magic_ok, names_from_manifest,
         percentages_from_manifest, prefetch_in, safe_name, EXTENSIONS, MANIFEST,
     };
 
@@ -477,6 +480,25 @@ mod tests {
         );
         assert!(!names.contains_key("NO_NAME"));
         assert!(names_from_manifest("not json").is_empty());
+    }
+
+    #[test]
+    fn cached_icon_looks_in_the_module_icons_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "shcut-news-cached-icon-{}-{}",
+            std::process::id(),
+            "module"
+        ));
+        let _guard = crate::state::MODULE_DIR_TEST_LOCK.lock().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("icons")).unwrap();
+        std::fs::write(dir.join("icons").join("ACH_1.jpg"), b"x").unwrap();
+        crate::state::load_config(Some(&dir));
+        assert_eq!(
+            cached_icon("ACH_1"),
+            Some(dir.join("icons").join("ACH_1.jpg"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
