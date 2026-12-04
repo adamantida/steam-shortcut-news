@@ -118,12 +118,18 @@ pub fn cache_dir() -> Option<PathBuf> {
 
 /// A cached icon for one achievement API name, if the download already ran.
 pub fn cached_icon(name: &str) -> Option<PathBuf> {
+    let dir = cache_dir()?;
+    cached_icon_in(&dir, name)
+}
+
+/// The same lookup against an explicit module directory, for the standalone
+/// prefetch helper that runs outside the game.
+fn cached_icon_in(module_dir: &Path, name: &str) -> Option<PathBuf> {
     if safe_name(name).is_none() {
         return None;
     }
-    let dir = cache_dir()?;
     for extension in EXTENSIONS {
-        let path = dir.join(format!("{name}{extension}"));
+        let path = module_dir.join(CACHE_DIR).join(format!("{name}{extension}"));
         if path.is_file() {
             return Some(path);
         }
@@ -215,87 +221,118 @@ fn magic_extension(bytes: &[u8]) -> Option<&'static str> {
 /// One prefetch at a time: the watcher re-runs it whenever the manifest changes.
 static PREFETCHING: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrefetchStats {
+    pub manifest: usize,
+    pub cached: usize,
+    pub downloaded: usize,
+    pub failed: usize,
+}
+
+/// Reset the in-flight flag even if the thread panics: a stuck flag would
+/// disable icon downloads until the game restarts.
+struct PrefetchGuard;
+
+impl Drop for PrefetchGuard {
+    fn drop(&mut self) {
+        PREFETCHING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Download the missing icons in a background thread. Never blocks the hook or
 /// the toast watcher, and every failure is only a log line.
 pub fn start_prefetch() {
     if PREFETCHING.swap(true, Ordering::SeqCst) {
         return;
     }
+    let Some(dir) = crate::state::module_dir() else {
+        PREFETCHING.store(false, Ordering::SeqCst);
+        return;
+    };
     if std::thread::Builder::new()
         .name("shortcut-news-icons".into())
-        .spawn(prefetch)
+        .spawn(move || {
+            let _guard = PrefetchGuard;
+            let _ = prefetch_in(&dir);
+        })
         .is_err()
     {
         PREFETCHING.store(false, Ordering::SeqCst);
     }
 }
 
-fn prefetch() {
-    let Some(dir) = cache_dir() else {
-        PREFETCHING.store(false, Ordering::SeqCst);
-        return;
-    };
-    let _ = fs::create_dir_all(&dir);
+/// The downloader itself, parameterised by the `load_dlls` folder so the
+/// in-game overlay and the standalone helper share one implementation.
+pub(crate) fn prefetch_in(module_dir: &Path) -> PrefetchStats {
+    let mut stats = PrefetchStats::default();
+    let cache = module_dir.join(CACHE_DIR);
+    let _ = fs::create_dir_all(&cache);
 
     let mut wanted: Vec<(String, String)> = Vec::new();
-    if let Some(path) = manifest_path() {
-        if let Ok(text) = fs::read_to_string(&path) {
-            match serde_json::from_str::<Manifest>(&text) {
-                Ok(manifest) => {
-                    for (name, entry) in manifest.icons {
-                        let url = if entry.icon.is_empty() { entry.gray } else { entry.icon };
-                        if !url.is_empty() {
-                            wanted.push((name, url));
-                        }
+    if let Ok(text) = fs::read_to_string(module_dir.join(MANIFEST)) {
+        match serde_json::from_str::<Manifest>(&text) {
+            Ok(manifest) => {
+                for (name, entry) in manifest.icons {
+                    let url = if entry.icon.is_empty() { entry.gray } else { entry.icon };
+                    if !url.is_empty() {
+                        wanted.push((name, url));
                     }
                 }
-                Err(error) => crate::log::write(&format!("icons: manifest parse failed: {error}")),
             }
+            Err(error) => crate::log::write(&format!("icons: manifest parse failed: {error}")),
         }
     }
     // Goldberg-style schemas may already carry absolute icon URLs.
     wanted.extend(crate::state::schema_icon_urls());
 
-    let mut downloaded = 0usize;
-    let mut cached = 0usize;
-    let mut failed = 0usize;
     let total = wanted.len().min(MAX_ICONS);
+    stats.manifest = total;
+    let mut failures = 0usize;
 
     for (name, url) in wanted.into_iter().take(MAX_ICONS) {
         let Some(name) = safe_name(&name) else {
-            failed += 1;
+            stats.failed += 1;
             continue;
         };
-        if cached_icon(name).is_some() {
-            cached += 1;
+        if cached_icon_in(module_dir, name).is_some() {
+            stats.cached += 1;
             continue;
         }
         if !host_allowed(&url) {
-            failed += 1;
+            stats.failed += 1;
+            if failures < 5 {
+                crate::log::write(&format!("icons: host refused for {name}"));
+            }
+            failures += 1;
             continue;
         }
         let Some(bytes) = download(&url) else {
-            failed += 1;
+            stats.failed += 1;
+            if failures < 5 {
+                crate::log::write(&format!("icons: download failed for {name}"));
+            }
+            failures += 1;
             continue;
         };
         let extension = extension_from_url(&url)
             .or_else(|| magic_extension(&bytes))
             .unwrap_or(".png");
-        let target = dir.join(format!("{name}{extension}"));
-        let temporary = dir.join(format!("{name}.tmp"));
+        let target = cache.join(format!("{name}{extension}"));
+        let temporary = cache.join(format!("{name}.tmp"));
         let written = fs::write(&temporary, &bytes).is_ok();
         if written && fs::rename(&temporary, &target).is_ok() {
-            downloaded += 1;
+            stats.downloaded += 1;
         } else {
             let _ = fs::remove_file(&temporary);
-            failed += 1;
+            stats.failed += 1;
         }
     }
 
     crate::log::write(&format!(
-        "icons: manifest={total} cached={cached} downloaded={downloaded} failed={failed}"
+        "icons: manifest={} cached={} downloaded={} failed={}",
+        stats.manifest, stats.cached, stats.downloaded, stats.failed
     ));
-    PREFETCHING.store(false, Ordering::SeqCst);
+    stats
 }
 
 fn download(url: &str) -> Option<Vec<u8>> {
@@ -377,7 +414,7 @@ fn download(url: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::{
         extension_from_url, host_allowed, magic_extension, magic_ok, names_from_manifest,
-        percentages_from_manifest, safe_name, EXTENSIONS,
+        percentages_from_manifest, prefetch_in, safe_name, EXTENSIONS, MANIFEST,
     };
 
     #[test]
@@ -440,6 +477,27 @@ mod tests {
         );
         assert!(!names.contains_key("NO_NAME"));
         assert!(names_from_manifest("not json").is_empty());
+    }
+
+    #[test]
+    fn prefetch_in_refuses_foreign_hosts_without_network() {
+        let dir = std::env::temp_dir().join(format!(
+            "shcut-news-prefetch-{}-{}",
+            std::process::id(),
+            "hosts"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(MANIFEST),
+            r#"{"icons":{"ACH_1":{"icon":"https://evil.example.com/a.jpg"},"ACH_2":{"icon":"http://shared.fastly.steamstatic.com/b.jpg"}}}"#,
+        )
+        .unwrap();
+        let stats = prefetch_in(&dir);
+        assert_eq!(stats.manifest, 2);
+        assert_eq!(stats.downloaded, 0);
+        assert_eq!(stats.failed, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

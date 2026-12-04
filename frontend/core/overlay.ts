@@ -3,6 +3,7 @@ import {
     overlay_install,
     overlay_migrate_achievements,
     overlay_migrate_saves,
+    overlay_prefetch_icons,
     overlay_refresh,
     overlay_remove,
     overlay_status,
@@ -38,6 +39,10 @@ export type OverlayLoader = "load_dlls" | "dxgi" | "blocked";
 /** Achievement art the overlay has cached for its toasts. */
 export type OverlayIcons = {
     manifest: boolean;
+    /** How many icons the manifest promises. */
+    expected?: number;
+    /** Unix seconds of the manifest write, when the backend knows it. */
+    updated?: number;
     count: number;
     dir: string;
 };
@@ -186,6 +191,8 @@ function normalizeIcons(value: unknown): OverlayIcons | undefined {
     const raw = value as Record<string, unknown>;
     return {
         manifest: raw.manifest === true,
+        expected: typeof raw.expected === "number" && Number.isFinite(raw.expected) ? raw.expected : undefined,
+        updated: typeof raw.updated === "number" && Number.isFinite(raw.updated) ? raw.updated : undefined,
         count: typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : 0,
         dir: typeof raw.dir === "string" ? raw.dir : "",
     };
@@ -399,6 +406,56 @@ export async function syncOverlayIcons(
     } catch {
         return { ok: false, count: 0, reason: "call-failed" };
     }
+}
+
+export type OverlayPrefetchResult = {
+    ok: boolean;
+    downloaded: number;
+    failed: number;
+    reason?: string;
+};
+
+/**
+ * Fill the icon cache from the Steam/plugin process. The in-game overlay also
+ * downloads the manifest, but a game process can be blocked by its own firewall
+ * and the player should not have to launch the title to get toast art.
+ */
+export async function prefetchOverlayIcons(exePath: string): Promise<OverlayPrefetchResult> {
+    if (!exePath) {
+        return { ok: false, downloaded: 0, failed: 0, reason: "no-exe" };
+    }
+    try {
+        const answer = parseObject(
+            await Promise.resolve(overlay_prefetch_icons({ payload: JSON.stringify({ exePath }) })),
+        );
+        if (!answer) {
+            return { ok: false, downloaded: 0, failed: 0, reason: "invalid-answer" };
+        }
+        return {
+            ok: answer.ok === true,
+            downloaded: typeof answer.downloaded === "number" && Number.isFinite(answer.downloaded) ? answer.downloaded : 0,
+            failed: typeof answer.failed === "number" && Number.isFinite(answer.failed) ? answer.failed : 0,
+            reason: typeof answer.reason === "string" ? answer.reason : undefined,
+        };
+    } catch {
+        return { ok: false, downloaded: 0, failed: 0, reason: "call-failed" };
+    }
+}
+
+/**
+ * A stable fingerprint of the icon-bearing fields, so a changed achievement
+ * list re-syncs the manifest instead of staying on the first snapshot forever.
+ */
+export function overlayIconSignature(appid: number, achievements: OverlayIconSource[]): string {
+    let hash = 2166136261;
+    for (const achievement of achievements) {
+        const text = achievement.apiname + "|" + (achievement.icon || "") + "|" + (achievement.displayName || "");
+        for (let index = 0; index < text.length; index += 1) {
+            hash ^= text.charCodeAt(index);
+            hash = Math.imul(hash, 16777619);
+        }
+    }
+    return appid + ":" + achievements.length + ":" + (hash >>> 0).toString(16);
 }
 
 export async function removeOverlay(exePath: string, options?: { keepIcons?: boolean }): Promise<boolean> {

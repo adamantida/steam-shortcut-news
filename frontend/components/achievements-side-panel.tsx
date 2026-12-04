@@ -29,10 +29,12 @@ import {
     migrateOverlayAchievements,
     migrateOverlaySaves,
     overlayCanMigrate,
+    overlayIconSignature,
     overlayIsDx12,
     overlayLoaderBlockedReason,
     overlayLoaderKind,
     overlayStatus,
+    prefetchOverlayIcons,
     removeOverlay,
     saveOverlayCardHidden,
     syncOverlayIcons,
@@ -922,8 +924,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
     }, [overlayExe, steamAppId, probeTick]);
 
     // The toast draws achievement art from the Steam CDN. The plugin only hands
-    // the URLs to the backend; the overlay downloads and caches the images.
-    const iconsSyncRef = useRef<number | null>(null);
+    // the URLs to the backend; the helper downloads them from the Steam process
+    // and the overlay keeps its own prefetch as the in-game fallback.
+    const iconsSyncRef = useRef<string>("");
     useEffect(() => {
         if (appid === null || !overlayExe || steamAppId === null) {
             return;
@@ -931,13 +934,19 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!overlayState?.installed || !view || view.achievements.length === 0) {
             return;
         }
-        if (iconsSyncRef.current === appid) {
+        const signature = overlayIconSignature(appid, view.achievements);
+        if (iconsSyncRef.current === signature) {
             return;
         }
-        iconsSyncRef.current = appid;
+        iconsSyncRef.current = signature;
         void (async () => {
             const result = await syncOverlayIcons(overlayExe, steamAppId, view.achievements);
             if (!result.ok || result.count <= 0 || !stillOn(appid, currentAppId())) {
+                iconsSyncRef.current = "";
+                return;
+            }
+            await prefetchOverlayIcons(overlayExe);
+            if (!stillOn(appid, currentAppId())) {
                 return;
             }
             const nextState = await overlayStatus(overlayExe, steamAppId);
@@ -1569,9 +1578,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
                                                     {overlayMessage}
                                                 </div>
                                             ) : null}
-                                            {overlayState?.icons && overlayState.icons.count > 0 ? (
+                                            {overlayState?.icons && (overlayState.icons.count > 0 || (overlayState.icons.expected ?? 0) > 0) ? (
                                                 <div style={{ color: FAINT, marginTop: SPACE.xs }}>
-                                                    {ui.overlayIconsCount(overlayState.icons.count)}
+                                                    {ui.overlayIconsCount(overlayState.icons.count, overlayState.icons.expected ?? 0)}
                                                 </div>
                                             ) : null}
                                             {loaderKind === "dxgi" ? (

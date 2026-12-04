@@ -56,6 +56,7 @@ fn watch_loop(module_dir: Option<PathBuf>) {
     let mut last_config_mtime = SystemTime::UNIX_EPOCH;
     let mut last_icons_mtime = SystemTime::UNIX_EPOCH;
     let mut icons_tick: u32 = 0;
+    let mut retry_tick: u32 = 0;
 
     loop {
         std::thread::sleep(POLL);
@@ -81,9 +82,17 @@ fn watch_loop(module_dir: Option<PathBuf>) {
             }
         }
 
+        // A failed or refused download must not wait for a restart: retry the
+        // missing icons once a minute. start_prefetch() is a no-op while the
+        // previous pass is still running.
+        retry_tick = retry_tick.wrapping_add(1);
+        if retry_tick >= 300 {
+            retry_tick = 0;
+            crate::icons::start_prefetch();
+        }
+
         if let Some(dir) = &module_dir {
-            let path = dir.join("overlay.json");
-            if let Ok(meta) = std::fs::metadata(&path) {
+            let path = dir.join("overlay.json");            if let Ok(meta) = std::fs::metadata(&path) {
                 if let Ok(modified) = meta.modified() {
                     if modified != last_config_mtime {
                         last_config_mtime = modified;

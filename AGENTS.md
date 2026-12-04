@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.27 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.28 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -45,7 +45,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 
 | Path | What lives there |
 | --- | --- |
-| `backend/main.lua` | Plugin lifecycle, every frontend callable (29 entries in the returned table), file helpers, SteamID lookup |
+| `backend/main.lua` | Plugin lifecycle, every frontend callable (30 entries in the returned table), file helpers, SteamID lookup |
 | `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
 | `backend/emulators.lua` | Five fixed store paths, newest-file choice, 20 s cache (longer than the panel's 15 s probe poll), `stamp` (file times only) |
 | `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
@@ -81,6 +81,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `overlay/src/icons.rs` | `icons.json` manifest, WinINet download, icon cache |
 | `overlay/src/log.rs` | `crate::log::write` — the only logging path from the DLL |
 | `overlay/src/bin/dx12_demo.rs`, `overlay_demo.rs` | Standalone renderers used to verify the D3D12/D3D11 path without a game |
+| `overlay/src/bin/icons_prefetch.rs` | Standalone icon downloader the plugin runs from the Steam process; shares `icons::prefetch_in` with the overlay |
 | `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards (the two `DXGID3D10*` shims forward seven slots because their real arity is undocumented), overlay load and the `overlay_start` call |
 | `tests/core.test.mjs` | Frontend core behaviour (Node test runner) |
 | `tests/dom.test.mjs` | Fake-document tests for the placement helpers: placeholder finding/marking/restore and the right-column anchor |
@@ -123,6 +124,7 @@ log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
 read_local_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
+overlay_prefetch_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
 sound_list  sound_select  sound_get
 data_status  data_clear  data_restore
@@ -130,7 +132,7 @@ version_get  version_set  version_list
 on_frontend_loaded  on_load  on_unload   (Millennium lifecycle, not frontend callables)
 ```
 
-`frontend/core/backend.ts` mirrors the first twenty-six; `overlay.ts`,
+`frontend/core/backend.ts` mirrors the first twenty-seven; `overlay.ts`,
 `emulator-fix.ts`, `context.ts`, `api.ts` and `resolve.ts` are their only
 callers. Adding a callable means: Lua function → table entry → `backend.ts`
 binding → caller → test. The returned table wraps every frontend callable so a
@@ -365,13 +367,20 @@ When reviewing (yours or a subagent's) diff:
 
 **Toast icon pipeline**
 
-- panel → `overlay_icons` writes `load_dlls\icons.json` (https, Steam CDN hosts
-  only) → overlay downloads with WinINet into `load_dlls\icons\<apiname>.<ext>`
-  → `state::icon_for` falls back to the cache.
+- `overlay_install` seeds `load_dlls\icons.json` from the emulator's own
+  schema (`images/<hash>.<ext>` → the Steam CDN); the panel re-syncs by a
+  signature of the achievement list, not once per AppID. The manifest write is
+  atomic.
+- `overlay/icons_prefetch.exe` downloads the manifest from the Steam/plugin
+  process (`overlay_prefetch_icons`), so the game's firewall/network is not the
+  only way to fill `load_dlls\icons\`. The overlay's own prefetch stays as the
+  fallback and retries missing icons once a minute; the in-flight flag resets
+  even on a panic.
 - Schema icon paths are untrusted: only a plain relative path that canonicalises
   inside `steam_settings` is used; absolute, `..`, drive and UNC paths are
   refused (one log line per distinct value, max 8) and the CDN cache is the
-  fallback.
+  fallback. Relative schema icons resolve from the schema's own folder (a
+  nested `_Data\Plugins\x86_64\steam_settings`), not from the loader's parent.
 - The watcher re-checks the manifest every ~5 s, so a sync during play is picked
   up without a restart. Without an API key/offline the gray placeholder stays.
 - Toast text is laid out, not cut: every text block is a DirectWrite layout with
@@ -476,9 +485,10 @@ is small enough that a wrong parallel split costs more than it saves.
    `docs/releases/<version>.md` as the release body; check it with
    `gh release view vX.Y.Z`.
 7. Verify the release zip contains `overlay/shortcut_news_overlay.dll`,
-   `overlay/dxgi.dll`, every `overlay/sounds/*.wav` preset (`default.wav`,
-   `mathwave.wav`, `mathwave-2.wav`), `backend/main.lua`,
-   `.millennium/Dist/index.js`, `README.md` and `LICENSE`.
+   `overlay/dxgi.dll`, `overlay/icons_prefetch.exe`, every
+   `overlay/sounds/*.wav` preset (`default.wav`, `mathwave.wav`,
+   `mathwave-2.wav`), `backend/main.lua`, `.millennium/Dist/index.js`,
+   `README.md` and `LICENSE`.
 8. Restore any game folder you tested in.
 
 ## 12. Style

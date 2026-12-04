@@ -127,6 +127,12 @@ export const overlay_icons = bounded(
     callable<[{ payload: string }], string>("overlay_icons"),
     CALL_WRITE_TIMEOUT_MS,
 );
+/** 0.9.28: download the manifest icons from the Steam/plugin process. */
+export const overlay_prefetch_icons = bounded(
+    "overlay_prefetch_icons",
+    callable<[{ payload: string }], string>("overlay_prefetch_icons"),
+    CALL_WRITE_TIMEOUT_MS,
+);
 export const overlay_migrate_saves = bounded(
     "overlay_migrate_saves",
     callable<[{ payload: string }], string>("overlay_migrate_saves"),

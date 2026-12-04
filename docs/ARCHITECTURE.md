@@ -213,7 +213,7 @@ that is only a table entry is not reachable from the frontend: 0.9.17's
 `cache_clear` was exactly that and answered `function not found`.
 
 `backend/main.lua` returns one table; a function missing from it is unreachable
-from the frontend. It exports twenty-six frontend callables plus three
+from the frontend. It exports twenty-seven frontend callables plus three
 Millennium lifecycle hooks:
 
 ```text
@@ -221,6 +221,7 @@ log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
 read_local_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
+overlay_prefetch_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
 sound_list  sound_select  sound_get
 data_status  data_clear  data_restore
@@ -618,21 +619,16 @@ With an API key the panel calls `overlay_icons`, which writes
 entries). Each entry also carries the achievement's `displayName` and
 `description`; when the game has no `steam_settings\achievements.json`,
 `state::schema_entry` falls back to them, so the toast never shows the raw API
-name. `overlay_install` also writes `schemaPath` into `overlay.json` — the
-emulator's own `achievements.json` (a Unity repack keeps it under
-`_Data\Plugins\x86_64\steam_settings`), which the overlay reads first; the
-loader's parent is the fallback. At startup the overlay downloads missing
-images through WinINet into `load_dlls\icons\<apiname>.<ext>` with a signature
-check, a 1 MB cap and 8 s timeouts. `state::icon_for` tries the schema first and
-then the cache. Schema icon paths are untrusted: only a plain relative path that
-canonicalises inside `steam_settings` is used, while absolute paths, `..`
-components, drive prefixes and UNC paths are refused and logged once per
-distinct value (at most eight lines); the CDN cache is then the fallback. The
-watcher re-checks the manifest every ~5 s, so a sync during play is picked up
-without a restart. Without a key or offline the gray placeholder stays. The
-client toast skips its sound when the overlay is installed
-(`UnlockEvent.overlay`): the overlay plays the same file, so an unlock is heard
-once.
+name. `overlay_install` also seeds the manifest from the emulator's own schema
+(`images/<hash>.<ext>` → the CDN by AppID) and writes `schemaPath` into
+`overlay.json`; the manifest write is atomic. A nested emulator's relative
+schema icons resolve from the schema's folder, not the loader's parent. The
+icons are downloaded by `overlay/icons_prefetch.exe`, run by the plugin from
+the Steam process (`overlay_prefetch_icons`), so a game whose process cannot
+reach the CDN still gets toast art; the overlay keeps its own WinINet prefetch
+as the in-game fallback and retries missing icons once a minute. The panel
+re-syncs the manifest when the achievement list signature changes, and shows
+"cached N of M" from `overlay_status`.
 
 ## 8. Where the plugin hooks into Steam
 

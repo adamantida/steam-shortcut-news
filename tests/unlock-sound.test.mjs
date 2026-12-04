@@ -86,3 +86,47 @@ test("syncOverlayIcons keeps an entry with a title but no icon", async () => {
     assert.equal(payload.icons[0].name, "ACH_1");
     assert.equal(payload.icons[0].displayName, "One");
 });
+
+test("overlayIconSignature changes with the list and stays stable otherwise", () => {
+    const one = [{ apiname: "ACH_1", icon: "https://x/a.jpg", icongray: "", displayName: "One" }];
+    const two = [
+        { apiname: "ACH_1", icon: "https://x/a.jpg", icongray: "", displayName: "One" },
+        { apiname: "ACH_2", icon: "https://x/b.jpg", icongray: "", displayName: "Two" },
+    ];
+    const signature = overlay.overlayIconSignature(1, one);
+    assert.equal(overlay.overlayIconSignature(1, one), signature);
+    assert.notEqual(overlay.overlayIconSignature(2, one), signature);
+    assert.notEqual(overlay.overlayIconSignature(1, two), signature);
+    assert.notEqual(
+        overlay.overlayIconSignature(1, [{ ...one[0], displayName: "Renamed" }]),
+        signature,
+    );
+});
+
+test("prefetchOverlayIcons parses the helper counts", async () => {
+    resetCallables();
+    let seen = null;
+    setCallable("overlay_prefetch_icons", (args) => {
+        seen = args;
+        return JSON.stringify({
+            ok: true,
+            downloaded: 4,
+            failed: 1,
+            output: "icons: manifest=5 cached=0 downloaded=4 failed=1",
+        });
+    });
+    const result = await overlay.prefetchOverlayIcons("D:\\Games\\X\\X.exe");
+    assert.equal(result.ok, true);
+    assert.equal(result.downloaded, 4);
+    assert.equal(result.failed, 1);
+    assert.equal(JSON.parse(seen.payload).exePath, "D:\\Games\\X\\X.exe");
+});
+
+test("prefetchOverlayIcons answers a helper-missing reason", async () => {
+    resetCallables();
+    setCallable("overlay_prefetch_icons", () => JSON.stringify({ ok: false, reason: "helper-missing" }));
+    const result = await overlay.prefetchOverlayIcons("D:\\Games\\X\\X.exe");
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "helper-missing");
+});
+

@@ -42,7 +42,7 @@ const SAMPLES = {
     overlaySavesCopied: [4],
     overlayAchievementsFound: ["RUNE", 11],
     overlayAchievementsCopied: [11],
-    overlayIconsCount: [12],
+    overlayIconsCount: [12, 30],
     keyWorks: [42],
     clientReports: ["russian"],
     cardNewsTitle: ["Game"],

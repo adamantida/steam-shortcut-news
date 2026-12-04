@@ -1217,6 +1217,75 @@ function emulator_write_schema(payload)
     })
 end
 
+---Read and normalise the emulator's own achievement schema.
+---@param exe_dir string
+---@return table|nil { path, settingsDir, dllPath, mtime, achievements }, string|nil reason
+local function read_schema(exe_dir)
+    local dll_path = find_emulator_dll(exe_dir)
+    if not dll_path then
+        return nil, "no-emulator"
+    end
+    local dll_dir = path_dirname(dll_path) or exe_dir
+    local settings_dir = path_join(dll_dir, "steam_settings")
+    local schema_path = path_join(settings_dir, "achievements.json")
+    if not path_exists(schema_path) then
+        return nil, "no-schema"
+    end
+
+    local contents = read_text(schema_path)
+    if not contents or contents == "" then
+        return nil, "read-failed"
+    end
+    -- Notepad and some emulator versions save a UTF-8 BOM.
+    if string.sub(contents, 1, 3) == "\239\187\191" then
+        contents = string.sub(contents, 4)
+    end
+    local decoded_ok, decoded = pcall(json.decode, contents)
+    if not decoded_ok or type(decoded) ~= "table" or #decoded < 1 then
+        return nil, "parse-failed"
+    end
+    if #decoded > 500 then
+        return nil, "too-many"
+    end
+
+    local achievements = {}
+    for index = 1, #decoded do
+        local item = decoded[index]
+        if type(item) ~= "table" then
+            return nil, "invalid-schema"
+        end
+        local name = type(item.name) == "string" and string.gsub(item.name, "^%s*(.-)%s*$", "%1") or ""
+        if name == "" or #name > 256 then
+            return nil, "invalid-schema"
+        end
+        achievements[#achievements + 1] = {
+            name = name,
+            displayName = type(item.displayName) == "string" and item.displayName or name,
+            description = type(item.description) == "string" and item.description or "",
+            hidden = item.hidden == true or item.hidden == 1 or item.hidden == "1",
+            icon = type(item.icon) == "string" and item.icon or "",
+            icongray = type(item.icongray) == "string" and item.icongray or "",
+        }
+    end
+
+    local mtime = 0
+    if type(fs.last_write_time) == "function" then
+        local called, value = pcall(fs.last_write_time, schema_path)
+        local number = called and tonumber(value) or nil
+        if number and number > 0 then
+            mtime = number
+        end
+    end
+
+    return {
+        path = schema_path,
+        settingsDir = settings_dir,
+        dllPath = dll_path,
+        mtime = mtime,
+        achievements = achievements,
+    }
+end
+
 ---Read the emulator's own achievement schema (steam_settings/achievements.json)
 ---so the panel can show the list without a Steam API key or network. Read-only:
 ---the file is never created or changed here. The emulator DLL may sit next to
@@ -1240,75 +1309,27 @@ function read_local_schema(payload)
         return json.encode({ ok = false, reason = "exe-dir-missing" })
     end
 
-    local dll_path = find_emulator_dll(exe_dir)
-    if not dll_path then
-        return json.encode({ ok = false, reason = "no-emulator" })
-    end
-    local dll_dir = path_dirname(dll_path) or exe_dir
-    local settings_dir = path_join(dll_dir, "steam_settings")
-    local schema_path = path_join(settings_dir, "achievements.json")
-    if not path_exists(schema_path) then
-        return json.encode({
-            ok = false,
-            reason = "no-schema",
-            dllPath = dll_path,
-            settingsDir = settings_dir,
-        })
-    end
-
-    local contents = read_text(schema_path)
-    if not contents or contents == "" then
-        return json.encode({ ok = false, reason = "read-failed", path = schema_path })
-    end
-    -- Notepad and some emulator versions save a UTF-8 BOM.
-    if string.sub(contents, 1, 3) == "\239\187\191" then
-        contents = string.sub(contents, 4)
-    end
-    local decoded_ok, decoded = pcall(json.decode, contents)
-    if not decoded_ok or type(decoded) ~= "table" or #decoded < 1 then
-        return json.encode({ ok = false, reason = "parse-failed", path = schema_path })
-    end
-    if #decoded > 500 then
-        return json.encode({ ok = false, reason = "too-many", path = schema_path })
-    end
-
-    local achievements = {}
-    for index = 1, #decoded do
-        local item = decoded[index]
-        if type(item) ~= "table" then
-            return json.encode({ ok = false, reason = "invalid-schema", path = schema_path })
+    local schema, reason = read_schema(exe_dir)
+    if not schema then
+        local answer = { ok = false, reason = reason }
+        if reason == "no-schema" then
+            local dll_path = find_emulator_dll(exe_dir)
+            if dll_path then
+                answer.dllPath = dll_path
+                answer.settingsDir = path_join(path_dirname(dll_path) or exe_dir, "steam_settings")
+            end
         end
-        local name = type(item.name) == "string" and string.gsub(item.name, "^%s*(.-)%s*$", "%1") or ""
-        if name == "" or #name > 256 then
-            return json.encode({ ok = false, reason = "invalid-schema", path = schema_path })
-        end
-        achievements[#achievements + 1] = {
-            name = name,
-            displayName = type(item.displayName) == "string" and item.displayName or name,
-            description = type(item.description) == "string" and item.description or "",
-            hidden = item.hidden == true or item.hidden == 1 or item.hidden == "1",
-            icon = type(item.icon) == "string" and item.icon or "",
-            icongray = type(item.icongray) == "string" and item.icongray or "",
-        }
-    end
-
-    local mtime = 0
-    if type(fs.last_write_time) == "function" then
-        local called, value = pcall(fs.last_write_time, schema_path)
-        local number = called and tonumber(value) or nil
-        if number and number > 0 then
-            mtime = number
-        end
+        return json.encode(answer)
     end
 
     return json.encode({
         ok = true,
-        path = schema_path,
-        settingsDir = settings_dir,
-        dllPath = dll_path,
-        count = #achievements,
-        mtime = mtime,
-        achievements = achievements,
+        path = schema.path,
+        settingsDir = schema.settingsDir,
+        dllPath = schema.dllPath,
+        count = #schema.achievements,
+        mtime = schema.mtime,
+        achievements = schema.achievements,
     })
 end
 
@@ -1946,6 +1967,132 @@ local function manifest_text(value, limit)
     return text
 end
 
+---Write a manifest without ever leaving a half-written file for the overlay.
+---Windows refuses rename-over-existing, so the old file is parked first and
+---restored when the swap fails.
+---@param path string
+---@param text string
+---@return boolean
+local function write_manifest_atomic(path, text)
+    if type(path) ~= "string" or path == "" or type(text) ~= "string" then
+        return false
+    end
+    local temporary = path .. ".tmp"
+    if not write_text(temporary, text) then
+        return false
+    end
+    local old = path .. ".old"
+    pcall(os.remove, old)
+    if path_exists(path) then
+        local moved, moved_ok = pcall(os.rename, path, old)
+        if not moved or not moved_ok then
+            pcall(os.remove, temporary)
+            -- A virtual/read-only target can refuse the swap; a direct write
+            -- still leaves a complete file, just not atomically.
+            return write_text(path, text)
+        end
+    end
+    local renamed, renamed_ok = pcall(os.rename, temporary, path)
+    if not renamed or not renamed_ok then
+        if path_exists(old) then
+            pcall(os.rename, old, path)
+        end
+        pcall(os.remove, temporary)
+        return write_text(path, text)
+    end
+    pcall(os.remove, old)
+    return true
+end
+
+---Map a schema icon path (images/<hash>.jpg) onto the public Steam CDN.
+---@param value any
+---@param appid string|nil
+---@return string
+local function local_icon_url(value, appid)
+    if type(value) ~= "string" or type(appid) ~= "string" or appid == "" then
+        return ""
+    end
+    local text = string.gsub(value, "\\", "/")
+    local hash, extension = string.match(text, "^images/([0-9a-fA-F]+)%.([%a]+)$")
+    if not hash then
+        hash, extension = string.match(text, "^achievement_images/([0-9a-fA-F]+)%.([%a]+)$")
+    end
+    if not hash or #hash ~= 40 then
+        return ""
+    end
+    extension = string.lower(extension)
+    if extension ~= "jpg" and extension ~= "jpeg" and extension ~= "png" and extension ~= "webp" then
+        return ""
+    end
+    return "https://shared.fastly.steamstatic.com/community_assets/images/apps/"
+        .. appid
+        .. "/"
+        .. string.lower(hash)
+        .. "."
+        .. extension
+end
+
+---Build the icon manifest from the emulator's own schema.
+---@param exe_dir string
+---@param steam_appid string|nil
+---@return table|nil manifest, number count
+local function build_schema_manifest(exe_dir, steam_appid)
+    if type(steam_appid) ~= "string" or steam_appid == "" then
+        return nil, 0
+    end
+    local schema = read_schema(exe_dir)
+    if not schema then
+        return nil, 0
+    end
+    local icons = {}
+    local count = 0
+    for _, item in ipairs(schema.achievements) do
+        local icon = local_icon_url(item.icon, steam_appid)
+        local gray = local_icon_url(item.icongray, steam_appid)
+        local display = manifest_text(item.displayName, 200)
+        local description = manifest_text(item.description, 400)
+        if icon ~= "" or gray ~= "" or display ~= "" then
+            local entry = { icon = icon, gray = gray }
+            if display ~= "" then
+                entry.displayName = display
+            end
+            if description ~= "" then
+                entry.description = description
+            end
+            icons[item.name] = entry
+            count = count + 1
+        end
+    end
+    if count == 0 then
+        return nil, 0
+    end
+    return {
+        appid = steam_appid,
+        updated = os.time(),
+        icons = icons,
+    }, count
+end
+
+---Write the manifest from the local schema; the caller still owns the install.
+---@param exe_dir string
+---@param steam_appid string|nil
+---@param load_dir string
+---@return boolean, string|nil, number
+local function write_schema_manifest(exe_dir, steam_appid, load_dir)
+    local manifest, count = build_schema_manifest(exe_dir, steam_appid)
+    if not manifest then
+        return false, "no-schema", 0
+    end
+    if not ensure_directory(load_dir) then
+        return false, "mkdir-failed", 0
+    end
+    local path = overlay_icons_manifest_path(load_dir)
+    if not write_manifest_atomic(path, json.encode(manifest)) then
+        return false, "write-failed", 0
+    end
+    return true, path, count
+end
+
 ---Save the achievement icon URLs for the overlay. The overlay downloads and
 ---caches the images itself (binary-safe); this only writes the manifest.
 ---@param payload string JSON { exePath, steamAppId, appid?, icons = [{ name, icon, icongray, percent }] }
@@ -2004,11 +2151,63 @@ function overlay_icons(payload)
         updated = os.time(),
         icons = icons,
     }
-    if not write_text(manifest_path, json.encode(manifest)) then
+    if not write_manifest_atomic(manifest_path, json.encode(manifest)) then
         return json.encode({ ok = false, reason = "write-failed", path = manifest_path })
     end
 
     return json.encode({ ok = true, count = count, path = manifest_path })
+end
+
+---Download the manifest icons from the Steam/plugin process, not from the
+---game: a game process can be blocked by its firewall, and the player should
+---not have to launch it just to fill the cache.
+---@param payload string JSON { exePath: string }
+---@return string JSON
+function overlay_prefetch_icons(payload)
+    local request = decode_payload(payload)
+    if type(request) ~= "table" then
+        return json.encode({ ok = false, reason = "invalid-request" })
+    end
+    local _, _, load_dir, reason = overlay_target(request)
+    if not load_dir then
+        return json.encode({ ok = false, reason = reason })
+    end
+    local source = overlay_source_dir()
+    local helper = source and path_join(source, "icons_prefetch.exe") or nil
+    if not helper or not path_exists(helper) then
+        return json.encode({ ok = false, reason = "helper-missing" })
+    end
+    if not path_exists(overlay_icons_manifest_path(load_dir)) then
+        return json.encode({ ok = false, reason = "no-manifest" })
+    end
+
+    local command = '"' .. helper .. '" --module-dir "' .. load_dir .. '"'
+    local output = ""
+    local ran = false
+    if type(io.popen) == "function" then
+        local called, handle = pcall(io.popen, command)
+        if called and handle then
+            local read_ok, text = pcall(handle.read, handle, "*a")
+            pcall(handle.close, handle)
+            if read_ok and type(text) == "string" then
+                output = text
+                ran = true
+            end
+        end
+    end
+    if not ran then
+        local called, value = pcall(os.execute, command)
+        ran = called and value ~= nil and value ~= false
+    end
+
+    local downloaded = tonumber(string.match(output, "downloaded=(%d+)")) or 0
+    local failed = tonumber(string.match(output, "failed=(%d+)")) or 0
+    return json.encode({
+        ok = ran,
+        downloaded = downloaded,
+        failed = failed,
+        output = output,
+    })
 end
 
 ---Report whether the in-process overlay is installed for one game.
@@ -2033,6 +2232,21 @@ function overlay_status(payload)
     local loader, loader_reason = overlay_loader_kind(exe_dir, exe_path, gse)
     local loader_state = overlay_loader_state(exe_dir)
     local dll_present = path_exists(dll_path)
+
+    -- What the manifest promises, so the panel can say "3 of 30 saved" instead
+    -- of showing a bare count the player cannot interpret.
+    local icons_expected = 0
+    local manifest_updated = 0
+    local manifest_contents = read_text(overlay_icons_manifest_path(load_dir))
+    if manifest_contents then
+        local decoded_ok, decoded = pcall(json.decode, manifest_contents)
+        if decoded_ok and type(decoded) == "table" and type(decoded.icons) == "table" then
+            for _ in pairs(decoded.icons) do
+                icons_expected = icons_expected + 1
+            end
+            manifest_updated = tonumber(decoded.updated) or 0
+        end
+    end
 
     -- Older installs predate the registry. Adopt them silently so the sound
     -- library and the data panel know the game exists.
@@ -2062,6 +2276,8 @@ function overlay_status(payload)
         loaderConflict = loader_state.conflict,
         icons = {
             manifest = path_exists(overlay_icons_manifest_path(load_dir)),
+            expected = icons_expected,
+            updated = manifest_updated,
             count = count_icon_files(overlay_icons_dir(load_dir)),
             dir = overlay_icons_dir(load_dir),
         },
@@ -2151,6 +2367,14 @@ function overlay_install(payload)
         return json.encode({ ok = false, reason = "write-failed", path = config_path })
     end
 
+    -- The emulator's own schema can seed the icon manifest before the game
+    -- launches; the panel's API sync only runs when the game page is visited.
+    local manifest_ok, manifest_path, manifest_count = write_schema_manifest(
+        exe_dir,
+        request_appid({ appid = request.steamAppId }),
+        load_dir
+    )
+
     local appid = request_appid({ appid = request.appid })
     if not appid then
         appid = data.install_for_path(exe_path, load_dir)
@@ -2196,6 +2420,8 @@ function overlay_install(payload)
         config = config_path,
         gseExperimental = gse,
         gseOverlayDisabled = gse_overlay_disabled,
+        iconsManifest = manifest_ok and manifest_path or nil,
+        iconsCount = manifest_count,
         renderer = overlay_renderer(exe_dir),
     })
 end
@@ -3039,6 +3265,7 @@ return {
     overlay_remove = wrap_callable("overlay_remove", overlay_remove),
     overlay_test = wrap_callable("overlay_test", overlay_test),
     overlay_icons = wrap_callable("overlay_icons", overlay_icons),
+    overlay_prefetch_icons = wrap_callable("overlay_prefetch_icons", overlay_prefetch_icons),
     overlay_migrate_saves = wrap_callable("overlay_migrate_saves", overlay_migrate_saves),
     overlay_migrate_achievements = wrap_callable("overlay_migrate_achievements", overlay_migrate_achievements),
     overlay_refresh = overlay_refresh,

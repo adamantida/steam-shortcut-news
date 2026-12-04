@@ -91,6 +91,7 @@ jobs:
           New-Item -ItemType Directory -Force overlay-dist | Out-Null
           Copy-Item overlay/target/release/shortcut_news_overlay.dll overlay-dist/
           Copy-Item overlay/target/release/dxgi.dll overlay-dist/
+          Copy-Item overlay/target/release/icons_prefetch.exe overlay-dist/
           Copy-Item overlay/sounds overlay-dist/ -Recurse
 
       - name: Upload the overlay
@@ -243,7 +244,7 @@ jobs:
           cp -R backend "$package_root/"
           # The same tree install.ps1 copies: the whole .millennium folder.
           cp -R .millennium "$package_root/"
-          cp overlay-dist/shortcut_news_overlay.dll overlay-dist/dxgi.dll "$package_root/overlay/"
+          cp overlay-dist/shortcut_news_overlay.dll overlay-dist/dxgi.dll overlay-dist/icons_prefetch.exe "$package_root/overlay/"
           cp -R overlay-dist/sounds "$package_root/overlay/"
           # Zip the folder from build/package, so the archive contains steam-shortcut-news/ at its root.
           cd build/package
@@ -264,6 +265,7 @@ jobs:
             steam-shortcut-news/.millennium/Dist/index.js \
             steam-shortcut-news/overlay/shortcut_news_overlay.dll \
             steam-shortcut-news/overlay/dxgi.dll \
+            steam-shortcut-news/overlay/icons_prefetch.exe \
             steam-shortcut-news/overlay/sounds/default.wav \
             steam-shortcut-news/overlay/sounds/mathwave.wav \
             steam-shortcut-news/overlay/sounds/mathwave-2.wav

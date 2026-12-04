@@ -2688,6 +2688,8 @@ local function test_overlay_loader(report)
     local gse_exe = gse_game .. "\\GseGame.exe"
     local gse_ini = gse_game .. "\\steam_settings\\configs.overlay.ini"
 
+    local SCHEMA_JSON = '[{"name":"ACH_1","displayName":"One","icon":"images/0123456789abcdef0123456789abcdef01234567.jpg"}]'
+
     local function pe(magic)
         local header = "MZ" .. string.rep("\0", 0x3A) .. string.char(0x80, 0, 0, 0)
         header = header .. string.rep("\0", 0x80 - #header)
@@ -2708,6 +2710,7 @@ local function test_overlay_loader(report)
         [gse_game .. "\\steam_api64.dll"] = "MZ gse dll with load_dlls hook",
         [gse_ini] = "[OVERLAY::GENERAL]\nenable_experimental_overlay=1\n",
         [overlay_src .. "\\shortcut_news_overlay.dll"] = "overlay-dll",
+        [game .. "\\steam_settings\\achievements.json"] = SCHEMA_JSON,
         [overlay_src .. "\\notification.wav"] = "wav",
         [overlay_src .. "\\dxgi.dll"] = marker .. "-payload",
     }
@@ -2731,7 +2734,20 @@ local function test_overlay_loader(report)
                 return true
             end,
         }),
-        json = json_stub(),
+        json = json_stub({
+            decode = function(text)
+                if text == SCHEMA_JSON then
+                    return {
+                        {
+                            name = "ACH_1",
+                            displayName = "One",
+                            icon = "images/0123456789abcdef0123456789abcdef01234567.jpg",
+                        },
+                    }
+                end
+                return nil
+            end,
+        }),
         logger = quiet_logger(),
         millennium = { steam_path = function()
             return "C:/Steam"
@@ -2903,6 +2919,13 @@ local function test_overlay_loader(report)
             contains(files[load_dir .. "\\overlay.json"] or "", '"exe":"TestGame.exe"'),
             tostring(files[load_dir .. "\\overlay.json"])
         )
+        local seeded_manifest = files[load_dir .. "\\icons.json"] or ""
+        report(
+            "install seeds the icon manifest from the local schema",
+            contains(install, '"iconsCount":1')
+                and contains(seeded_manifest, "https://shared.fastly.steamstatic.com/community_assets/images/apps/2054970/0123456789abcdef0123456789abcdef01234567.jpg"),
+            tostring(install) .. " manifest=" .. seeded_manifest
+        )
         report(
             "install points the overlay at the emulator schema",
             contains(files[load_dir .. "\\overlay.json"] or "", '"schemaPath"')
@@ -2925,6 +2948,19 @@ local function test_overlay_loader(report)
             contains(lower_status, '"emulatorAppId":"2054971"')
                 and contains(lower_status, '"emulatorUser":"lower"'),
             lower_status
+        )
+
+        local status_with_icons = main.overlay_status({ exePath = exe })
+        report(
+            "overlay_status reports the manifest size and time",
+            contains(status_with_icons, '"expected":') and contains(status_with_icons, '"updated":'),
+            status_with_icons
+        )
+        local prefetch = main.overlay_prefetch_icons({ exePath = exe })
+        report(
+            "overlay_prefetch_icons refuses without the helper",
+            contains(prefetch, '"reason":"helper-missing"'),
+            prefetch
         )
 
         local removed = main.overlay_remove({ exePath = exe })
@@ -3364,7 +3400,7 @@ local function test_callable_contract(report)
     end
 
     local names = exported_names(main)
-    report("the returned table exports 26 frontend callables", #names == 26, tostring(#names))
+    report("the returned table exports 27 frontend callables", #names == 27, tostring(#names))
 
     for _, name in ipairs(names) do
         local called, answer = pcall(main[name], nil)
@@ -3574,7 +3610,7 @@ local function test_callable_contract(report)
     }
 
     local hostile_names = exported_names(hostile_main)
-    report("the raising world still exports 26 callables", #hostile_names == 26, tostring(#hostile_names))
+    report("the raising world still exports 27 callables", #hostile_names == 27, tostring(#hostile_names))
     for _, name in ipairs(hostile_names) do
         local called, answer = pcall(hostile_main[name], payloads[name])
         if name == "cache_clear" then
@@ -4670,7 +4706,7 @@ local function test_plugin_data(report, support)
             return nil
         end
         local manifest_path = join(game_b_load, "icons.json")
-        io_close_fails[manifest_path] = true
+        io_close_fails[manifest_path .. ".tmp"] = true
         local close_failed = answer(main.overlay_icons(encoded({
             exePath = game_b_exe,
             steamAppId = b_steam_appid,
@@ -4678,7 +4714,7 @@ local function test_plugin_data(report, support)
                 { name = "d", icon = "https://shared.fastly.steamstatic.com/d.jpg" },
             },
         })))
-        io_close_fails[manifest_path] = nil
+        io_close_fails[manifest_path .. ".tmp"] = nil
         utils.write_file = saved_write_file_for_close
         report(
             "overlay_icons reports a failed close",

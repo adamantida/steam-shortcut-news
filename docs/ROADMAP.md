@@ -5,7 +5,23 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.27
+## Current: 0.9.28
+
+0.9.28 makes the toast icons exist before the game starts. `overlay_install`
+seeds `icons.json` from the emulator's own schema (hash → Steam CDN) and writes
+it atomically; the panel re-syncs when the achievement list signature changes
+(side panel and full page), and a new `overlay/icons_prefetch.exe` helper
+downloads the art from the Steam process (`overlay_prefetch_icons`) instead of
+the game process. The overlay keeps its prefetch as a fallback and retries
+missing icons once a minute; a panic no longer leaves the in-flight flag stuck.
+Relative schema icons resolve from the schema's own folder, and the service
+section shows "cached N of M".
+
+The change was driven by Chef RPG: the game process failed all 30 downloads
+(`failed=30` in `overlay.log`) while the same URLs returned 200; the standalone
+helper downloaded 30/30.
+
+## Previous: 0.9.27
 
 0.9.27 fixes "Не удалось найти аккаунт Steam" for a valid Web API key. Newer
 Steam clients can write a valid `loginusers.vdf` without the `MostRecent "1"`

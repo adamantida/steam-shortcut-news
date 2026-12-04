@@ -705,6 +705,7 @@ foreach ($item in $items) {
 $overlaySource = Join-Path $SourceRoot 'overlay'
 $overlayDll = Join-Path $overlaySource 'shortcut_news_overlay.dll'
 $overlayLoader = Join-Path $overlaySource 'dxgi.dll'
+$overlayPrefetch = Join-Path $overlaySource 'icons_prefetch.exe'
 $overlaySounds = Join-Path $overlaySource 'sounds'
 $soundPresets = @(Get-ChildItem -LiteralPath $overlaySounds -Filter '*.wav' -File -ErrorAction SilentlyContinue)
 if (Test-Path -LiteralPath $overlayDll -PathType Leaf) {
@@ -720,6 +721,9 @@ if (Test-Path -LiteralPath $overlayDll -PathType Leaf) {
     }
     if (Test-Path -LiteralPath $overlayLoader -PathType Leaf) {
         Copy-InstallItem -From $overlayLoader -To $overlayStage -Label 'overlay\dxgi.dll' -Quiet
+        if (Test-Path -LiteralPath $overlayPrefetch -PathType Leaf) {
+            Copy-InstallItem -From $overlayPrefetch -To $overlayStage -Label 'overlay\icons_prefetch.exe' -Quiet
+        }
         if (-not $script:DryRunMode) {
             if ($soundPresets.Count -gt 0) {
                 Write-Host "  copied overlay (overlay DLL, dxgi loader and $($soundPresets.Count) sounds)"

@@ -200,7 +200,7 @@ export type UiStrings = {
     readonly overlayLoaderConflict: string;
     readonly overlayLoaderNot64: string;
     readonly overlayLoaderMissing: string;
-    readonly overlayIconsCount: (count: number) => string;
+    readonly overlayIconsCount: (count: number, expected: number) => string;
     readonly overlaySavesFound: (source: string, files: number) => string;
     readonly overlaySavesCopy: string;
     readonly overlaySavesCopied: (count: number) => string;
@@ -890,7 +890,8 @@ const EN: UiStrings = {
         "dxgi.dll already exists in the game folder (ReShade or another mod). Remove or rename it first; the plugin never overwrites it.",
     overlayLoaderNot64: "The overlay is 64-bit only and cannot load into a 32-bit game.",
     overlayLoaderMissing: "The plugin package is missing dxgi.dll; reinstall the plugin.",
-    overlayIconsCount: (count) => "Toast icons cached: " + String(count) + ".",
+    overlayIconsCount: (count, expected) =>
+        "Toast icons cached: " + String(count) + (expected > 0 ? " of " + String(expected) : "") + ".",
     overlaySavesFound: (source, files) =>
         source + " saves found: " + String(files) + " file(s). The game does not see them after switching to Goldberg.",
     overlaySavesCopy: "Copy saves",
@@ -1218,7 +1219,8 @@ const RU: UiStrings = {
         "В папке игры уже есть dxgi.dll (ReShade или другой мод). Удалите или переименуйте его: плагин никогда не перезаписывает чужой файл.",
     overlayLoaderNot64: "Оверлей 64-битный и не загрузится в 32-битную игру.",
     overlayLoaderMissing: "В пакете плагина нет dxgi.dll — переустановите плагин.",
-    overlayIconsCount: (count) => "Иконок для уведомлений сохранено: " + String(count) + ".",
+    overlayIconsCount: (count, expected) =>
+        "Иконок для уведомлений сохранено: " + String(count) + (expected > 0 ? " из " + String(expected) : "") + ".",
     overlaySavesFound: (source, files) =>
         "Найдены сохранения " + source + ": " + String(files) + " файл(ов). После перехода на Goldberg игра их не видит.",
     overlaySavesCopy: "Скопировать сохранения",

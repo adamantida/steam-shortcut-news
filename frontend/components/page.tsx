@@ -7,6 +7,7 @@ import type { ApiFailure } from "../core/errors";
 import { getShortcutExe, getShortcuts, type ShortcutInfo } from "../core/library";
 import { describeManualCheck, type ManualCheck } from "../core/manual-match";
 import { loadSeen, markSeen, newestEntry, unreadGids, type SeenEntry } from "../core/news-seen";
+import { overlayIconSignature, overlayStatus, prefetchOverlayIcons, syncOverlayIcons } from "../core/overlay";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { patchNoteToNewsItem, type PatchNote } from "../core/rss";
 import { takeSelection, takeTab } from "../core/selection";
@@ -372,6 +373,7 @@ export function ShortcutNewsPage(): JSX.Element {
     const patchNotesToken = useRef(0);
     const versionToken = useRef(0);
     const achievementsToken = useRef(0);
+    const pageIconsRef = useRef<string>("");
 
     const selectedShortcut = useMemo(
         () => (shortcuts === null ? null : shortcuts.find((shortcut) => shortcut.appid === selected) ?? null),
@@ -702,6 +704,43 @@ export function ShortcutNewsPage(): JSX.Element {
         config.readEmulatorStores,
         achievementsRefresh,
     ]);
+
+    // The full page is a separate route: sync the icon manifest here too, so a
+    // player who never opens the game page still gets toast art, and download
+    // it from the Steam process instead of waiting for the game to start.
+    useEffect(() => {
+        if (currentMappingAppid === null || currentMappingSteamAppId === null || !achievementView) {
+            return;
+        }
+        if (achievementView.achievements.length === 0) {
+            return;
+        }
+        const exe = getShortcutExe(currentMappingAppid);
+        if (!exe) {
+            return;
+        }
+        const signature = overlayIconSignature(currentMappingAppid, achievementView.achievements);
+        if (pageIconsRef.current === signature) {
+            return;
+        }
+        pageIconsRef.current = signature;
+        let cancelled = false;
+        void (async () => {
+            const status = await overlayStatus(exe, currentMappingSteamAppId);
+            if (cancelled || !status?.installed) {
+                return;
+            }
+            const result = await syncOverlayIcons(exe, currentMappingSteamAppId, achievementView.achievements);
+            if (cancelled || !result.ok) {
+                pageIconsRef.current = "";
+                return;
+            }
+            await prefetchOverlayIcons(exe);
+        })();
+        return (): void => {
+            cancelled = true;
+        };
+    }, [currentMappingAppid, currentMappingSteamAppId, achievementView]);
 
     // #21: the empty and unknown branches render actionNotice, so a rescan always answers.
     const rescan = useCallback(() => {

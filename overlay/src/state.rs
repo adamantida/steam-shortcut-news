@@ -397,8 +397,15 @@ fn log_rejected_icon(icon: &str) {
 
 pub fn icon_path(icon: &str) -> Option<PathBuf> {
     let module_dir = module_dir()?;
-    let settings = module_dir.parent()?;
-    icon_path_in(settings, icon)
+    let config = config();
+    // A nested emulator keeps the schema under _Data\Plugins\x86_64; its
+    // relative icon paths are relative to that folder, not to the loader.
+    let schema = schema_path_for(&module_dir, &config.schema_path);
+    let settings = schema
+        .parent()
+        .map(|path| path.to_path_buf())
+        .or_else(|| module_dir.parent().map(|path| path.to_path_buf()))?;
+    icon_path_in(&settings, icon)
 }
 
 /// The icon for one achievement: the emulator schema first, then the cache the
