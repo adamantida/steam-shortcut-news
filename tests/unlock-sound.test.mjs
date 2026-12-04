@@ -110,7 +110,7 @@ test("storeOverlayIcons parses the backend counts", async () => {
         seen = args;
         return JSON.stringify({ ok: true, stored: 4, skipped: 1, failed: 1 });
     });
-    const result = await overlay.storeOverlayIcons("D:\\Games\\X\\X.exe", [
+    const result = await overlay.storeOverlayIcons("D:\\Games\\X\\X.exe", 4348910, [
         { name: "ACH_1", data: "iVBORw0KGgo=" },
     ]);
     assert.equal(result.ok, true);
@@ -118,6 +118,7 @@ test("storeOverlayIcons parses the backend counts", async () => {
     assert.equal(result.skipped, 1);
     assert.equal(result.failed, 1);
     const payload = JSON.parse(seen.payload);
+    assert.equal(payload.steamAppId, 4348910);
     assert.equal(payload.icons[0].name, "ACH_1");
 });
 
@@ -142,7 +143,7 @@ test("cacheOverlayIcons fetches only missing names in batches of five", async ()
         }));
         const missing = achievements.map((item) => item.apiname);
         missing.push("NOT_IN_LIST");
-        const stored = await overlay.cacheOverlayIcons("D:\\Games\\X\\X.exe", achievements, missing);
+        const stored = await overlay.cacheOverlayIcons("D:\\Games\\X\\X.exe", 4348910, achievements, missing);
         assert.equal(stored, 7);
         assert.deepEqual(calls, [["ACH_0", "ACH_1", "ACH_2", "ACH_3", "ACH_4"], ["ACH_5", "ACH_6"]]);
     } finally {
@@ -160,7 +161,7 @@ test("cacheOverlayIcons skips a fetch that returns no bytes", async () => {
     const savedFetch = globalThis.fetch;
     globalThis.fetch = async () => ({ ok: false, arrayBuffer: async () => new ArrayBuffer(0) });
     try {
-        const stored = await overlay.cacheOverlayIcons("D:\\Games\\X\\X.exe", [
+        const stored = await overlay.cacheOverlayIcons("D:\\Games\\X\\X.exe", 4348910, [
             { apiname: "ACH_1", icon: "https://shared.fastly.steamstatic.com/1.jpg", icongray: "", displayName: "One", description: "" },
         ], ["ACH_1"]);
         assert.equal(stored, 0);

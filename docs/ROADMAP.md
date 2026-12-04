@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.30
+## Current: 0.9.31
+
+0.9.31 fixes the cross-game icon mix 0.9.30 could produce. The page and side
+panel now track which game the loaded achievement view belongs to and sync only
+when it matches the current mapping; `overlay_store_icons` rejects a payload
+whose `steamAppId` differs from the manifest's `appid`; the status counts only
+the manifest's names; and a new manifest prunes cached images it does not list.
+The service card can no longer show "43 of 30", and the previous game's art is
+removed on the next sync.
+
+## Previous: 0.9.30
 
 0.9.30 removes the `icons_prefetch.exe` helper and the console window it
 spawned. The Steam page and the side panel now fetch the manifest's missing

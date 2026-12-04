@@ -582,8 +582,10 @@ export function AchievementsSidePanel(): JSX.Element | null {
     const configRef = useRef(config);
     configRef.current = config;
     const loadKey = achievementsLoadKey({ appid, steamAppId, refresh, config });
+    const viewOwnerRef = useRef<string>("");
 
     useEffect(() => {
+        viewOwnerRef.current = "";
         if (appid === null || !isShortcut(appid)) {
             setView(null);
             setLoading(false);
@@ -621,6 +623,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 const loaded = await loadAchievementsFor(steamAppId, configRef.current, appid, getShortcutExe(appid));
                 if (!cancelled) {
                     setView(loaded);
+                    viewOwnerRef.current = String(appid) + ":" + String(steamAppId);
                     setLoading(false);
                 }
             } catch {
@@ -934,6 +937,9 @@ export function AchievementsSidePanel(): JSX.Element | null {
         if (!overlayState?.installed || !view || view.achievements.length === 0) {
             return;
         }
+        if (viewOwnerRef.current !== String(appid) + ":" + String(steamAppId)) {
+            return;
+        }
         const signature = overlayIconSignature(appid, view.achievements);
         if (iconsSyncRef.current === signature) {
             return;
@@ -950,7 +956,7 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 return;
             }
             if (before?.icons?.missing?.length) {
-                await cacheOverlayIcons(overlayExe, view.achievements, before.icons.missing);
+                await cacheOverlayIcons(overlayExe, steamAppId, view.achievements, before.icons.missing);
                 if (!stillOn(appid, currentAppId())) {
                     return;
                 }

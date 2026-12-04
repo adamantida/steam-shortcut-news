@@ -423,6 +423,7 @@ export type OverlayStoreResult = {
 /** Send icon bytes the Steam page fetched to the backend cache. */
 export async function storeOverlayIcons(
     exePath: string,
+    steamAppId: number,
     icons: Array<{ name: string; data: string }>,
 ): Promise<OverlayStoreResult> {
     if (!exePath || icons.length === 0) {
@@ -430,7 +431,9 @@ export async function storeOverlayIcons(
     }
     try {
         const answer = parseObject(
-            await Promise.resolve(overlay_store_icons({ payload: JSON.stringify({ exePath, icons }) })),
+            await Promise.resolve(
+                overlay_store_icons({ payload: JSON.stringify({ exePath, steamAppId, icons }) }),
+            ),
         );
         if (!answer) {
             return { ok: false, stored: 0, skipped: 0, failed: icons.length };
@@ -510,6 +513,7 @@ async function fetchIconBase64(url: string): Promise<string | null> {
  */
 export async function cacheOverlayIcons(
     exePath: string,
+    steamAppId: number,
     achievements: OverlayIconSource[],
     missing: string[],
 ): Promise<number> {
@@ -531,12 +535,12 @@ export async function cacheOverlayIcons(
         }
         pending.push({ name, data });
         if (pending.length >= 5) {
-            const result = await storeOverlayIcons(exePath, pending.splice(0));
+            const result = await storeOverlayIcons(exePath, steamAppId, pending.splice(0));
             stored += result.stored;
         }
     }
     if (pending.length > 0) {
-        const result = await storeOverlayIcons(exePath, pending);
+        const result = await storeOverlayIcons(exePath, steamAppId, pending);
         stored += result.stored;
     }
     return stored;

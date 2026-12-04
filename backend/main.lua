@@ -1917,6 +1917,55 @@ local function count_icon_files(dir)
     return count
 end
 
+---Remove cached images the manifest no longer lists, so a game switch cannot
+---leave the previous game's art in this cache.
+---@param load_dir string
+---@param icons table
+local function prune_icons(load_dir, icons)
+    local dir = overlay_icons_dir(load_dir)
+    if not path_exists(dir) then
+        return
+    end
+    local lister = nil
+    if type(fs.list) == "function" then
+        lister = fs.list
+    elseif type(fs.list_recursive) == "function" then
+        lister = fs.list_recursive
+    end
+    if not lister then
+        return
+    end
+    local called, entries = pcall(lister, dir)
+    if not called or type(entries) ~= "table" then
+        return
+    end
+    local names = {}
+    for name in pairs(icons or {}) do
+        names[name] = true
+    end
+    for _, entry in ipairs(entries) do
+        local path = type(entry) == "table" and entry.path or entry
+        local is_file = type(entry) ~= "table" or entry.is_file ~= false
+        if is_file and type(path) == "string" and path ~= "" then
+            local base = path_dirname(path) == dir and path or path_join(dir, path)
+            local file_name = path_basename(base)
+            local name = file_name and string.match(file_name, "^(.+)%.([%a]+)$") or nil
+            local extension = file_name and string.match(file_name, "%.([%a]+)$") or nil
+            if name and extension then
+                extension = string.lower(extension)
+                local image = extension == "png"
+                    or extension == "jpg"
+                    or extension == "jpeg"
+                    or extension == "webp"
+                    or extension == "gif"
+                if (image or extension == "tmp") and not names[name] then
+                    delete_file(base)
+                end
+            end
+        end
+    end
+end
+
 ---Live installs as a stable list, so the refresh does not depend on pairs()
 ---order.
 ---@return table[]
@@ -2154,6 +2203,7 @@ function overlay_icons(payload)
     if not write_manifest_atomic(manifest_path, json.encode(manifest)) then
         return json.encode({ ok = false, reason = "write-failed", path = manifest_path })
     end
+    prune_icons(load_dir, icons)
 
     return json.encode({ ok = true, count = count, path = manifest_path })
 end
@@ -2218,6 +2268,21 @@ function overlay_store_icons(payload)
         return json.encode({ ok = false, reason = "mkdir-failed" })
     end
 
+    -- A page that switched games can still hold the previous game's list for
+    -- one render; the manifest's appid is the cheap cross-check.
+    local manifest_appid = ""
+    local manifest_contents = read_text(overlay_icons_manifest_path(load_dir))
+    if manifest_contents then
+        local decoded_ok, decoded = pcall(json.decode, manifest_contents)
+        if decoded_ok and type(decoded) == "table" and type(decoded.appid) == "string" then
+            manifest_appid = decoded.appid
+        end
+    end
+    local request_appid = request_appid({ appid = request.steamAppId }) or ""
+    if manifest_appid ~= "" and request_appid ~= "" and manifest_appid ~= request_appid then
+        return json.encode({ ok = false, reason = "appid-mismatch" })
+    end
+
     local stored, skipped, failed = 0, 0, 0
     local seen = {}
     for index = 1, #request.icons do
@@ -2277,6 +2342,8 @@ function overlay_status(payload)
     -- What the manifest promises, so the panel can say "3 of 30 saved" instead
     -- of showing a bare count the player cannot interpret.
     local icons_expected = 0
+    local icons_cached = 0
+    local icons_manifest_ok = false
     local manifest_updated = 0
     local icons_missing = {}
     local icons_dir = overlay_icons_dir(load_dir)
@@ -2284,6 +2351,7 @@ function overlay_status(payload)
     if manifest_contents then
         local decoded_ok, decoded = pcall(json.decode, manifest_contents)
         if decoded_ok and type(decoded) == "table" and type(decoded.icons) == "table" then
+            icons_manifest_ok = true
             for name in pairs(decoded.icons) do
                 icons_expected = icons_expected + 1
                 if type(name) == "string" and #name <= 96 then
@@ -2294,7 +2362,9 @@ function overlay_status(payload)
                             break
                         end
                     end
-                    if not found then
+                    if found then
+                        icons_cached = icons_cached + 1
+                    else
                         icons_missing[#icons_missing + 1] = name
                     end
                 end
@@ -2334,7 +2404,7 @@ function overlay_status(payload)
             expected = icons_expected,
             updated = manifest_updated,
             missing = icons_missing,
-            count = count_icon_files(icons_dir),
+            count = icons_manifest_ok and icons_cached or count_icon_files(icons_dir),
             dir = icons_dir,
         },
         saves = overlay_saves(steam_appid, emulator.kind),

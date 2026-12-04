@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.30 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.31 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -374,9 +374,12 @@ When reviewing (yours or a subagent's) diff:
   Steam page (CEF cache, `fetch` with a canvas fallback) and send the bytes to
   `overlay_store_icons`; the backend checks the name, magic bytes and 1 MB cap
   and writes `load_dlls\icons\` atomically. No external process is spawned, so
-  no console window appears. The overlay's own prefetch stays as the fallback
-  and retries missing icons once a minute; the in-flight flag resets even on a
-  panic.
+  no console window appears. A view loaded for another game is never synced
+  (the page/panel keep a view-owner key), the backend rejects a payload whose
+  `steamAppId` differs from the manifest's `appid`, and a new manifest prunes
+  cached images it does not list. The overlay's own prefetch stays as the
+  fallback and retries missing icons once a minute; the in-flight flag resets
+  even on a panic.
 - Schema icon paths are untrusted: only a plain relative path that canonicalises
   inside `steam_settings` is used; absolute, `..`, drive and UNC paths are
   refused (one log line per distinct value, max 8) and the CDN cache is the

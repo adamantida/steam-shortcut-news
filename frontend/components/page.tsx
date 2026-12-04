@@ -374,6 +374,7 @@ export function ShortcutNewsPage(): JSX.Element {
     const versionToken = useRef(0);
     const achievementsToken = useRef(0);
     const pageIconsRef = useRef<string>("");
+    const viewOwnerRef = useRef<string>("");
 
     const selectedShortcut = useMemo(
         () => (shortcuts === null ? null : shortcuts.find((shortcut) => shortcut.appid === selected) ?? null),
@@ -654,6 +655,7 @@ export function ShortcutNewsPage(): JSX.Element {
         achievementsToken.current += 1;
         const token = achievementsToken.current;
 
+        viewOwnerRef.current = "";
         setAchievementView(null);
         setAchievementGameId(null);
         setAchievementsLoading(false);
@@ -682,6 +684,7 @@ export function ShortcutNewsPage(): JSX.Element {
                     return;
                 }
                 setAchievementView(view);
+                viewOwnerRef.current = String(currentMappingAppid) + ":" + String(currentMappingSteamAppId);
             } catch {
                 if (token === achievementsToken.current) {
                     setActionNotice(ui.achievementsLoadFailedNotice);
@@ -715,6 +718,9 @@ export function ShortcutNewsPage(): JSX.Element {
         if (achievementView.achievements.length === 0) {
             return;
         }
+        if (viewOwnerRef.current !== String(currentMappingAppid) + ":" + String(currentMappingSteamAppId)) {
+            return;
+        }
         const exe = getShortcutExe(currentMappingAppid);
         if (!exe) {
             return;
@@ -739,7 +745,7 @@ export function ShortcutNewsPage(): JSX.Element {
             if (cancelled || !afterSync?.icons?.missing?.length) {
                 return;
             }
-            await cacheOverlayIcons(exe, achievementView.achievements, afterSync.icons.missing);
+            await cacheOverlayIcons(exe, currentMappingSteamAppId, achievementView.achievements, afterSync.icons.missing);
         })();
         return (): void => {
             cancelled = true;

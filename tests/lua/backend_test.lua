@@ -2745,6 +2745,12 @@ local function test_overlay_loader(report)
                         },
                     }
                 end
+                if type(text) == "string" and string.find(text, '"appid"', 1, true) then
+                    return {
+                        appid = string.match(text, '"appid":"([%d]+)"'),
+                        icons = {},
+                    }
+                end
                 return nil
             end,
         }),
@@ -2974,6 +2980,16 @@ local function test_overlay_loader(report)
                 and contains(stored, '"failed":2')
                 and files[load_dir .. "\\icons\\ACH_1.png"] == png,
             tostring(stored) .. " icon=" .. tostring(files[load_dir .. "\\icons\\ACH_1.png"])
+        )
+        local mismatch = main.overlay_store_icons({
+            exePath = exe,
+            steamAppId = "999",
+            icons = { { name = "ACH_3", data = "iVBORw0KGgo=" } },
+        })
+        report(
+            "overlay_store_icons refuses a manifest from another appid",
+            contains(mismatch, '"reason":"appid-mismatch"'),
+            mismatch
         )
 
         local removed = main.overlay_remove({ exePath = exe })
@@ -3330,9 +3346,14 @@ local function test_overlay_icons(report)
         local status = main.overlay_status({ exePath = exe })
         report("status reports the manifest", contains(status, '"manifest":true'), status)
         report(
-            "status counts the cached icons with the flat listing",
-            contains(status, '"count":2') and flat_list_calls == flat_before + 1 and recursive_list_calls == recursive_before,
+            "status counts only the manifest's icons",
+            contains(status, '"count":0') and flat_list_calls == flat_before + 1 and recursive_list_calls == recursive_before,
             status .. " flat=" .. (flat_list_calls - flat_before) .. " recursive=" .. (recursive_list_calls - recursive_before)
+        )
+        report(
+            "a new manifest prunes the previous game's cached images",
+            files[first] == nil and files[second] == nil,
+            "old icons left: " .. tostring(files[first]) .. "," .. tostring(files[second])
         )
 
         -- Older clients without fs.list still count through list_recursive.
@@ -3342,7 +3363,7 @@ local function test_overlay_icons(report)
         virtual_fs.list = saved_list
         report(
             "status falls back to the recursive listing without fs.list",
-            contains(fallback, '"count":2') and recursive_list_calls > recursive_before,
+            contains(fallback, '"count":0') and recursive_list_calls > recursive_before,
             fallback
         )
 
