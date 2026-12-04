@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.31 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.32 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -403,6 +403,13 @@ When reviewing (yours or a subagent's) diff:
   `overlay.json` (the emulator's settings dir, e.g.
   `_Data\Plugins\x86_64\steam_settings\achievements.json`); the overlay reads it
   first and falls back to the loader's parent.
+- The first successful read of an emulator store is not automatically history:
+  entries inside the freshness window (10 min overlay, 15 min client) and
+  entries of a store that did not exist at watch start stay fresh and toast;
+  older entries become the baseline. This is what makes the first GSE/RUNE
+  unlock visible when that unlock created the store file. A store that appears
+  later is detected by `absent`/`startedEmpty`; entries without a timestamp are
+  news only for such a new store.
 
 **Millennium / Steam**
 

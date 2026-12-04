@@ -171,3 +171,22 @@ test("cacheOverlayIcons skips a fetch that returns no bytes", async () => {
     }
 });
 
+
+test("primeUnlockBaseline keeps a new store's first unlock fresh", () => {
+    const now = 1000;
+    const earned = {
+        first: { earned: true, time: now },
+        old: { earned: true, time: now - 3600 },
+        unknown: { earned: true, time: 0 },
+    };
+    assert.deepEqual([...unlocks.primeUnlockBaseline(earned, true, now, 600)].sort(), ["old"]);
+    assert.deepEqual(
+        [...unlocks.primeUnlockBaseline(earned, false, now, 600)].sort(),
+        ["old", "unknown"],
+    );
+    const previous = unlocks.primeUnlockBaseline(earned, true, now, 600);
+    assert.deepEqual(
+        unlocks.newEarnedNames(previous, new Set(["first", "old", "unknown"])).sort(),
+        ["first", "unknown"],
+    );
+});

@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.31
+## Current: 0.9.32
+
+0.9.32 stops the first unlock from being swallowed. GSE creates
+`achievements.json` with the first unlock; both watchers treated the first
+successful read as history, so the first achievement became the baseline and
+only the second toasted. The overlay and the client watcher now keep recent
+entries (inside the 10/15-minute freshness window) and a store that appeared
+during the session fresh, so the first unlock goes through the normal diff;
+older entries still become the baseline. Rust 68/0, Node 319/319, Lua 453/0.
+
+## Previous: 0.9.31
 
 0.9.31 fixes the cross-game icon mix 0.9.30 could produce. The page and side
 panel now track which game the loaded achievement view belongs to and sync only

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.31-e4a74a?style=flat-square" alt="Release 0.9.31"></a>
+  <a href="https://github.com/adamantida/steam-shortcut-news/releases"><img src="https://img.shields.io/badge/release-0.9.32-e4a74a?style=flat-square" alt="Release 0.9.32"></a>
   <a href="https://github.com/adamantida/steam-shortcut-news/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-e4a74a?style=flat-square" alt="License MIT"></a>
   <img src="https://img.shields.io/badge/platform-Windows-141414?style=flat-square" alt="Platform Windows">
   <img src="https://img.shields.io/badge/Millennium-3.x-8f8f8f?style=flat-square" alt="Millennium 3.x">
@@ -22,7 +22,7 @@ A shortcut added with "Add a Non-Steam Game" gets a tile and a dashed box where 
 - **A full page that feels like a store page.** A searchable shortcut sidebar, a hero header with the game's Steam art, cover, AppID and live achievement stats, segmented tabs, and one panel for news, updates and achievements. The full list groups earned and locked, filters, sorts and searches; rare rows glow gold with an animated border and a hover shimmer.
 - **Achievements, honestly.** A missing key, a private profile or a game that is not owned is shown as what it is; the plugin never invents a progress bar.
 - **Local emulator progress.** When the copy runs on GSE, Goldberg, RUNE, CODEX or OnlineFix, the plugin reads that store and shows read-only progress with a "local, not Steam" badge. It only uses a store that actually has entries for this game.
-- **Toasts that follow you into the game.** The bundled Rust overlay hooks `Present` in D3D11 and D3D12 games and draws a Steam-style popup with real achievement art from the Steam CDN. Vulkan games keep the client toast until the 0.10.0 layer.
+- **Toasts that follow you into the game.** The bundled Rust overlay hooks `Present` in D3D11 and D3D12 games and draws a Steam-style popup with real achievement art from the Steam CDN. Vulkan games keep the client toast until the 0.10.0 layer. Первое достижение тоже приходит уведомлением: если эмулятор создаёт стор при первом анлоке, запись считается новой, а не историей.
 - **Repair and migration, with consent.** If the emulator has saves but no achievement list, the panel offers to create `steam_settings\achievements.json`. Moving from RUNE, CODEX or GSE to Goldberg offers to copy saves and merge unlocks. Every write is explained first; migrations back up every overwritten file. `steam_api64.dll` and saves are never touched. A sibling folder must prove it owns the emulator DLL (`steam_emu.ini` or `steam_settings`); a bare `steam_api64.dll` in another library folder is reported as no emulator instead of being repaired.
 - **Verified matching.** Manual AppID first, then an exact match among owned games, then a store search that is checked against the store's own app details before it is trusted. A manual AppID shows the matched name, header art and AppID before saving, with a one-click "that is not my game" that keeps the editor open.
 

@@ -50,6 +50,9 @@ fn watch_loop(module_dir: Option<PathBuf>) {
     ));
     let mut baselines: HashMap<String, HashSet<String>> = HashMap::new();
     let mut primed: HashSet<String> = HashSet::new();
+    // AppIDs whose store did not exist when the watcher first looked. A store
+    // created later belongs to the session: its entries are news, not history.
+    let mut absent: HashSet<String> = HashSet::new();
     let mut recently_shown: HashMap<String, u64> = HashMap::new();
     let mut chosen: HashMap<String, PathBuf> = HashMap::new();
     let mut last_test_seq = config.test_seq;
@@ -137,7 +140,10 @@ fn watch_loop(module_dir: Option<PathBuf>) {
         let now = unix_now();
         let mut shown = false;
         for id in ids {
-            let Some(path) = save_path(&id) else { continue };
+            let Some(path) = save_path(&id) else {
+                absent.insert(id.clone());
+                continue;
+            };
             if chosen.get(&id) != Some(&path) {
                 crate::log::write(&format!("watch: store {} -> {}", id, path.display()));
                 chosen.insert(id.clone(), path.clone());
@@ -161,10 +167,21 @@ fn watch_loop(module_dir: Option<PathBuf>) {
             }
 
             if !primed.contains(&id) {
-                crate::log::write(&format!("watch: primed {} earned={}", id, earned.len()));
-                baselines.insert(id.clone(), earned);
+                let store_was_absent = absent.contains(&id);
+                let baseline = first_baseline(&earned, &times, store_was_absent, now, FRESH_SECONDS);
+                let fresh = earned.len() - baseline.len();
+                crate::log::write(&format!(
+                    "watch: primed {} earned={} history={} fresh={}",
+                    id,
+                    earned.len(),
+                    baseline.len(),
+                    fresh
+                ));
+                baselines.insert(id.clone(), baseline);
                 primed.insert(id.clone());
-                continue;
+                absent.remove(&id);
+                // Recent entries and a store that appeared mid-session are news:
+                // fall through to the diff so the first unlock is not swallowed.
             }
 
             let previous = baselines.get(&id).cloned().unwrap_or_default();
@@ -222,6 +239,30 @@ fn watch_loop(module_dir: Option<PathBuf>) {
 
 fn watch_ids(config: &Config) -> Vec<String> {
     config.watch_ids()
+}
+
+/// The baseline for the first successful read of a store: only entries that
+/// are already history. A recent unlock, or any entry of a store that did not
+/// exist when the watcher started, stays fresh so the normal diff toasts it.
+/// This is what makes the first GSE/RUNE unlock visible when that unlock is
+/// what created the store file.
+fn first_baseline(
+    earned: &HashSet<String>,
+    times: &HashMap<String, u64>,
+    store_was_absent: bool,
+    now: u64,
+    fresh_seconds: u64,
+) -> HashSet<String> {
+    let mut baseline = HashSet::new();
+    for name in earned {
+        let time = times.get(name).copied().unwrap_or(0);
+        let recent = time > 0 && time <= now && now - time <= fresh_seconds;
+        let unknown_new = time == 0 && store_was_absent;
+        if !recent && !unknown_new {
+            baseline.insert(name.clone());
+        }
+    }
+    baseline
 }
 
 /// Split the newly earned names into the ones to show now and a baseline that
@@ -287,8 +328,8 @@ fn pick_newest(candidates: Vec<(SystemTime, PathBuf)>) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_newest, resolve_sound, selected_sound, take_fresh};
-    use std::collections::HashSet;
+    use super::{first_baseline, pick_newest, resolve_sound, selected_sound, take_fresh};
+    use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
@@ -339,6 +380,35 @@ mod tests {
         std::fs::remove_file(sounds.join("default.wav")).unwrap();
         assert_eq!(resolve_sound(&root), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_recent_first_unlock_is_not_history() {
+        let earned: HashSet<String> = ["first".to_string()].into_iter().collect();
+        let times = HashMap::from([("first".to_string(), 1_000u64)]);
+        let baseline = first_baseline(&earned, &times, true, 1_000, 600);
+        assert!(baseline.is_empty(), "the unlock that created the store is fresh");
+        let (fresh, _, dropped) = take_fresh(&baseline, earned, 5);
+        assert_eq!(fresh, vec!["first".to_string()]);
+        assert_eq!(dropped, 0);
+    }
+
+    #[test]
+    fn an_old_store_is_history_on_the_first_read() {
+        let earned: HashSet<String> = ["old".to_string()].into_iter().collect();
+        let times = HashMap::from([("old".to_string(), 100u64)]);
+        let baseline = first_baseline(&earned, &times, false, 10_000, 600);
+        assert_eq!(baseline.len(), 1);
+        let (fresh, _, _) = take_fresh(&baseline, earned, 5);
+        assert!(fresh.is_empty());
+    }
+
+    #[test]
+    fn an_unknown_time_is_new_only_for_a_new_store() {
+        let earned: HashSet<String> = ["zero".to_string()].into_iter().collect();
+        let times = HashMap::from([("zero".to_string(), 0u64)]);
+        assert!(first_baseline(&earned, &times, true, 10_000, 600).is_empty());
+        assert_eq!(first_baseline(&earned, &times, false, 10_000, 600).len(), 1);
     }
 
     #[test]

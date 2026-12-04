@@ -431,6 +431,17 @@ never marks a toast rare. Everything is drawn inside the card clip, so the effec
 cannot escape the card. The demo's test toast is created rare on purpose, so the
 rays are visible without a game.
 
+### First unlock
+
+GSE (and the RUNE/CODEX family) creates `achievements.json` with the first
+unlock, so the first successful read already contains it. Both watchers
+therefore treat that read as history only for entries that are already old: an
+entry whose `earned_time` is inside the freshness window (10 min overlay,
+15 min client) stays fresh and goes through the normal diff, and a store that
+did not exist at watch start marks all its entries (including `time=0`) as
+news. Without this rule the first unlock became the baseline and only the
+second one toasted.
+
 Verify on the demo binaries, not in a game: copy the built DLL into `build/demo`,
 start `overlay_demo.exe build/demo` (D3D11) or `dx12_demo.exe build/demo`
 (D3D12), and capture a burst around the test toast (12 s / 8 s after start, then

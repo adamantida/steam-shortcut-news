@@ -83,6 +83,32 @@ export function emitUnlock(event: UnlockEvent): void {
     return result;
 }
 
+/**
+ * The history baseline for the first snapshot. Recent unlocks (and any entry of
+ * a store that did not exist when the watcher started) stay fresh, so the first
+ * unlock is not swallowed when the store file is created by that unlock.
+ */
+export function primeUnlockBaseline(
+    earned: EmulatorProgress["earned"] | null | undefined,
+    storeWasAbsent: boolean,
+    now: number,
+    freshWindow: number,
+): Set<string> {
+    const baseline = new Set<string>();
+    if (!earned) {
+        return baseline;
+    }
+    for (const [name, entry] of Object.entries(earned)) {
+        const time = entry && typeof entry.time === "number" ? entry.time : 0;
+        const recent = time > 0 && time <= now && now - time <= freshWindow;
+        const unknownNew = time === 0 && storeWasAbsent;
+        if (!recent && !unknownNew) {
+            baseline.add(name);
+        }
+    }
+    return baseline;
+}
+
 /** Earned names that are not in the previous snapshot, in file order. */
 export function newEarnedNames(previous: Set<string>, next: Set<string>): string[] {
     const fresh: string[] = [];

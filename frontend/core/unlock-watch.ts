@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { fetchEmulatorProgress, fetchEmulatorStamps } from "./api";
 import type { AchievementView } from "./resolve";
 import type { Achievement } from "./steam";
-import { earnedNames, emitUnlock, newEarnedNames } from "./unlocks";
+import { earnedNames, emitUnlock, newEarnedNames, primeUnlockBaseline } from "./unlocks";
 
 /** The emulator files change only when a game writes them; a minute is plenty. */
 const POLL_INTERVAL_MS = 60_000;
@@ -48,11 +48,15 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
     /** Null until the first snapshot; an empty set is a legitimate baseline. */
     const baselineRef = useRef<Set<string> | null>(null);
     const stampRef = useRef<string>("");
+    // True when the first poll found no store at all: the file is created by
+    // the first unlock, so that read is news, not history.
+    const startedEmptyRef = useRef<boolean | null>(null);
 
     // A different shortcut must not diff its store against the previous game.
     useEffect(() => {
         baselineRef.current = null;
         stampRef.current = "";
+        startedEmptyRef.current = null;
     }, [appid, steamAppId, shortcutAppId]);
 
     useEffect(() => {
@@ -70,7 +74,19 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
             running = true;
             try {
                 const stamp = await fetchEmulatorStamps(steamAppId, shortcutAppId);
-                if (cancelled || stamp.mtime <= 0 || stamp.key === stampRef.current) {
+                if (cancelled) {
+                    return;
+                }
+                if (stamp.mtime <= 0) {
+                    if (startedEmptyRef.current === null) {
+                        startedEmptyRef.current = true;
+                    }
+                    return;
+                }
+                if (startedEmptyRef.current === null) {
+                    startedEmptyRef.current = false;
+                }
+                if (stamp.key === stampRef.current) {
                     return;
                 }
                 const result = await fetchEmulatorProgress(steamAppId, shortcutAppId);
@@ -88,20 +104,18 @@ export function useUnlockWatcher(options: UnlockWatcherOptions): void {
                 stampRef.current = stamp.key;
                 const progress = result.data;
                 const earned = earnedNames(progress);
-                const previous = baselineRef.current;
+                const now = Math.floor(Date.now() / 1000);
+                // The first snapshot is history only for entries that are not
+                // recent; a store created while we were watching is news.
+                const previous = baselineRef.current
+                    ?? primeUnlockBaseline(progress.earned, startedEmptyRef.current === true, now, FRESH_WINDOW_SECONDS);
                 baselineRef.current = earned;
-
-                // The first snapshot of a page is history, not news.
-                if (previous === null) {
-                    return;
-                }
 
                 const byName = new Map<string, Achievement>();
                 for (const achievement of current.achievements) {
                     byName.set(achievement.apiname, achievement);
                 }
 
-                const now = Math.floor(Date.now() / 1000);
                 const fresh = newEarnedNames(previous, earned).filter((name) => {
                     const entry = progress.earned[name];
                     if (!entry || entry.time <= 0) {

@@ -61,7 +61,7 @@ toast host. Rendering lives in `components/`, logic in `core/`.
 | `core/ui-guards.ts` | Pure click/async ownership guards: `shouldReloadNews`, `stillOn`, `achievementsLoadKey` |
 | `core/emulator-fix.ts`, `emulator-schema.ts` | Read-only probe and the consent-gated schema write |
 | `core/local-schema.ts` | Reads the emulator's own `steam_settings\achievements.json` as the definitions fallback when Steam has no schema (no key, offline, delisted); maps icon hashes onto the CDN |
-| `core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression |
+| `core/unlock-watch.ts`, `unlocks.ts` | 60 s stamp watcher, snapshot diff, event bus, duplicate suppression; the first read is history only for old entries |
 | `core/dom.ts` | Placeholder detection, marking and restore |
 | `core/steam-layout.ts` | Hashed Steam CSS-module lookup and right-column anchor |
 | `core/steam.ts` | Name normalisation, noise words, scoring, text cleanup, first image, AppID parsing |
