@@ -121,11 +121,20 @@ fn watch_loop(module_dir: Option<PathBuf>) {
             last_test_seq = config.test_seq;
             if requested {
                 crate::log::write(&format!("watch: test notification seq={}", config.test_seq));
+                let test_icon = state::sample_icon();
+                crate::log::write(&format!(
+                    "watch: test icon={}",
+                    test_icon
+                        .as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "none".into())
+                ));
                 push(
                     "Test Achievement".into(),
                     "This is a test notification from Shortcut News.".into(),
                     config.game_name.clone(),
-                    state::sample_icon(),
+                    String::new(),
+                    test_icon,
                     true,
                 );
                 play_sound(config.sound);
@@ -223,11 +232,18 @@ fn watch_loop(module_dir: Option<PathBuf>) {
                     .map(|entry| entry.description.clone())
                     .unwrap_or_default();
                 let icon = state::icon_for(&name);
+                crate::log::write(&format!(
+                    "watch: toast {} icon={}",
+                    name,
+                    icon.as_ref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "none".into())
+                ));
                 if icon.is_none() {
                     crate::icons::start_prefetch();
                 }
                 let rare = state::percent_for(&name).map(|percent| percent <= 10.0).unwrap_or(false);
-                push(title, description, config.game_name.clone(), icon, rare);
+                push(title, description, config.game_name.clone(), name.clone(), icon, rare);
                 shown = true;
             }
         }
@@ -286,12 +302,20 @@ fn take_fresh(
     (fresh, baseline, dropped)
 }
 
-fn push(title: String, description: String, game: String, icon: Option<PathBuf>, rare: bool) {
+fn push(
+    title: String,
+    description: String,
+    game: String,
+    icon_name: String,
+    icon: Option<PathBuf>,
+    rare: bool,
+) {
     state::push_toast(Toast {
         title,
         description,
         game,
         icon,
+        icon_name,
         rare,
         created: std::time::Instant::now(),
         duration: Duration::from_secs(6),

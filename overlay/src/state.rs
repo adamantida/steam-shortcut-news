@@ -60,6 +60,10 @@ pub struct Toast {
     pub description: String,
     pub game: String,
     pub icon: Option<PathBuf>,
+    /// The achievement API name, kept so the icon can be resolved again at draw
+    /// time when the first toast runs before the schema/cache is ready. Empty
+    /// for the test toast.
+    pub icon_name: String,
     /// Steam global unlock percentage is at or below 10, so the renderer may
     /// draw the rare treatment. Unknown rarity is never rare.
     pub rare: bool,
@@ -334,6 +338,13 @@ pub fn active_toasts() -> Vec<Toast> {
         Err(poisoned) => poisoned.into_inner(),
     };
     prune(&mut toasts, now);
+    // The first unlock can beat the schema/icon cache: retry a missing icon on
+    // every frame so the toast gains its art as soon as it is resolvable.
+    for toast in toasts.iter_mut() {
+        if toast.icon.is_none() && !toast.icon_name.is_empty() {
+            toast.icon = icon_for(&toast.icon_name);
+        }
+    }
     toasts.clone()
 }
 
@@ -602,6 +613,7 @@ mod tests {
             description: String::new(),
             game: String::new(),
             icon: None,
+            icon_name: String::new(),
             rare: false,
             created: Instant::now() - Duration::from_secs(2),
             duration: Duration::ZERO,
@@ -613,6 +625,7 @@ mod tests {
             description: String::new(),
             game: String::new(),
             icon: None,
+            icon_name: String::new(),
             rare: false,
             created: Instant::now(),
             duration: Duration::from_secs(6),

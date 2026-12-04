@@ -5,7 +5,17 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.32
+## Current: 0.9.33
+
+0.9.33 fixes the first in-game toast missing its achievement icon. The toast
+resolved the icon once at creation; the first unlock can beat the schema/icon
+cache (especially when the game schema has no icons), so the toast was pushed
+without art and never updated, while the later test toast had it. The toast now
+keeps the API name and `active_toasts` retries `icon_for` every frame; the logs
+show `watch: toast <name> icon=<path|none>`. The images themselves are valid
+(verified); it was the resolution moment. Rust 68/0, Node 319/319, Lua 453/0.
+
+## Previous: 0.9.32
 
 0.9.32 stops the first unlock from being swallowed. GSE creates
 `achievements.json` with the first unlock; both watchers treated the first

@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.32 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.33 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -410,6 +410,11 @@ When reviewing (yours or a subagent's) diff:
   unlock visible when that unlock created the store file. A store that appears
   later is detected by `absent`/`startedEmpty`; entries without a timestamp are
   news only for such a new store.
+- A toast keeps the achievement API name (`icon_name`) and `active_toasts`
+  retries `icon_for` every frame while the icon is missing: the first unlock can
+  be created before the schema/icon cache is ready, and the toast must gain its
+  art later. Logs: `watch: toast <name> icon=<path|none>`, `watch: test
+  icon=<path|none>`.
 
 **Millennium / Steam**
 

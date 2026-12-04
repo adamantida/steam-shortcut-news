@@ -442,6 +442,12 @@ did not exist at watch start marks all its entries (including `time=0`) as
 news. Without this rule the first unlock became the baseline and only the
 second one toasted.
 
+The first toast can also beat the schema/icon cache. The toast stores the
+achievement API name (`icon_name`) and `state::active_toasts` retries
+`icon_for` on every frame while the icon is missing, so the first toast gains
+its art as soon as the cache is ready; the test toast and later unlocks keep
+their icon. Logs: `watch: toast <name> icon=<path|none>`.
+
 Verify on the demo binaries, not in a game: copy the built DLL into `build/demo`,
 start `overlay_demo.exe build/demo` (D3D11) or `dx12_demo.exe build/demo`
 (D3D12), and capture a burst around the test toast (12 s / 8 s after start, then
