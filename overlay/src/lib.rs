@@ -188,14 +188,6 @@ fn module_dir(instance: *mut c_void) -> Option<PathBuf> {
     Path::new(&path).parent().map(Path::to_path_buf)
 }
 
-/// Download the missing icons for a `load_dlls` folder. Shared by the in-game
-/// overlay and the standalone `icons_prefetch` helper, so the Steam/plugin
-/// process can fill the cache without launching the game.
-pub fn prefetch_icons_in(dir: &Path) -> (usize, usize, usize, usize) {
-    let stats = icons::prefetch_in(dir);
-    (stats.manifest, stats.cached, stats.downloaded, stats.failed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::host_matches;

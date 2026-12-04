@@ -7,7 +7,7 @@ import type { ApiFailure } from "../core/errors";
 import { getShortcutExe, getShortcuts, type ShortcutInfo } from "../core/library";
 import { describeManualCheck, type ManualCheck } from "../core/manual-match";
 import { loadSeen, markSeen, newestEntry, unreadGids, type SeenEntry } from "../core/news-seen";
-import { overlayIconSignature, overlayStatus, prefetchOverlayIcons, syncOverlayIcons } from "../core/overlay";
+import { cacheOverlayIcons, overlayIconSignature, overlayStatus, syncOverlayIcons } from "../core/overlay";
 import { loadAchievementsFor, resolveShortcut, type AchievementView } from "../core/resolve";
 import { patchNoteToNewsItem, type PatchNote } from "../core/rss";
 import { takeSelection, takeTab } from "../core/selection";
@@ -735,7 +735,11 @@ export function ShortcutNewsPage(): JSX.Element {
                 pageIconsRef.current = "";
                 return;
             }
-            await prefetchOverlayIcons(exe);
+            const afterSync = await overlayStatus(exe, currentMappingSteamAppId);
+            if (cancelled || !afterSync?.icons?.missing?.length) {
+                return;
+            }
+            await cacheOverlayIcons(exe, achievementView.achievements, afterSync.icons.missing);
         })();
         return (): void => {
             cancelled = true;

@@ -2952,15 +2952,28 @@ local function test_overlay_loader(report)
 
         local status_with_icons = main.overlay_status({ exePath = exe })
         report(
-            "overlay_status reports the manifest size and time",
-            contains(status_with_icons, '"expected":') and contains(status_with_icons, '"updated":'),
+            "overlay_status reports the manifest size, time and missing names",
+            contains(status_with_icons, '"expected":')
+                and contains(status_with_icons, '"updated":')
+                and contains(status_with_icons, '"missing":'),
             status_with_icons
         )
-        local prefetch = main.overlay_prefetch_icons({ exePath = exe })
+
+        local png = string.char(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        local stored = main.overlay_store_icons({
+            exePath = exe,
+            icons = {
+                { name = "ACH_1", data = "iVBORw0KGgo=" },
+                { name = "bad name", data = "iVBORw0KGgo=" },
+                { name = "ACH_2", data = "not-base64" },
+            },
+        })
         report(
-            "overlay_prefetch_icons refuses without the helper",
-            contains(prefetch, '"reason":"helper-missing"'),
-            prefetch
+            "overlay_store_icons writes a real image and rejects the rest",
+            contains(stored, '"stored":1')
+                and contains(stored, '"failed":2')
+                and files[load_dir .. "\\icons\\ACH_1.png"] == png,
+            tostring(stored) .. " icon=" .. tostring(files[load_dir .. "\\icons\\ACH_1.png"])
         )
 
         local removed = main.overlay_remove({ exePath = exe })
@@ -3362,7 +3375,9 @@ local function test_base64(report)
     report("base64 pads two leftover bytes", codec.encode("Ma") == "TWE=")
     report("base64 encodes an empty string", codec.encode("") == "")
     report("base64 rejects a non-string", codec.encode(nil) == nil)
-    report("base64 no longer decodes", codec.decode == nil and codec.decoded_length == nil)
+    report("base64 decodes binary bytes", codec.decode("TWFuAP+A") == bytes)
+    report("base64 decodes padding", codec.decode("TQ==") == "M" and codec.decode("TWE=") == "Ma")
+    report("base64 rejects broken input", codec.decode("!!!") == nil and codec.decode("TQ=") == nil)
 end
 
 ---2.z Every frontend callable is wrapped: a dependency that raises must produce

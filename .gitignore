@@ -22,7 +22,6 @@ overlay-demo/
 
 overlay/shortcut_news_overlay.dll
 overlay/dxgi.dll
-overlay/icons_prefetch.exe
 
 # Superdesign canvas/init state (agent tooling)
 .superdesign/

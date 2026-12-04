@@ -2158,59 +2158,97 @@ function overlay_icons(payload)
     return json.encode({ ok = true, count = count, path = manifest_path })
 end
 
----Download the manifest icons from the Steam/plugin process, not from the
----game: a game process can be blocked by its firewall, and the player should
----not have to launch it just to fill the cache.
----@param payload string JSON { exePath: string }
+---Map image magic bytes to the cache extension. The page's data URL and the
+---CDN response are untrusted, so only a real image is written.
+---@param bytes string
+---@return string|nil
+local function icon_extension(bytes)
+    if string.sub(bytes, 1, 4) == "\137PNG" then
+        return ".png"
+    end
+    if string.sub(bytes, 1, 3) == "\255\216\255" then
+        return ".jpg"
+    end
+    if string.sub(bytes, 1, 4) == "GIF8" then
+        return ".gif"
+    end
+    if #bytes > 12 and string.sub(bytes, 1, 4) == "RIFF" and string.sub(bytes, 9, 12) == "WEBP" then
+        return ".webp"
+    end
+    return nil
+end
+
+---Write bytes through a temporary so a half-written image is never visible.
+---@param path string
+---@param bytes string
+---@return boolean
+local function write_binary_atomic(path, bytes)
+    if type(path) ~= "string" or path == "" or type(bytes) ~= "string" or bytes == "" then
+        return false
+    end
+    local temporary = path .. ".tmp"
+    if not write_text(temporary, bytes) then
+        return false
+    end
+    local renamed, renamed_ok = pcall(os.rename, temporary, path)
+    if renamed and renamed_ok then
+        return true
+    end
+    pcall(os.remove, temporary)
+    -- A virtual/read-only target can refuse the swap; a direct write still
+    -- leaves a complete file, just not atomically.
+    return write_text(path, bytes)
+end
+
+---Store icon bytes fetched by the Steam client. The page cannot write files,
+---so this is the only binary path from the CEF into the overlay cache.
+---@param payload string JSON { exePath: string, icons: { name: string, data: string }[] }
 ---@return string JSON
-function overlay_prefetch_icons(payload)
+function overlay_store_icons(payload)
     local request = decode_payload(payload)
-    if type(request) ~= "table" then
+    if type(request) ~= "table" or type(request.icons) ~= "table" then
         return json.encode({ ok = false, reason = "invalid-request" })
     end
     local _, _, load_dir, reason = overlay_target(request)
     if not load_dir then
         return json.encode({ ok = false, reason = reason })
     end
-    local source = overlay_source_dir()
-    local helper = source and path_join(source, "icons_prefetch.exe") or nil
-    if not helper or not path_exists(helper) then
-        return json.encode({ ok = false, reason = "helper-missing" })
-    end
-    if not path_exists(overlay_icons_manifest_path(load_dir)) then
-        return json.encode({ ok = false, reason = "no-manifest" })
+    local dir = overlay_icons_dir(load_dir)
+    if not ensure_directory(dir) then
+        return json.encode({ ok = false, reason = "mkdir-failed" })
     end
 
-    -- cmd.exe strips one layer of quotes when the command starts with a quoted
-    -- path; the extra outer pair keeps "Program Files (x86)" intact.
-    local command = '""' .. helper .. '" --module-dir "' .. load_dir .. '""'
-    local output = ""
-    local ran = false
-    if type(io.popen) == "function" then
-        local called, handle = pcall(io.popen, command)
-        if called and handle then
-            local read_ok, text = pcall(handle.read, handle, "*a")
-            pcall(handle.close, handle)
-            if read_ok and type(text) == "string" then
-                output = text
-                ran = true
+    local stored, skipped, failed = 0, 0, 0
+    local seen = {}
+    for index = 1, #request.icons do
+        if index > 100 then
+            break
+        end
+        local item = request.icons[index]
+        local name = type(item) == "table" and type(item.name) == "string" and item.name or ""
+        if name == "" or #name > 96 or not string.match(name, "^[%w_%-%.]+$") then
+            failed = failed + 1
+        elseif seen[name] then
+            skipped = skipped + 1
+        else
+            seen[name] = true
+            local data = type(item.data) == "string" and item.data or ""
+            local bytes = base64.decode(data)
+            if not bytes or #bytes == 0 or #bytes > 1024 * 1024 then
+                failed = failed + 1
+            else
+                local extension = icon_extension(bytes)
+                if not extension then
+                    failed = failed + 1
+                elseif write_binary_atomic(path_join(dir, name .. extension), bytes) then
+                    stored = stored + 1
+                else
+                    failed = failed + 1
+                end
             end
         end
     end
-    if not ran then
-        local called, value = pcall(os.execute, command)
-        ran = called and value ~= nil and value ~= false
-    end
-
-    local downloaded = tonumber(string.match(output, "downloaded=(%d+)")) or 0
-    local failed = tonumber(string.match(output, "failed=(%d+)")) or 0
-    logger:info("[shortcut-news] icons prefetch ran=" .. tostring(ran) .. " output=" .. tostring(output))
-    return json.encode({
-        ok = ran,
-        downloaded = downloaded,
-        failed = failed,
-        output = output,
-    })
+    return json.encode({ ok = true, stored = stored, skipped = skipped, failed = failed })
 end
 
 ---Report whether the in-process overlay is installed for one game.
@@ -2240,12 +2278,26 @@ function overlay_status(payload)
     -- of showing a bare count the player cannot interpret.
     local icons_expected = 0
     local manifest_updated = 0
+    local icons_missing = {}
+    local icons_dir = overlay_icons_dir(load_dir)
     local manifest_contents = read_text(overlay_icons_manifest_path(load_dir))
     if manifest_contents then
         local decoded_ok, decoded = pcall(json.decode, manifest_contents)
         if decoded_ok and type(decoded) == "table" and type(decoded.icons) == "table" then
-            for _ in pairs(decoded.icons) do
+            for name in pairs(decoded.icons) do
                 icons_expected = icons_expected + 1
+                if type(name) == "string" and #name <= 96 then
+                    local found = false
+                    for _, extension in ipairs({ ".png", ".jpg", ".jpeg", ".webp", ".gif" }) do
+                        if path_exists(path_join(icons_dir, name .. extension)) then
+                            found = true
+                            break
+                        end
+                    end
+                    if not found then
+                        icons_missing[#icons_missing + 1] = name
+                    end
+                end
             end
             manifest_updated = tonumber(decoded.updated) or 0
         end
@@ -2281,8 +2333,9 @@ function overlay_status(payload)
             manifest = path_exists(overlay_icons_manifest_path(load_dir)),
             expected = icons_expected,
             updated = manifest_updated,
-            count = count_icon_files(overlay_icons_dir(load_dir)),
-            dir = overlay_icons_dir(load_dir),
+            missing = icons_missing,
+            count = count_icon_files(icons_dir),
+            dir = icons_dir,
         },
         saves = overlay_saves(steam_appid, emulator.kind),
         achievements = overlay_achievements(steam_appid),
@@ -3268,7 +3321,7 @@ return {
     overlay_remove = wrap_callable("overlay_remove", overlay_remove),
     overlay_test = wrap_callable("overlay_test", overlay_test),
     overlay_icons = wrap_callable("overlay_icons", overlay_icons),
-    overlay_prefetch_icons = wrap_callable("overlay_prefetch_icons", overlay_prefetch_icons),
+    overlay_store_icons = wrap_callable("overlay_store_icons", overlay_store_icons),
     overlay_migrate_saves = wrap_callable("overlay_migrate_saves", overlay_migrate_saves),
     overlay_migrate_achievements = wrap_callable("overlay_migrate_achievements", overlay_migrate_achievements),
     overlay_refresh = overlay_refresh,

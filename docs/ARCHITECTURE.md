@@ -221,7 +221,7 @@ log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
 read_local_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
-overlay_prefetch_icons
+overlay_store_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
 sound_list  sound_select  sound_get
 data_status  data_clear  data_restore

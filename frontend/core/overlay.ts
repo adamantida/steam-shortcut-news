@@ -3,10 +3,10 @@ import {
     overlay_install,
     overlay_migrate_achievements,
     overlay_migrate_saves,
-    overlay_prefetch_icons,
     overlay_refresh,
     overlay_remove,
     overlay_status,
+    overlay_store_icons,
     overlay_test,
 } from "./backend";
 import { parseObject } from "./json";
@@ -43,6 +43,8 @@ export type OverlayIcons = {
     expected?: number;
     /** Unix seconds of the manifest write, when the backend knows it. */
     updated?: number;
+    /** Achievement names the manifest lists but the cache does not have yet. */
+    missing?: string[];
     count: number;
     dir: string;
 };
@@ -193,6 +195,9 @@ function normalizeIcons(value: unknown): OverlayIcons | undefined {
         manifest: raw.manifest === true,
         expected: typeof raw.expected === "number" && Number.isFinite(raw.expected) ? raw.expected : undefined,
         updated: typeof raw.updated === "number" && Number.isFinite(raw.updated) ? raw.updated : undefined,
+        missing: Array.isArray(raw.missing)
+            ? raw.missing.filter((name): name is string => typeof name === "string")
+            : undefined,
         count: typeof raw.count === "number" && Number.isFinite(raw.count) ? raw.count : 0,
         dir: typeof raw.dir === "string" ? raw.dir : "",
     };
@@ -408,38 +413,133 @@ export async function syncOverlayIcons(
     }
 }
 
-export type OverlayPrefetchResult = {
+export type OverlayStoreResult = {
     ok: boolean;
-    downloaded: number;
+    stored: number;
+    skipped: number;
     failed: number;
-    reason?: string;
 };
 
-/**
- * Fill the icon cache from the Steam/plugin process. The in-game overlay also
- * downloads the manifest, but a game process can be blocked by its own firewall
- * and the player should not have to launch the title to get toast art.
- */
-export async function prefetchOverlayIcons(exePath: string): Promise<OverlayPrefetchResult> {
-    if (!exePath) {
-        return { ok: false, downloaded: 0, failed: 0, reason: "no-exe" };
+/** Send icon bytes the Steam page fetched to the backend cache. */
+export async function storeOverlayIcons(
+    exePath: string,
+    icons: Array<{ name: string; data: string }>,
+): Promise<OverlayStoreResult> {
+    if (!exePath || icons.length === 0) {
+        return { ok: false, stored: 0, skipped: 0, failed: 0 };
     }
     try {
         const answer = parseObject(
-            await Promise.resolve(overlay_prefetch_icons({ payload: JSON.stringify({ exePath }) })),
+            await Promise.resolve(overlay_store_icons({ payload: JSON.stringify({ exePath, icons }) })),
         );
         if (!answer) {
-            return { ok: false, downloaded: 0, failed: 0, reason: "invalid-answer" };
+            return { ok: false, stored: 0, skipped: 0, failed: icons.length };
         }
         return {
             ok: answer.ok === true,
-            downloaded: typeof answer.downloaded === "number" && Number.isFinite(answer.downloaded) ? answer.downloaded : 0,
+            stored: typeof answer.stored === "number" && Number.isFinite(answer.stored) ? answer.stored : 0,
+            skipped: typeof answer.skipped === "number" && Number.isFinite(answer.skipped) ? answer.skipped : 0,
             failed: typeof answer.failed === "number" && Number.isFinite(answer.failed) ? answer.failed : 0,
-            reason: typeof answer.reason === "string" ? answer.reason : undefined,
         };
     } catch {
-        return { ok: false, downloaded: 0, failed: 0, reason: "call-failed" };
+        return { ok: false, stored: 0, skipped: 0, failed: icons.length };
     }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+    let binary = "";
+    const chunk = 0x8000;
+    for (let index = 0; index < bytes.length; index += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
+    }
+    return btoa(binary);
+}
+
+/** Read one icon through the CEF cache; fall back to a canvas if fetch is blocked. */
+async function fetchIconBase64(url: string): Promise<string | null> {
+    if (!url) {
+        return null;
+    }
+    try {
+        const response = await fetch(url, { mode: "cors", credentials: "omit", cache: "force-cache" });
+        if (response.ok) {
+            const buffer = await response.arrayBuffer();
+            if (buffer.byteLength > 0 && buffer.byteLength <= 1024 * 1024) {
+                return bytesToBase64(new Uint8Array(buffer));
+            }
+        }
+    } catch {
+        // CSP/CORS can refuse fetch; the canvas path below uses the same cache.
+    }
+    if (typeof document === "undefined" || typeof Image === "undefined") {
+        return null;
+    }
+    return new Promise((resolve) => {
+        try {
+            const image = new Image();
+            image.crossOrigin = "anonymous";
+            image.onload = () => {
+                try {
+                    const canvas = document.createElement("canvas");
+                    canvas.width = image.naturalWidth;
+                    canvas.height = image.naturalHeight;
+                    const context = canvas.getContext("2d");
+                    if (!context || canvas.width === 0 || canvas.height === 0) {
+                        resolve(null);
+                        return;
+                    }
+                    context.drawImage(image, 0, 0);
+                    const data = canvas.toDataURL("image/png");
+                    resolve(data.startsWith("data:image/png;base64,") ? data.slice("data:image/png;base64,".length) : null);
+                } catch {
+                    resolve(null);
+                }
+            };
+            image.onerror = () => resolve(null);
+            image.src = url;
+        } catch {
+            resolve(null);
+        }
+    });
+}
+
+/**
+ * Fill the overlay cache from the Steam page. The images are already in the CEF
+ * cache (the panel draws them), so this normally costs no network; the backend
+ * validates and writes the bytes, and the overlay only reads them.
+ */
+export async function cacheOverlayIcons(
+    exePath: string,
+    achievements: OverlayIconSource[],
+    missing: string[],
+): Promise<number> {
+    if (!exePath || missing.length === 0) {
+        return 0;
+    }
+    const sources = new Map(achievements.map((item) => [item.apiname, item]));
+    const pending: Array<{ name: string; data: string }> = [];
+    let stored = 0;
+    for (const name of missing.slice(0, 500)) {
+        const source = sources.get(name);
+        if (!source) {
+            continue;
+        }
+        const url = source.icon || source.icongray || "";
+        const data = await fetchIconBase64(url);
+        if (!data) {
+            continue;
+        }
+        pending.push({ name, data });
+        if (pending.length >= 5) {
+            const result = await storeOverlayIcons(exePath, pending.splice(0));
+            stored += result.stored;
+        }
+    }
+    if (pending.length > 0) {
+        const result = await storeOverlayIcons(exePath, pending);
+        stored += result.stored;
+    }
+    return stored;
 }
 
 /**

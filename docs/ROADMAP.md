@@ -5,7 +5,18 @@ release changed and why, followed by what is next. The full notes for each
 release live in `docs/releases/<version>.md` and are the text the GitHub
 release publishes.
 
-## Current: 0.9.29
+## Current: 0.9.30
+
+0.9.30 removes the `icons_prefetch.exe` helper and the console window it
+spawned. The Steam page and the side panel now fetch the manifest's missing
+icons through the CEF cache (`fetch`, with a canvas fallback) and send the bytes
+to `overlay_store_icons`; the backend validates the name, magic bytes and 1 MB
+cap and writes `load_dlls\icons\` atomically. `overlay_status.icons.missing`
+tells the page which names to fetch, and the panel shows "N of M". The rest of
+0.9.28 stays: the manifest seeded at install, the signature re-sync, the atomic
+manifest, schema-relative icons, and the overlay's retry/panic guard.
+
+## Previous: 0.9.29
 
 0.9.29 fixes the 0.9.28 prefetch helper: the command given to `io.popen` was
 quoted for a POSIX shell, so cmd.exe rejected it ("The filename, directory name,

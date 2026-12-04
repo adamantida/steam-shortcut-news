@@ -4,7 +4,7 @@ This repository is a Steam plugin plus a native in-game overlay. Read this file
 before your first change. It is written for any coding agent (DeepSeek Harness,
 Codex, Claude Code, …); the rules are the same for all of them.
 
-**Version:** 0.9.29 · **License:** MIT · **Platform:** Windows only
+**Version:** 0.9.30 · **License:** MIT · **Platform:** Windows only
 
 ## 0. Quick start
 
@@ -49,7 +49,7 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `backend/steam.lua` | Endpoint whitelist, TTL/negative cache, `api_get` transport, User-Agent |
 | `backend/emulators.lua` | Five fixed store paths, newest-file choice, 20 s cache (longer than the panel's 15 s probe poll), `stamp` (file times only) |
 | `backend/emulator_formats.lua` | Pure GSE/Goldberg JSON and RUNE/CODEX/OnlineFix INI parsing — no I/O |
-| `backend/base64.lua` | Base64 encode for the client toast sound — pure, no I/O |
+| `backend/base64.lua` | Base64 encode/decode for the client toast sound and the icon bytes the page sends — pure, no I/O |
 | `backend/data.lua` | The plugin's own data root (`%APPDATA%\shcut-news`), atomic JSON/binary writes, installs registry |
 | `frontend/index.tsx` | Plugin entry: route, panel, window hooks, the single placement watcher |
 | `frontend/components/page.tsx` | `/shortcut-news` full page: searchable shortcut sidebar, hero header with the game art and stats, segmented tabs, one content panel |
@@ -81,7 +81,6 @@ Releases are GitHub tags (`vX.Y.Z`); CI builds the zip and attaches it.
 | `overlay/src/icons.rs` | `icons.json` manifest, WinINet download, icon cache |
 | `overlay/src/log.rs` | `crate::log::write` — the only logging path from the DLL |
 | `overlay/src/bin/dx12_demo.rs`, `overlay_demo.rs` | Standalone renderers used to verify the D3D12/D3D11 path without a game |
-| `overlay/src/bin/icons_prefetch.rs` | Standalone icon downloader the plugin runs from the Steam process; shares `icons::prefetch_in` with the overlay |
 | `overlay/loader/src/lib.rs` | `dxgi.dll` proxy: lazy init, all 20 export forwards (the two `DXGID3D10*` shims forward seven slots because their real arity is undocumented), overlay load and the `overlay_start` call |
 | `tests/core.test.mjs` | Frontend core behaviour (Node test runner) |
 | `tests/dom.test.mjs` | Fake-document tests for the placement helpers: placeholder finding/marking/restore and the right-column anchor |
@@ -124,7 +123,7 @@ log_frontend  api_get  cache_clear  get_context
 read_emulator_achievements  emulator_stamp  emulator_probe  emulator_write_schema
 read_local_schema
 overlay_status  overlay_install  overlay_remove  overlay_test  overlay_icons
-overlay_prefetch_icons
+overlay_store_icons
 overlay_migrate_saves  overlay_migrate_achievements  overlay_refresh
 sound_list  sound_select  sound_get
 data_status  data_clear  data_restore
@@ -371,11 +370,13 @@ When reviewing (yours or a subagent's) diff:
   schema (`images/<hash>.<ext>` → the Steam CDN); the panel re-syncs by a
   signature of the achievement list, not once per AppID. The manifest write is
   atomic.
-- `overlay/icons_prefetch.exe` downloads the manifest from the Steam/plugin
-  process (`overlay_prefetch_icons`), so the game's firewall/network is not the
-  only way to fill `load_dlls\icons\`. The overlay's own prefetch stays as the
-  fallback and retries missing icons once a minute; the in-flight flag resets
-  even on a panic.
+- The panel and the full page fetch the manifest's missing icons through the
+  Steam page (CEF cache, `fetch` with a canvas fallback) and send the bytes to
+  `overlay_store_icons`; the backend checks the name, magic bytes and 1 MB cap
+  and writes `load_dlls\icons\` atomically. No external process is spawned, so
+  no console window appears. The overlay's own prefetch stays as the fallback
+  and retries missing icons once a minute; the in-flight flag resets even on a
+  panic.
 - Schema icon paths are untrusted: only a plain relative path that canonicalises
   inside `steam_settings` is used; absolute, `..`, drive and UNC paths are
   refused (one log line per distinct value, max 8) and the CDN cache is the
@@ -485,10 +486,9 @@ is small enough that a wrong parallel split costs more than it saves.
    `docs/releases/<version>.md` as the release body; check it with
    `gh release view vX.Y.Z`.
 7. Verify the release zip contains `overlay/shortcut_news_overlay.dll`,
-   `overlay/dxgi.dll`, `overlay/icons_prefetch.exe`, every
-   `overlay/sounds/*.wav` preset (`default.wav`, `mathwave.wav`,
-   `mathwave-2.wav`), `backend/main.lua`, `.millennium/Dist/index.js`,
-   `README.md` and `LICENSE`.
+   `overlay/dxgi.dll`, every `overlay/sounds/*.wav` preset (`default.wav`,
+   `mathwave.wav`, `mathwave-2.wav`), `backend/main.lua`,
+   `.millennium/Dist/index.js`, `README.md` and `LICENSE`.
 8. Restore any game folder you tested in.
 
 ## 12. Style

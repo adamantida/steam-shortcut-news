@@ -550,11 +550,11 @@ the loader, so the panel's `icons.json` entry also carries
 `overlay_install` also seeds `icons.json` from that schema: `images/<hash>.jpg`
 maps to `https://shared.fastly.steamstatic.com/community_assets/images/apps/<appid>/<hash>.jpg`,
 and the manifest write is atomic. The panel re-syncs it when the achievement
-list signature changes (side panel and full page), then runs
-`overlay/icons_prefetch.exe` through `overlay_prefetch_icons`, so the icons are
-downloaded by the Steam process, not by the game. The overlay's own prefetch
-stays as the fallback, retries missing icons once a minute and resolves relative
-schema icons from the schema's own folder. The client toast skips its sound when
+list signature changes (side panel and full page), then fetches the missing icons in the Steam page (CEF cache, `fetch` with a
+canvas fallback) and sends them to `overlay_store_icons`, which validates and
+writes `load_dlls\icons\` atomically. No external process is spawned. The
+overlay's own prefetch stays as the fallback, retries missing icons once a
+minute and resolves relative schema icons from the schema's own folder. The client toast skips its sound when
 the in-game overlay is installed: the overlay plays the same file, and two
 copies at once sound like a bug.
 

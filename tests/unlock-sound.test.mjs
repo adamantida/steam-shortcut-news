@@ -103,30 +103,70 @@ test("overlayIconSignature changes with the list and stays stable otherwise", ()
     );
 });
 
-test("prefetchOverlayIcons parses the helper counts", async () => {
+test("storeOverlayIcons parses the backend counts", async () => {
     resetCallables();
     let seen = null;
-    setCallable("overlay_prefetch_icons", (args) => {
+    setCallable("overlay_store_icons", (args) => {
         seen = args;
-        return JSON.stringify({
-            ok: true,
-            downloaded: 4,
-            failed: 1,
-            output: "icons: manifest=5 cached=0 downloaded=4 failed=1",
-        });
+        return JSON.stringify({ ok: true, stored: 4, skipped: 1, failed: 1 });
     });
-    const result = await overlay.prefetchOverlayIcons("D:\\Games\\X\\X.exe");
+    const result = await overlay.storeOverlayIcons("D:\\Games\\X\\X.exe", [
+        { name: "ACH_1", data: "iVBORw0KGgo=" },
+    ]);
     assert.equal(result.ok, true);
-    assert.equal(result.downloaded, 4);
+    assert.equal(result.stored, 4);
+    assert.equal(result.skipped, 1);
     assert.equal(result.failed, 1);
-    assert.equal(JSON.parse(seen.payload).exePath, "D:\\Games\\X\\X.exe");
+    const payload = JSON.parse(seen.payload);
+    assert.equal(payload.icons[0].name, "ACH_1");
 });
 
-test("prefetchOverlayIcons answers a helper-missing reason", async () => {
+test("cacheOverlayIcons fetches only missing names in batches of five", async () => {
     resetCallables();
-    setCallable("overlay_prefetch_icons", () => JSON.stringify({ ok: false, reason: "helper-missing" }));
-    const result = await overlay.prefetchOverlayIcons("D:\\Games\\X\\X.exe");
-    assert.equal(result.ok, false);
-    assert.equal(result.reason, "helper-missing");
+    const calls = [];
+    setCallable("overlay_store_icons", (args) => {
+        const payload = JSON.parse(args.payload);
+        calls.push(payload.icons.map((icon) => icon.name));
+        return JSON.stringify({ ok: true, stored: payload.icons.length, skipped: 0, failed: 0 });
+    });
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: true, arrayBuffer: async () => png.buffer });
+    try {
+        const achievements = Array.from({ length: 7 }, (_, index) => ({
+            apiname: "ACH_" + String(index),
+            icon: "https://shared.fastly.steamstatic.com/" + String(index) + ".jpg",
+            icongray: "",
+            displayName: "Name " + String(index),
+            description: "",
+        }));
+        const missing = achievements.map((item) => item.apiname);
+        missing.push("NOT_IN_LIST");
+        const stored = await overlay.cacheOverlayIcons("D:\\Games\\X\\X.exe", achievements, missing);
+        assert.equal(stored, 7);
+        assert.deepEqual(calls, [["ACH_0", "ACH_1", "ACH_2", "ACH_3", "ACH_4"], ["ACH_5", "ACH_6"]]);
+    } finally {
+        globalThis.fetch = savedFetch;
+    }
+});
+
+test("cacheOverlayIcons skips a fetch that returns no bytes", async () => {
+    resetCallables();
+    let storedCalls = 0;
+    setCallable("overlay_store_icons", () => {
+        storedCalls += 1;
+        return JSON.stringify({ ok: true, stored: 1, skipped: 0, failed: 0 });
+    });
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({ ok: false, arrayBuffer: async () => new ArrayBuffer(0) });
+    try {
+        const stored = await overlay.cacheOverlayIcons("D:\\Games\\X\\X.exe", [
+            { apiname: "ACH_1", icon: "https://shared.fastly.steamstatic.com/1.jpg", icongray: "", displayName: "One", description: "" },
+        ], ["ACH_1"]);
+        assert.equal(stored, 0);
+        assert.equal(storedCalls, 0);
+    } finally {
+        globalThis.fetch = savedFetch;
+    }
 });
 

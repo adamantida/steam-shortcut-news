@@ -34,7 +34,7 @@ import {
     overlayLoaderBlockedReason,
     overlayLoaderKind,
     overlayStatus,
-    prefetchOverlayIcons,
+    cacheOverlayIcons,
     removeOverlay,
     saveOverlayCardHidden,
     syncOverlayIcons,
@@ -945,9 +945,15 @@ export function AchievementsSidePanel(): JSX.Element | null {
                 iconsSyncRef.current = "";
                 return;
             }
-            await prefetchOverlayIcons(overlayExe);
+            const before = await overlayStatus(overlayExe, steamAppId);
             if (!stillOn(appid, currentAppId())) {
                 return;
+            }
+            if (before?.icons?.missing?.length) {
+                await cacheOverlayIcons(overlayExe, view.achievements, before.icons.missing);
+                if (!stillOn(appid, currentAppId())) {
+                    return;
+                }
             }
             const nextState = await overlayStatus(overlayExe, steamAppId);
             if (!stillOn(appid, currentAppId())) {
